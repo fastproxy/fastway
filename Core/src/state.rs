@@ -2,7 +2,7 @@ use std::{
     net::IpAddr,
     path::{Path, PathBuf},
     sync::{Arc, RwLock},
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{Result, ensure};
@@ -20,6 +20,7 @@ mod dial;
 mod prepare;
 mod probes;
 mod providers;
+mod quality;
 mod service;
 mod standby;
 mod stats;
@@ -30,6 +31,7 @@ pub(crate) use prepare::Refill;
 use probes::ProbePool;
 use providers::Sources;
 pub use providers::subscription_catalog;
+use quality::Outcome;
 pub(crate) use standby::Lease;
 use stats::Trace;
 pub use stats::{Dialed, FlowStats, Stats};
@@ -42,6 +44,7 @@ const ROUTE_ATTEMPTS: usize = 3;
 pub struct State {
     sources: Sources,
     standby: Option<Arc<standby::Standby>>,
+    quality: Option<quality::Window>,
     catalog: RwLock<Catalog>,
     probes: ProbePool,
     pub stats: Arc<Stats>,
@@ -77,6 +80,9 @@ impl State {
             .x_fastway_standby
             .as_ref()
             .map(|policy| standby::Standby::load(policy, &state_dir));
+        let quality = (profile.profile.proxy_providers.is_empty()
+            && matches!(profile.profile.proxies.as_slice(), [primary] if primary.uses_local_identity()))
+            .then(quality::Window::default);
         let sources = Sources::new(profile_dir, state_dir, &profile);
         let (providers, staged) = sources.load(&profile, &egress).await;
         let catalog = Catalog::build(Arc::new(profile), providers, egress, None)?;
@@ -86,6 +92,7 @@ impl State {
         Ok(Self {
             sources,
             standby,
+            quality,
             catalog: RwLock::new(catalog),
             probes: ProbePool::new()?,
             stats: Arc::new(Stats::new(monitor_connections)),
@@ -252,22 +259,38 @@ impl State {
             .flatten()
             .filter(|_| mux.as_ref().is_none_or(|pool| pool.healthy()));
         let preconnected = ready.is_some();
-        let mut standby = None;
-        let (picked, stream, multiplexed) = if let Some(stream) = ready
+        let measurement = self
+            .quality
+            .as_ref()
+            .filter(
+                |_| matches!(routes.as_slice(), [Route::Node(node)] if node.connector.is_some()),
+            )
+            .map(|window| (window, Instant::now()));
+        let result = if let Some(stream) = ready
             && let Some(Route::Node(node)) = routes.first()
         {
-            (Some(node.as_ref()), stream, mux.is_some())
+            Ok((Some(node.as_ref()), stream, mux.is_some(), None))
         } else if let Some(policy) = &self.standby
             && let Some(Route::Node(node)) = routes.first()
         {
-            let (picked, stream, lease) = policy
+            policy
                 .connect_for_user_request(node, destination, &egress)
-                .await?;
-            standby = lease;
-            (Some(picked), stream, false)
+                .await
+                .map(|(picked, stream, lease)| (Some(picked), stream, false, lease))
         } else {
-            dial::connect(&routes, race_nodes, mux.as_ref(), destination, &egress).await?
+            dial::connect(&routes, race_nodes, mux.as_ref(), destination, &egress)
+                .await
+                .map(|(picked, stream, multiplexed)| (picked, stream, multiplexed, None))
         };
+        if let Some((window, start)) = measurement {
+            window.record(match &result {
+                Err(_) => Outcome::Failed,
+                Ok((_, _, _, Some(_))) => Outcome::Standby,
+                Ok(_) if preconnected => Outcome::Preconnected,
+                Ok(_) => Outcome::Connected(start.elapsed()),
+            });
+        }
+        let (picked, stream, multiplexed, standby) = result?;
         let refill = refill.filter(|_| {
             matches!((routes.first(), picked),
             (Some(Route::Node(first)), Some(node)) if first.id == node.id)

@@ -24,6 +24,8 @@ pub struct Snapshot {
     active_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     standby: Option<super::standby::Status>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quality: Option<super::quality::Status>,
     catalog_revision: u64,
     rules_revision: u64,
     warning: Option<&'static str>,
@@ -129,6 +131,7 @@ impl State {
             download_total,
             active_count,
             standby: self.standby.as_ref().map(|s| s.status()),
+            quality: self.quality.as_ref().map(|window| window.status()),
             catalog_revision: catalog.revision,
             rules_revision: catalog.rules_revision,
             warning: catalog

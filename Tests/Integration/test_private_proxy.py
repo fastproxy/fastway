@@ -99,9 +99,26 @@ class PrivateProxy(unittest.TestCase):
         with verify.socks(engine.proxy, "second.test", 80) as sock:
             sock.sendall(b"pong")
             self.assertEqual(verify.receive(sock, 9), b"firstpong")
+        quality = engine.status()["quality"]
+        self.assertEqual(quality["successes"], 2)
+        self.assertGreaterEqual(quality["medianDialMs"], 0)
         for name in ("origin.test:443", "second.test:80"):
             self.assertIn(("TLSv1.3", f"CONNECT {name} HTTP/1.1\r\nHost: {name}\r\n\r\n"),
                           mock.hits)
+
+    def test_quality_excludes_direct_and_rejected_connections(self):
+        engine, _ = self.mock_peer(self.pair)
+        profile = json.loads(engine.config.read_text())
+        profile["rules"] = ["DOMAIN,blocked.test,REJECT", "MATCH,DIRECT"]
+        self.assertEqual(engine.reload(profile), 204)
+        with server(verify.Echo) as echo, verify.socks(engine.proxy, LOCAL, echo.port) as sock:
+            sock.sendall(b"ok")
+            self.assertEqual(verify.receive(sock, 2), b"ok")
+        sock, head = verify.connect(engine.proxy, "blocked.test:443")
+        sock.close()
+        self.assertNotIn("200 OK", head)
+        self.assertEqual(engine.status()["quality"], {"successes": 0, "failures": 0,
+                         "standbyRecoveries": 0, "preconnectHits": 0, "medianDialMs": None})
 
     def test_real_core_refuses_wrong_server_ip(self):
         self.pair = issue(self.root / "wrong-ip", "192.0.2.1")
@@ -140,6 +157,9 @@ class PrivateProxy(unittest.TestCase):
         wait_for_spare(2)
         exchange(True)
         wait_for_spare(3)
+        quality = engine.status()["quality"]
+        self.assertEqual(quality["successes"], 1)
+        self.assertEqual(quality["preconnectHits"], 1)
         profile = json.loads(engine.config.read_text())
         profile["x-fastway-preconnect"] = False
         self.assertEqual(engine.reload(profile), 204)

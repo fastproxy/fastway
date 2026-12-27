@@ -117,6 +117,8 @@ class PrivateStandby(unittest.TestCase):
         query = f"/updates?catalog={before['catalogRevision']}&rules={before['rulesRevision']}"
         state = json.loads(engine.api(query)[1])
         self.assertNotIn("groups", state)
+        self.assertEqual(state["quality"], {"successes": 0, "failures": 0, "standbyRecoveries": 1,
+                                             "preconnectHits": 0, "medianDialMs": None})
         self.assertEqual(state["standby"], {"state": "active", "activeCount": 1,
                                             "until": self.policy["until"]})
         trace = json.loads(engine.api("/connections")[1])["connections"][0]["chains"]
@@ -135,6 +137,8 @@ class PrivateStandby(unittest.TestCase):
                 break
             time.sleep(0.01)
         self.assertEqual(engine.status()["standby"]["activeCount"], 0)
+        self.assertEqual(engine.status()["quality"]["successes"], 2)
+        self.assertEqual(engine.status()["quality"]["standbyRecoveries"], 1)
         self.assertEqual(len(self.first.hits), 1)
         self.assertFalse(self.second.hits)
 
@@ -151,6 +155,7 @@ class PrivateStandby(unittest.TestCase):
         self.restore_primary(wrong_identity=True)
         self.start()
         self.denied()
+        self.assertEqual(self.engine.status()["quality"]["failures"], 1)
         self.assertFalse(self.first.hits or self.second.hits)
 
     def test_handshake_timeout_uses_secondary_if_first_backup_fails(self):
@@ -163,7 +168,9 @@ class PrivateStandby(unittest.TestCase):
 
     def test_ineligible_destinations_and_latency_checks_do_not_use_standby(self):
         engine = self.start()
+        before = engine.status()["quality"]
         engine.api("/groups/AUTO/nodes/Private/probe", "PUT")
+        self.assertEqual(engine.status()["quality"], before)
         for target in ("127.0.0.1:443", "host.local:443", "10.0.0.1:80", "localhost:443",
                        "192.0.2.1:80", "169.254.169.254:80", "example.com:22", "[::1]:443"):
             self.denied(target)

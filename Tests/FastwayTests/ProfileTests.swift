@@ -208,6 +208,18 @@ struct ProfileTests {
         }
         let initial = try read(["groups": [["name": "A", "kind": "select", "nodes": []]],
                                 "providers": [], "unsupportedCount": 0, "rules": ["MATCH,A"]])
+        #expect(initial.quality == nil)
+        let empty = try read(["quality": ["successes": 0, "failures": 1, "standbyRecoveries": 2,
+                                           "preconnectHits": 3]], initial)
+        #expect(empty.quality?.medianDialMs == nil)
+        #expect(empty.quality?.failures == 1)
+        #expect(empty.quality?.standbyRecoveries == 2)
+        #expect(empty.quality?.preconnectHits == 3)
+        let measured = try read(["quality": ["successes": 4, "failures": 1, "standbyRecoveries": 2,
+                                              "preconnectHits": 3, "medianDialMs": 0]], empty)
+        #expect(measured.quality?.successes == 4)
+        #expect(measured.quality?.medianDialMs == 0)
+        #expect(try read([:], measured).quality == nil)
         #expect(initial.standby == nil)
         let backup = try read(["standby": ["state": "active", "until": 2_000_000_000, "activeCount": 2]], initial)
         #expect(backup.standby?.state == .active)

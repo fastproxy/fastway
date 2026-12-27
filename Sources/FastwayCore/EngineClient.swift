@@ -21,6 +21,14 @@ public struct SubscriptionCatalog: Decodable, Sendable {
 }
 
 public struct EngineSnapshot: Decodable, Sendable {
+    public struct Quality: Decodable, Sendable {
+        public let successes: Int
+        public let failures: Int
+        public let standbyRecoveries: Int
+        public let preconnectHits: Int
+        public let medianDialMs: UInt64?
+    }
+
     public struct Standby: Decodable, Sendable {
         public enum State: String, Decodable, Sendable {
             case ready, active, expired, unavailable
@@ -89,10 +97,11 @@ public struct EngineSnapshot: Decodable, Sendable {
     public let rulesRevision: UInt64
     public let warning: String?
     public let standby: Standby?
+    public let quality: Quality?
 
     private enum Keys: String, CodingKey {
         case mode, proxyPort, uploadTotal, downloadTotal, activeCount, groups, providers
-        case unsupportedCount, rules, catalogRevision, rulesRevision, warning, standby
+        case unsupportedCount, rules, catalogRevision, rulesRevision, warning, standby, quality
     }
 
     private static let previous = CodingUserInfoKey(rawValue: "Fastway.previousSnapshot")!
@@ -108,6 +117,7 @@ public struct EngineSnapshot: Decodable, Sendable {
         rulesRevision = try data.decode(UInt64.self, forKey: .rulesRevision)
         warning = try data.decodeIfPresent(String.self, forKey: .warning)
         standby = try data.decodeIfPresent(Standby.self, forKey: .standby)
+        quality = try data.decodeIfPresent(Quality.self, forKey: .quality)
 
         let previous = decoder.userInfo[Self.previous] as? Self
         if let previous, previous.catalogRevision == catalogRevision {

@@ -19,6 +19,8 @@ final class OverviewPage: NSViewController {
     private let routeDetail = UIStyle.caption()
     private let mode = NSSegmentedControl(labels: RoutingMode.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
     private let health = UIStyle.label(monospaced: true)
+    private let quality = UIStyle.label(monospaced: true)
+    private let qualityRow = UIStyle.row([])
     private let policy = ActionButton("选择节点", style: .link)
     private let policyRow = UIStyle.row([])
     private let endpoint = UIStyle.label(size: 12, color: UIStyle.muted, monospaced: true)
@@ -120,8 +122,11 @@ final class OverviewPage: NSViewController {
         ai.setContentCompressionResistancePriority(.required, for: .horizontal)
         for v in [ai, NSView(), policy] { policyRow.addArrangedSubview(v) }
         let availability = UIStyle.row([UIStyle.caption("节点状态", size: 13), NSView(), health])
+        let primary = UIStyle.caption("主线新建连接", size: 13)
+        primary.setContentCompressionResistancePriority(.required, for: .horizontal)
+        for v in [primary, NSView(), quality] { qualityRow.addArrangedSubview(v) }
         let node = UIStyle.column([route, routeDetail], spacing: 5)
-        let rows = UIStyle.column([routing, availability, policyRow], spacing: 3)
+        let rows = UIStyle.column([routing, availability, qualityRow, policyRow], spacing: 3)
         for row in rows.arrangedSubviews { row.heightAnchor.constraint(equalToConstant: 34).isActive = true }
         return UIStyle.column([header, node, rows], spacing: 16)
     }
@@ -236,6 +241,7 @@ final class OverviewPage: NSViewController {
             } ?? "连接后显示当前线路和节点状态"
         }
         route.toolTip = route.stringValue
+        updateQuality(snapshot?.mode == .direct ? nil : snapshot?.quality)
 
         if model.catalogVersion != healthRevision {
             healthRevision = model.catalogVersion
@@ -268,6 +274,22 @@ final class OverviewPage: NSViewController {
             policy.setAccessibilityHelp(policy.toolTip)
         }
         subscription.update(model)
+    }
+
+    private func updateQuality(_ recent: EngineSnapshot.Quality?) {
+        qualityRow.isHidden = recent == nil
+        guard let recent else { return }
+
+        let attempts = recent.successes + recent.failures + recent.standbyRecoveries
+        let median = recent.medianDialMs.map { "\($0) ms" } ?? "—"
+        quality.stringValue = attempts == 0 ? "暂无样本" : "成功 \(recent.successes)/\(attempts) · \(median)"
+        quality.toolTip = """
+        最近 \(attempts + recent.preconnectHits) 次实际连接（最多 64 次）
+        主线新建成功 \(recent.successes) 次，备用接替 \(recent.standbyRecoveries) 次，最终失败 \(recent.failures) 次
+        命中预连接 \(recent.preconnectHits) 次，不计入新建连接
+        主线新建成功耗时中位数 \(median)（含目标连接，不含网页加载）
+        """
+        quality.setAccessibilityHelp(quality.toolTip)
     }
 
     @objc private func toggle() { model.toggleConnection() }
