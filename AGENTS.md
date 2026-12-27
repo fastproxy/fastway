@@ -1,6 +1,6 @@
 # Working on Fastway
 
-Fastway is a native macOS proxy client, a Rust forwarding core, and an optional private CONNECT server. Treat network security and performance as release criteria. A faster path must preserve the user's routing choices, authentication, and recovery behavior.
+Fastway includes a native macOS proxy client, a Rust forwarding core, and an optional private gateway with separate TCP and QUIC listeners. Treat network security and performance as release criteria. A faster path must preserve the user's routing choices, authentication, and recovery behavior.
 
 ## Find the owner
 
@@ -9,10 +9,12 @@ Fastway is a native macOS proxy client, a Rust forwarding core, and an optional 
 | AppKit windows, menu bar, and settings | `Sources/Fastway/` |
 | Profiles, the core process, proxy settings, and TUN sessions | `Sources/FastwayCore/` |
 | Recovery after the app exits | `Sources/FastwayRecovery/`, `Tests/Recovery/` |
-| Profile parsing, subscriptions, routing, and probes | `Core/src/config.rs`, `Core/src/subscription.rs`, `Core/src/state/` |
+| Profile parsing, subscription formats, routing, and probes | `Core/src/config.rs`, `Core/src/subscription.rs`, `Core/src/subscription/formats.rs`, `Core/src/state/` |
 | TCP relay, outbound protocols, and control API | `Core/src/proxy.rs`, `Core/src/outbound.rs`, `Core/src/control.rs` |
 | Privileged macOS helper, routes, and DNS | `Tunnel/src/` |
 | Private gateway and device identities | `Server/src/`, `scripts/issue-identity.sh`, `scripts/deploy-server.py`, `deploy/` |
+| Private Hysteria 2 client, listener, and loopback tests | `Core/src/outbound/mtls/hysteria2.rs`, `Server/src/tunnel/hysteria2.rs`, `Tests/Integration/test_private_hysteria2.py` |
+| Private connection quality and handshake pacing | `Core/src/state/quality.rs`, `Core/src/outbound/mtls/pacing.rs`, `Sources/Fastway/OverviewPage.swift` |
 
 The Swift package and the three Rust crates build separately. Run Cargo inside the relevant crate so rustup reads its toolchain file. Keep all three lockfiles. Change vendored sources only for a specific compatibility need. Preserve their notices and record local changes.
 
@@ -20,6 +22,7 @@ The Swift package and the three Rust crates build separately. Run Cargo inside t
 
 - Keep the mixed proxy on loopback. Protect TCP control with its session token and Unix control with restrictive file permissions. These controls protect different endpoints.
 - Preserve TLS 1.3 mutual authentication and server IP verification for `fastway-mtls`. Keep keys out of profiles. Never load a device identity from a subscription.
+- Keep `type: hysteria2` separate from `type: fastway-mtls` with `network: hysteria2`. Private Hysteria 2 requires one local node and disallows standby and TCP fallback. When the profile omits groups, create a manual `select` group. Verify certificate expiry, session replacement with an active stream, and failure without replay.
 - Preserve the server's destination checks after DNS resolution. A certificate error or an authenticated CONNECT denial must not trigger standby. Test expiry on both new and active connections.
 - Respect explicit rules, pinned nodes, and ordered fallback. Do not silently switch to `DIRECT`. A second dial can disclose the destination. Send application bytes only to the winning path and never replay a request.
 - Bound concurrent work, retries, probes, connection pools, and idle time. Document changes to which hosts receive traffic and how to opt out. Do not promise anonymity, uninterrupted access, or protection from bans.
@@ -28,7 +31,15 @@ The Swift package and the three Rust crates build separately. Run Cargo inside t
 
 ## Verify the change
 
-Run commands from the repository root. Start with the affected tests. For a full macOS check, use Swift 6, rustup, OpenSSL 3, and a Python build with TLS 1.3 support.
+Run commands from the repository root. Start with the affected tests. For a full macOS check, use Swift 6, rustup, OpenSSL 3, and a Python build with TLS 1.3 support. Install the HTTP/2 test dependency in a virtual environment to match CI.
+
+```sh
+python3 -m venv .build/verify-python
+source .build/verify-python/bin/activate
+python3 -m pip install 'h2==4.3.0'
+```
+
+For gateway changes, build the release binaries below and run the affected `Tests/Integration/test_private_*.py` files on loopback. The full suite also covers the TCP and UDP services sharing a port.
 
 ```sh
 for crate in Core Tunnel Server; do

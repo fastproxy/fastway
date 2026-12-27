@@ -38,9 +38,13 @@ Fastway 只转发应用的 TCP 流量。通过 QUIC 或 HTTP/3 连接上游需�
 
 Linux 上的 SOCKS5 直连 TCP 可用 `splice` 在内核中转发。加密连接仍经过对应协议处理。符合条件时，Fastway 还会测试多路复用，在收到真实回包后准备短时预连接。[了解额外请求和各项开关](docs/guide.zh-CN.md#优化开关)。
 
-使用[私人代理](deploy/private-proxy.md#复用连接和选择直连域名)时，可以在节点上设置 `network: h2` 复用已认证的连接。另一个独立的顶层选项 `x-fastway-domestic-direct: true` 可让规则模式下清单内的国内域名走直连。两项都需手动开启。概览页按阶段统计主线连接失败次数，并显示有多少请求因连续网络故障而等待。统计使用实际请求，无需额外测速。
+## 私人网关
 
-需要对比两种传输时，可在同一网关的 UDP 443 上[并行运行 Hysteria 2](deploy/private-proxy.md#并行测试-hysteria-2)。服务端和设备沿用原证书。测试使用单独的本地配置，关闭备用，保留主线配置。
+默认使用基于 TCP 的 HTTP/1.1。设置 `network: h2` 可复用已认证的连接。从 0.2.13 起，可以保留 TCP 服务，同时[通过 UDP 443 测试 Hysteria 2](deploy/private-proxy.md#并行测试-hysteria-2)。两项服务共用原有证书。Hysteria 2 测试使用独立的单节点配置，失败时不会切回 TCP 或启用备用订阅。[对比三种传输方式](docs/guide.zh-CN.md#选择私人网关传输方式)。
+
+同一域名的预连接反复闲置过期后，Fastway 会暂停补充。连续出现网络故障时，内核会延后下一次握手。**连接**页的[连接统计](docs/guide.zh-CN.md#读懂私人连接统计)显示各阶段的失败次数和因退避而等待的请求数，数据来自实际请求，无需额外测速。
+
+规则模式下，开启 `x-fastway-domestic-direct: true` 可让[清单内的域名](deploy/private-proxy.md#复用连接和选择直连域名)使用本地网络和 DNS 直连。自动生成的私人配置默认关闭此项。
 
 ## 网络安全与封禁风险
 

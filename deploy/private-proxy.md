@@ -6,7 +6,7 @@
 
 ## 使用范围
 
-- 服务端同时处理最多 32 个未完成的 TLS 握手，每个来源 IP 最多占 8 个名额。共用公网 IP 的设备共享这 8 个名额。握手成功、失败、取消或 8 秒超时后立即释放名额，已认证的隧道不占用握手名额。
+- 每项服务最多同时处理 32 个未完成的握手，同一来源 IP 最多占 8 个名额。共用公网 IP 的设备共享这一上限。认证完成、失败、取消或 8 秒超时后释放名额。TCP 和 UDP 服务各自执行这些限制。
 - 服务端仍然要求可信的客户端证书。请求客户端证书时不再附带客户端 CA 名称列表。发起握手的一方仍能读取服务端证书和签发者信息。
 - 自动生成的配置只有一个节点，没有订阅和直连备用。选用规则模式时，连接失败会报错。手动切到直连、退出 Fastway 或关闭 TUN 后，系统可以直接联网。系统代理模式只覆盖遵守代理设置的应用。
 - 配置中的 `x-fastway-preconnect: true` 会在收到实际回包后为 `chatgpt.com`、`api.openai.com`、`openai.com` 的 443 端口各保留至多一个备用连接。预连接使用经过双向认证的通道，不会提前发送网页请求，闲置 6 秒后关闭。同一域名连续两次预连接过期后，暂停补充。若请求间隔有规律，允许再延后尝试一次。6 秒内收到两次实际回包也会恢复补充。命中可用的预连接后，过期计数清零。设为 `false` 可关闭。
@@ -33,7 +33,13 @@ rules:
 - **国内直连**。规则模式下先匹配已有规则。Fastway 在末尾的 MATCH 前插入[域名清单](../Core/src/config.rs)，覆盖 `.cn`、百度、京东、哔哩哔哩、虎扑、闲鱼等站点，以及 `doubanio.com`、`pddpic.com` 等专用资源域名。配置需要只有一个静态私人节点、没有订阅提供方，最后一条 MATCH 指向该节点或仅包含它的组。未列出的域名、第三方资源和裸 IP 仍按原规则处理。直连使用本地 DNS，本地网络可见目标，网站看到你的本地出口 IP。删除顶层字段 `x-fastway-domestic-direct` 或设为 `false` 即可关闭。直连失败不会转到旧订阅。
 - **网关 DNS**。服务器按域名和端口缓存最多 256 条成功结果，每条最多 16 个通过检查的 IPv4 地址，保留 5 秒。每次连接都会重新排除本机和受限地址。地址变化可能需要 5 秒才生效。
 - **连续失败后的等待**。同一网关在认证前连续两次发生网络故障后，下一次新握手先等待 250 毫秒。若继续失败，等待时间逐次翻倍，最长 2 秒。认证成功或切换网络后重置。可用的现有连接继续复用。等待计入主线建连时限，等待本身不会触发备用，也不会启动后台重试。
-- **连接质量**。内存中只保留最近 64 次私人连接的结果，不记录目标域名。中位耗时统计主线成功新建连接到 CONNECT 完成的时间。预连接命中和备用接替单独计数，直连和测速不计入。将指针移到主线连接统计上，可查看 TCP、TLS 和认证后的 CONNECT 失败次数。CONNECT 包括网关连接目标的阶段。备用成功接替时仍会统计主线失败。等待过的请求也可能成功。复用连接后，服务器 IP、时间和流量大小仍然可见，仅凭这些统计无法判断是否遭遇封锁。
+- **连接统计**。在**连接**页将指针移到**主线新建连接**的数字上，可[查看最近的连接结果](../docs/guide.zh-CN.md#读懂私人连接统计)。TCP 配置显示 TCP、TLS 和 CONNECT 失败次数。私人 Hysteria 2 配置分别统计 QUIC 会话建立和目标连接失败次数。复用会话后，网关 IP、连接时间和流量大小仍然可见。
+
+### 直连域名变更
+
+如果已经启用 `x-fastway-domestic-direct`，从 0.2.11 升级后，以下 15 个域名及其子域名也会匹配直连规则。要让某个主机继续走私人节点，可在最后一条 `MATCH` 之前加入显式规则，例如 `DOMAIN,bbs.hupu.com,Private`。将 `Private` 换成实际节点名。
+
+`c-ctrip.com`、`cctv.com`、`doubanio.com`、`dpfile.com`、`fliggy.com`、`goofish.com`、`hupu.com`、`iqiyipic.com`、`meituan.net`、`pddpic.com`、`qunarzz.com`、`suning.com`、`xiachufang.com`、`xinhuanet.com`、`ykimg.com`。
 
 ## 并行测试 Hysteria 2
 
@@ -50,7 +56,7 @@ sudo systemctl is-active fastway-server.service
 sudo systemctl is-active fastway-hysteria2.service
 ```
 
-在 Mac 上另存一份本地配置，示例地址和端口改成现有设备身份对应的值。只留一个私人节点，省略备用、订阅源、密码和证书选项。可复制原来的直连和预连接开关。
+在 Mac 上将以下配置保存在仓库外的 `~/.config/fastway/trial.yaml`。将示例 IPv4 地址和端口改为现有设备身份对应的值。只留一个私人节点，省略订阅源、备用策略、密码和证书选项。示例使用手动选择组，不安排定时测速。省略策略组时，内核会自动创建同类型的组。
 
 ```yaml
 mode: rule
@@ -62,15 +68,29 @@ rules:
   - MATCH,AUTO
 ```
 
-保持系统配置不变。用 `fastway-core --config trial.yaml --proxy-port 0` 启动独立内核，只让测试请求使用它打印的本机端口。若已启用 TUN，用 `FASTWAY_TUN_EGRESS` 和 `FASTWAY_TUN_DNS` 指定物理网卡和该网卡的 DNS 服务器，避免测试流量嵌套经过另一条线路。把 `ip` 设为预期出口地址，`trial_port` 设为刚打印的端口。在项目根目录运行 `python3 -B scripts/verify-private.py "$ip" --port "$trial_port"`。它使用 HTTP CONNECT 和 SOCKS5 访问 Cloudflare，再向 Google 或 Cloudflare 请求 204 响应。私人测试配置省略策略组时默认使用手动选择，不安排定时测速。私人测试节点失败后不会重试 TCP 或切到其他节点。订阅里的普通 `type: hysteria2` 节点无法读取设备身份。
+在仓库根目录先离线检查配置和本地身份，再启动独立内核。离线检查不会访问网关。若已启用 TUN，请事先将 `FASTWAY_TUN_EGRESS` 设为物理网卡名，将 `FASTWAY_TUN_DNS` 设为该网卡的 DNS 服务器地址，多个地址用英文逗号分隔，避免测试流量再次经过隧道。
 
-私人测试节点会复用同一网卡上的已认证会话。如果距离上次申请新流已超过 60 秒，下一次请求会重新认证。已有流可以继续收发数据，连续 5 分钟没有进度的流会被网关关闭。一次请求失败后不会重放。
+```sh
+trial="$HOME/.config/fastway/trial.yaml"
+Core/target/release/fastway-core --config "$trial" --check &&
+  Core/target/release/fastway-core --config "$trial" --proxy-port 0
+```
 
-测试后退出独立内核。要让服务随服务器启动，执行 `sudo systemctl enable fastway-hysteria2.service`。若只想停用 UDP 服务，执行 `sudo systemctl disable --now fastway-hysteria2.service`。将来换证后，分别重启已启用的服务才能加载新证书。两种传输共用一个 IP，一次请求成功无法证明长期可用。
+保持内核运行。在另一个终端里，把 `ip` 设为预期的公网出口 IPv4 地址，把 `trial_port` 设为刚打印的 `proxyPort`。以下可选检查通过 HTTP CONNECT 和 SOCKS5 向 `www.cloudflare.com` 以及 `www.gstatic.com` 或 `cp.cloudflare.com` 发送 HTTPS 请求，不会更改系统代理设置。
+
+```sh
+python3 -B scripts/verify-private.py "$ip" --port "$trial_port"
+```
+
+客户端会在同一网卡上复用已认证的 QUIC 会话，每个会话最多承载 64 条并发 TCP 流。距离上次申请新流满 60 秒后，下一个请求会建立新会话，原有数据流可继续传输。网关会关闭连续 5 分钟没有进度的数据流。任一端的证书到期时，网关会终止会话。
+
+请求失败后不会换用 TCP 或其他节点重放。QUIC 传输异常后，后续请求可以重新建立会话并认证。要恢复 TCP，退出测试内核，继续使用原配置。
+
+要让服务随服务器启动，执行 `sudo systemctl enable fastway-hysteria2.service`。若只想停用 UDP 服务，执行 `sudo systemctl disable --now fastway-hysteria2.service`。将来换证后，分别重启已启用的服务才能加载新证书。两种传输共用一个 IP，一次请求成功无法证明长期可用。
 
 ## 临时使用旧订阅作备用
 
-从 Fastway 0.2.10 起，单个私人节点可选用已缓存的订阅作为临时备用。默认部署仍然只使用私人节点。备份线路能在主节点暂时不可达时维持部分访问，无法保证某个 IP、端口或协议长期可用。
+只有使用 HTTP/1.1 或 HTTP/2 的私人配置支持临时备用，默认关闭。可以从现有订阅缓存中指定一两个可信节点。备用服务商能看到经它转发的目标和流量特征。Fastway 无法保证持续可用或避免封锁。
 
 启用时，在私人配置的顶层添加以下内容。用 Mac 上 `~/Library/Application Support/Fastway/subscriptions/` 内缓存的实际信息替换占位符。请在本机核对节点，不要发送或上传缓存。
 

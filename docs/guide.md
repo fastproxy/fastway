@@ -49,7 +49,19 @@ Fastway forwards TCP application traffic only. Hysteria, Hysteria 2, TUIC, and H
 
 Subscriptions are limited to 20 MiB and 16,384 node records. Text records are limited to 64 KiB per line. **设置** shows how many text records were skipped. **节点** marks incompatible nodes as **不支持**. A refresh with no compatible nodes, duplicate names, or an invalidated pin keeps the existing cache. Private standby uses saved indices, so every node record must parse to keep each index pointing at its intended server.
 
-Fastway requires certificate verification for TLS. TLS obfuscation in simple-obfs and Snell only imitates record framing and provides no certificate verification. Subscriptions cannot load device identities, import WireGuard private keys, join a Tailscale network, or launch external programs. Configure private `fastway-mtls` nodes locally. For a [parallel Hysteria 2 trial](../deploy/private-proxy.en.md#test-hysteria-2-alongside-tcp), use `network: hysteria2` with that type in a separate single-node profile. A subscription node with `type: hysteria2` uses its own credentials.
+Fastway requires certificate verification for TLS. TLS obfuscation in simple-obfs and Snell only imitates record framing and provides no certificate verification. Subscriptions cannot load device identities, import WireGuard private keys, join a Tailscale network, or launch external programs.
+
+## Choose a private gateway transport
+
+Use `type: fastway-mtls` in a local profile for a [paired gateway](../deploy/private-proxy.en.md). Fastway looks up the device identity by the server's IPv4 address and port. Keep keys outside the profile. A subscription entry with `type: hysteria2` uses the subscription's credentials.
+
+| Setting on the private node | Gateway service | When to use it |
+| --- | --- | --- |
+| Omit `network` | TCP 443 | The generated profile opens a separate HTTP/1.1 CONNECT tunnel for each connection. |
+| `network: h2` | Same TCP service | Share an authenticated connection across requests. An older gateway can negotiate HTTP/1.1. |
+| `network: hysteria2` | Separate UDP 443 service | [Test QUIC alongside TCP](../deploy/private-proxy.en.md#test-hysteria-2-alongside-tcp) with the same certificates. Each session carries up to 64 concurrent TCP streams. |
+
+Only the TCP options support [time-limited standby](../deploy/private-proxy.en.md#time-limited-standby). A private Hysteria 2 profile must contain one node and no providers, standby policy, or group fallback. Omit the group to get a manual `select` group with no scheduled probes. Fastway returns an error without retrying over TCP or another node. Explicit `DIRECT` and `REJECT` rules still apply.
 
 ## Connect and disconnect
 
@@ -75,6 +87,14 @@ dist/Fastway.app/Contents/MacOS/Fastway --connect
 | **设置** · Settings | Manage subscriptions, appearance, and menu bar rates. Clearing the field does not delete a saved subscription. |
 
 Press `⌘1` through `⌘5` to switch pages. Use `⌘F` on the nodes and rules pages. Disconnect before editing a subscription. Changing only the refresh interval preserves the URL. If a provider removes a pinned node or changes it to an unsupported protocol, Fastway rejects the refresh. Choose another node or release the pin, then refresh again.
+
+## Read private connection statistics
+
+On **连接**, hover over **主线新建连接** to inspect the last 64 private connection outcomes. Fastway excludes direct traffic and probes. It keeps the results in memory without destination names.
+
+- **成功 8/10** means eight of ten new connection attempts succeeded on the primary route. The other two used standby or failed. Preconnection hits count separately. The median covers successful primary setup through the destination connection and excludes page loading.
+- **主线失败** shows TCP, TLS, and CONNECT failures on a TCP gateway. On a private Hysteria 2 gateway, **QUIC** covers session setup and authentication. **目标连接** covers the request after authentication and the gateway's connection to the destination.
+- **退避等待** counts requests that waited after repeated failures. A request can wait and still succeed. A successful standby connection still counts as a primary failure. These figures alone cannot identify a network block.
 
 ## How Fastway chooses a route
 

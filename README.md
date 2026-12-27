@@ -38,9 +38,13 @@ These are local release-build measurements on a Mac with Apple silicon. The firs
 
 Linux can use `splice` for direct SOCKS5 TCP relays. Encrypted paths keep their protocol handlers. On eligible routes, Fastway also tests multiplexing and prepares short-lived connections after real replies. [Review the extra requests and disable individual optimizations](docs/guide.md#optimization-switches).
 
-For a [private gateway](deploy/private-proxy.en.md#reuse-connections-and-choose-direct-routes), add `network: h2` to the node to share authenticated connections. The separate profile option `x-fastway-domestic-direct: true` routes listed Chinese domains directly in rule mode. Both are opt-in. The overview shows primary failures by stage and how many requests waited after repeated network failures. These counts use real requests and require no extra probes.
+## Private gateway
 
-To compare transports without changing your primary profile, run the [optional Hysteria 2 service](deploy/private-proxy.en.md#test-hysteria-2-alongside-tcp) on UDP 443. It uses the same device and server certificates. Test it with a separate local profile without standby.
+The default gateway uses HTTP/1.1 over TCP. Set `network: h2` to share authenticated connections. Starting with 0.2.13, you can also test [Hysteria 2 on UDP 443](deploy/private-proxy.en.md#test-hysteria-2-alongside-tcp) alongside the TCP service. Both services use the same certificates. The Hysteria 2 trial requires a separate single-node profile and never switches to TCP or standby. [Compare the three transports](docs/guide.md#choose-a-private-gateway-transport).
+
+When spare connections repeatedly expire unused, Fastway pauses refills for that host. After repeated network failures, it delays the next handshake. On **连接**, [connection statistics](docs/guide.md#read-private-connection-statistics) show where attempts failed and how often requests waited. These figures come from real requests without extra probes.
+
+The optional `x-fastway-domestic-direct: true` setting sends [listed domains](deploy/private-proxy.en.md#reuse-connections-and-choose-direct-routes) through your local network and DNS in rule mode. The generated private profile leaves it off.
 
 ## Network security and limits
 

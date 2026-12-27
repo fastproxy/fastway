@@ -6,7 +6,7 @@ This setup pairs one Mac with a Linux server that has a public IPv4 address. Fas
 
 ## What the gateway covers
 
-- The gateway accepts up to 32 unfinished TLS handshakes at once, with a limit of eight per source IP. Devices behind one public address share this limit. Authentication, failure, cancellation, or the eight-second timeout releases the slot. Established tunnels no longer occupy a handshake slot.
+- Each service admits up to 32 pending handshakes, with at most eight per source IP. Devices behind one public address share that limit. Authentication, failure, cancellation, or an eight-second timeout releases the slot. The TCP and UDP services enforce these limits independently.
 - The server requires a trusted client certificate and omits the list of client CA names in the TLS certificate request. A connecting peer can still read the server certificate and its issuer.
 - The generated profile has one private node, no subscription, and no direct fallback. In rule mode a failed connection returns an error. Direct mode, quitting Fastway, or leaving TUN can allow direct access. Some apps ignore system proxy settings.
 - The gateway resolves hostnames and accepts public IPv4 destinations on TCP ports 80 and 443. It rejects local, private, metadata, and other reserved addresses. IPv6-only destinations, SSH, and application UDP traffic (including QUIC) are unsupported.
@@ -16,7 +16,7 @@ This setup pairs one Mac with a Linux server that has a public IPv4 address. Fas
 
 ## Reuse connections and choose direct routes
 
-The generated profile keeps HTTP/1.1 and leaves domestic direct routing off. To opt in, edit the existing node and add the top-level switch in your local profile. Keep the actual server IP, preconnection setting, rules and any standby deadline. This example uses a documentation address.
+The generated profile uses HTTP/1.1 and leaves domestic direct routing off. Enable either option independently. Set `network: h2` on the private node to reuse connections. Set `x-fastway-domestic-direct: true` at the top level to enable direct routes. Keep the actual server IP, preconnection setting, rules and any standby deadline. This example uses a documentation address.
 
 ```yaml
 mode: rule
@@ -30,10 +30,16 @@ rules:
 ```
 
 - **Connection reuse.** On the same port, TLS negotiates HTTP/2 or HTTP/1.1 with an older peer. The first request opens a connection. With eight active streams, another request can open a second connection. Each supports up to 96 concurrent streams. A change of network retires the old pool for new requests. An unused client connection closes after a minute. A tunnel with no progress closes after five minutes. Loss on one TCP connection can delay several transfers. Remove `network: h2` to return to HTTP/1.1. The gateway never replays a failed CONNECT.
-- **Direct routes.** In rule mode, earlier rules take priority. Fastway inserts the [listed suffixes](../Core/src/config.rs), before the final match. The list includes `.cn`, Baidu, JD, Bilibili, Hupu, Xianyu, and dedicated asset domains such as `doubanio.com` and `pddpic.com`. This requires one static private node, no providers and a final match to that node or its single-member group. An unlisted site, a third-party resource or a literal IP keeps its configured route. The local network can see direct destinations and the sites see your normal exit address. Direct names use local DNS. Set `x-fastway-domestic-direct` to `false` or remove it to disable these additions. A failed direct request does not go to standby.
+- **Direct routes.** In rule mode, earlier rules take priority. Fastway inserts the [listed suffixes](../Core/src/config.rs) before the final match. The list includes `.cn`, Baidu, JD, Bilibili, Hupu, Xianyu, and dedicated asset domains such as `doubanio.com` and `pddpic.com`. This requires one static private node, no providers and a final match to that node or its single-member group. An unlisted site, a third-party resource or a literal IP keeps its configured route. The local network can see direct destinations and the sites see your normal exit address. Direct names use local DNS. Set `x-fastway-domestic-direct` to `false` or remove it to disable these additions. A failed direct request does not go to standby.
 - **Gateway DNS.** For repeated host and port pairs the gateway keeps up to 256 successful answers for five seconds, with up to 16 vetted IPv4 addresses each. It checks local and prohibited destinations again before each dial. Address changes can take up to five seconds to appear.
 - **Connection attempts.** Two consecutive network failures before authentication delay the next new handshake to that gateway. Delays start at 250 ms, double up to two seconds, and reset on success or a network change. Fastway waits for demand and reuses healthy sessions. Waiting alone cannot trigger standby. The primary request deadline includes the wait.
-- **Overview.** The latest 64 private dial outcomes stay in memory without destination names. The median covers successful fresh primary dials through CONNECT. Preconnected streams and standby recoveries have separate counts. Direct traffic and probes are excluded. Hover over the primary connection count to see TCP, TLS, and authenticated CONNECT failures. CONNECT includes attempts to reach the destination. A primary failure still counts if standby succeeds. The wait count can include successful requests. These measurements cannot establish whether a network is blocking traffic. Connection reuse leaves the server IP, timing and traffic volume visible.
+- **Connection statistics.** Hover over **主线新建连接** on **连接** to [read recent outcomes](../docs/guide.md#read-private-connection-statistics). TCP profiles show TCP, TLS, and CONNECT failures. The private Hysteria 2 trial reports QUIC setup and destination connection failures separately. Reusing a session still exposes the gateway IP, timing, and traffic volume.
+
+### Changes to direct routing
+
+If you already enabled `x-fastway-domestic-direct`, upgrading from 0.2.11 adds the following 15 suffixes and their subdomains to the direct rules. To keep a particular host on the private route, place an explicit rule such as `DOMAIN,bbs.hupu.com,Private` before the final `MATCH`. Replace `Private` with your node name.
+
+`c-ctrip.com`, `cctv.com`, `doubanio.com`, `dpfile.com`, `fliggy.com`, `goofish.com`, `hupu.com`, `iqiyipic.com`, `meituan.net`, `pddpic.com`, `qunarzz.com`, `suning.com`, `xiachufang.com`, `xinhuanet.com`, and `ykimg.com`.
 
 ## Test Hysteria 2 alongside TCP
 
@@ -50,7 +56,7 @@ sudo systemctl is-active fastway-server.service
 sudo systemctl is-active fastway-hysteria2.service
 ```
 
-On the Mac, save a separate local file with the same IP and port as your identity. Replace the example address. Keep a single private node and omit standby, providers, passwords and certificate options. Copy your direct routing and preconnection settings if needed.
+On the Mac, save this profile outside the checkout as `~/.config/fastway/trial.yaml`. Replace the example IPv4 address and port with the values for your existing identity. Keep one private node and omit providers, standby, passwords, and certificate options. The manual group below schedules no probes. If you omit the group, Fastway creates the same type of group automatically.
 
 ```yaml
 mode: rule
@@ -62,11 +68,25 @@ rules:
   - MATCH,AUTO
 ```
 
-Keep the system profile unchanged. Start an isolated core with `fastway-core --config trial.yaml --proxy-port 0` and use the printed loopback port only for test requests. If TUN is already active, bind the test core to its physical uplink and DNS servers with `FASTWAY_TUN_EGRESS` and `FASTWAY_TUN_DNS` to avoid measuring a nested path. Set `ip` to the expected public exit and `trial_port` to the printed port. Run `python3 -B scripts/verify-private.py "$ip" --port "$trial_port"` from the project root. This checks Cloudflare and a Google or Cloudflare 204 endpoint over HTTP CONNECT and SOCKS5. The private trial creates a manual group if none is present, so it schedules no group probes by default. The private trial never retries over TCP or another node. A regular subscription node of type `hysteria2` cannot read the device identity.
+From the repository root, validate the local profile and identity, then start a separate core. The offline check does not contact the gateway. If TUN is active, first set `FASTWAY_TUN_EGRESS` to the physical interface name and `FASTWAY_TUN_DNS` to its comma-separated DNS server addresses. This keeps the test path out of the active tunnel.
 
-The private trial shares an authenticated session on the same uplink. After a gap of 60 seconds between stream requests, the next request authenticates a new session. Existing streams keep running. The gateway closes a stream after five minutes without progress. Fastway never replays a failed request.
+```sh
+trial="$HOME/.config/fastway/trial.yaml"
+Core/target/release/fastway-core --config "$trial" --check &&
+  Core/target/release/fastway-core --config "$trial" --proxy-port 0
+```
 
-After testing, stop the test core. To start the service at boot, run `sudo systemctl enable fastway-hysteria2.service`. To turn off only the UDP service, run `sudo systemctl disable --now fastway-hysteria2.service`. If you renew certificates later, restart each enabled service to load them. Both transports depend on the same IP. A successful request does not establish long-term availability.
+Leave the core running. In a second terminal, set `ip` to the expected public exit IPv4 address and `trial_port` to the printed `proxyPort`. The following optional check sends HTTPS requests through HTTP CONNECT and SOCKS5 to `www.cloudflare.com` and to `www.gstatic.com` or `cp.cloudflare.com`. It leaves system proxy settings unchanged.
+
+```sh
+python3 -B scripts/verify-private.py "$ip" --port "$trial_port"
+```
+
+The client reuses an authenticated QUIC session on the same uplink for up to 64 concurrent TCP streams. When at least 60 seconds have passed since the last stream request, the next request opens a fresh session. Existing streams continue. The gateway closes a stream after five minutes without progress and ends the session when either peer certificate expires.
+
+A failed request is never replayed over TCP or another node. If the QUIC transport fails, a later request can authenticate a new session. To resume TCP, stop the trial core and use your original profile.
+
+To start the service at boot, run `sudo systemctl enable fastway-hysteria2.service`. To turn off only the UDP service, run `sudo systemctl disable --now fastway-hysteria2.service`. If you renew certificates later, restart each enabled service to load them. Both transports depend on the same IP. A successful request does not establish long-term availability.
 
 ## First deployment
 
@@ -115,7 +135,7 @@ python3 -B scripts/verify-private.py "$ip" --port 7890
 
 ## Time-limited standby
 
-By default Fastway uses only the private node. Starting with 0.2.10 you can explicitly allow one or two nodes from an existing subscription cache. The old provider can see the destinations and traffic patterns of standby connections. Only choose nodes you trust. Availability and protection from blocks are never guaranteed.
+Standby is available to private HTTP/1.1 and HTTP/2 profiles only. It is off by default. You can explicitly allow one or two nodes from an existing subscription cache. The provider can see destinations and traffic patterns on those connections. Choose nodes you trust. Fastway cannot guarantee availability or prevent blocks.
 
 Add these fields to the top level of your private profile. Use your local cache under `~/Library/Application Support/Fastway/subscriptions/`. Replace all example values. Do not share the cache.
 
