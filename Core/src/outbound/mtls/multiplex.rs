@@ -18,7 +18,7 @@ use tokio::{
 use tokio_util::task::AbortOnDropHandle;
 use xray_transport::{DnsResolver, TransportDialer};
 
-use super::{BoxStream, Client, Destination, Failure, http1};
+use super::{BoxStream, Client, Destination, Failure, Kind, http1};
 
 const STREAMS: usize = 96;
 const PARENTS: usize = 2;
@@ -64,9 +64,10 @@ impl Cache {
             return Err(reason);
         }
         if let Some(parent) = self.least_busy() {
-            return match reason {
-                Failure::Unreachable => parent.lease(),
-                Failure::Rejected => Err(reason),
+            return if reason.unreachable() {
+                parent.lease()
+            } else {
+                Err(reason)
             };
         }
         self.failed = Some((Instant::now(), reason));
@@ -112,7 +113,7 @@ impl Cache {
         if self.network.ptr_eq(network) {
             self.legacy_until = None;
             if self.parents.is_full() {
-                return self.least_busy().ok_or(Failure::Rejected)?.lease();
+                return self.least_busy().ok_or(Failure::Unavailable)?.lease();
             }
             self.parents.push(session.clone());
         }
@@ -128,6 +129,7 @@ impl Pool {
         dialer: &Arc<TransportDialer>,
         resolver: &dyn DnsResolver,
         auth_budget: Option<Duration>,
+        waited: &mut bool,
     ) -> Result<BoxStream, Failure> {
         let started = Instant::now();
         let deadline = started + CONNECT;
@@ -145,17 +147,16 @@ impl Pool {
                     setup = Some(
                         timeout_at(deadline, self.setup.lock())
                             .await
-                            .map_err(|_| Failure::Rejected)?,
+                            .map_err(|_| Failure::Unavailable)?,
                     );
                     continue;
                 }
                 Plan::Legacy => drop(setup.take()),
                 Plan::Start => {}
             }
-            let auth = client.authenticate(dialer, resolver, auth_budget);
-            let (tls, auth_deadline) = match timeout_at(deadline, auth)
+            let tls = match client
+                .authenticate(dialer, resolver, auth_budget, deadline, waited)
                 .await
-                .map_err(|_| Failure::Rejected)?
             {
                 Ok(socket) => socket,
                 Err(reason) => break self.cache.lock().unwrap().auth_failed(&network, reason)?,
@@ -170,14 +171,14 @@ impl Pool {
                         }
                     }
                     drop(setup);
-                    return http1(tls, target, auth_deadline.min(deadline)).await;
+                    return http1(tls, target, deadline).await;
                 }
-                Some(_) => return Err(Failure::Rejected),
+                Some(_) => return Err(Failure::Tls(Kind::Rejected)),
             }
             let session = timeout_at(deadline, Session::start(tls))
                 .await
-                .map_err(|_| Failure::Rejected)?
-                .map_err(|_| Failure::Rejected)?;
+                .map_err(|_| Failure::Connect)?
+                .map_err(|_| Failure::Connect)?;
             break self.cache.lock().unwrap().remember(&network, session)?;
         };
         drop(setup);
@@ -248,7 +249,7 @@ impl Session {
                 .slots
                 .clone()
                 .try_acquire_owned()
-                .map_err(|_| Failure::Rejected)?,
+                .map_err(|_| Failure::Unavailable)?,
             session: self.clone(),
         })
     }
@@ -270,11 +271,11 @@ impl Lease {
         let session = self.session.clone();
         match timeout_at(deadline, self.connect(target)).await {
             Ok(Ok(stream)) => Ok(Box::new(stream)),
-            Ok(Err(_)) => Err(Failure::Rejected),
+            Ok(Err(_)) => Err(Failure::Connect),
             Err(_) => {
                 // CONNECT may have arrived. Retire for future dials, never replay this one.
                 session.slots.close();
-                Err(Failure::Rejected)
+                Err(Failure::Connect)
             }
         }
     }
@@ -437,7 +438,7 @@ mod tests {
             .lease()?
             .open(&target, Instant::now() + CONNECT)
             .await;
-        assert!(matches!(result, Err(Failure::Rejected)));
+        assert!(matches!(result, Err(Failure::Connect)));
         assert!(parent.slots.is_closed());
         Ok(())
     }
@@ -450,12 +451,12 @@ mod tests {
         let now = Instant::now();
         let mut cache = Cache {
             network: network.clone(),
-            failed: Some((now, Failure::Unreachable)),
+            failed: Some((now, Failure::Tcp(Kind::Unreachable))),
             ..Cache::default()
         };
         assert!(matches!(
             cache.plan(&network, now, true),
-            Err(Failure::Unreachable)
+            Err(Failure::Tcp(Kind::Unreachable))
         ));
         sleep(Duration::from_millis(1)).await;
         assert!(matches!(
@@ -477,7 +478,7 @@ mod tests {
         for _ in 0..STREAMS {
             leases.push(session.lease()?);
         }
-        assert!(matches!(session.lease(), Err(Failure::Rejected)));
+        assert!(matches!(session.lease(), Err(Failure::Unavailable)));
         leases.pop();
         let _last = session.lease()?;
         assert!(session.lease().is_err());

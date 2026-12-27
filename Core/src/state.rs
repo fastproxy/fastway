@@ -12,7 +12,7 @@ use xray_transport::DnsResolver;
 
 use crate::{
     config::{CompiledProfile, MAX_PROFILE, Mode},
-    outbound::Destination,
+    outbound::{Connector, Destination},
 };
 
 mod catalog;
@@ -266,29 +266,39 @@ impl State {
                 |_| matches!(routes.as_slice(), [Route::Node(node)] if node.connector.is_some()),
             )
             .map(|window| (window, Instant::now()));
+        let mut attempt = quality::Attempt::default();
         let result = if let Some(stream) = ready
             && let Some(Route::Node(node)) = routes.first()
         {
             Ok((Some(node.as_ref()), stream, mux.is_some(), None))
-        } else if let Some(policy) = &self.standby
-            && let Some(Route::Node(node)) = routes.first()
+        } else if let Some(Route::Node(node)) = routes.first()
+            && (self.standby.is_some()
+                || (routes.len() == 1 && matches!(node.connector, Some(Connector::FastwayMtls(_)))))
         {
-            policy
-                .connect_for_user_request(node, destination, &egress)
-                .await
-                .map(|(picked, stream, lease)| (Some(picked), stream, false, lease))
+            standby::Standby::connect_for_user_request(
+                self.standby.as_ref(),
+                node,
+                destination,
+                &egress,
+                &mut attempt,
+            )
+            .await
+            .map(|(picked, stream, lease)| (Some(picked), stream, false, lease))
         } else {
             dial::connect(&routes, race_nodes, mux.as_ref(), destination, &egress)
                 .await
                 .map(|(picked, stream, multiplexed)| (picked, stream, multiplexed, None))
         };
         if let Some((window, start)) = measurement {
-            window.record(match &result {
-                Err(_) => Outcome::Failed,
-                Ok((_, _, _, Some(_))) => Outcome::Standby,
-                Ok(_) if preconnected => Outcome::Preconnected,
-                Ok(_) => Outcome::Connected(start.elapsed()),
-            });
+            window.record(
+                match &result {
+                    Err(_) => Outcome::Failed,
+                    Ok((_, _, _, Some(_))) => Outcome::Standby,
+                    Ok(_) if preconnected => Outcome::Preconnected,
+                    Ok(_) => Outcome::Connected(start.elapsed()),
+                },
+                attempt,
+            );
         }
         let (picked, stream, multiplexed, standby) = result?;
         let refill = refill.filter(|_| {
