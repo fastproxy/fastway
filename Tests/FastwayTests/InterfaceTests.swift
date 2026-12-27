@@ -4,6 +4,56 @@ import Testing
 import FastwayCore
 
 struct InterfaceTests {
+    @Test @MainActor
+    func recentQualitySeparatesPrimaryStagesFromFinalOutcomes() throws {
+        _ = NSApplication.shared
+        let row = QualityRow()
+        func show(_ extra: [String: Int]) throws {
+            let fields = ["successes": 7, "failures": 1, "standbyRecoveries": 5, "preconnectHits": 3,
+                          "medianDialMs": 42].merging(extra) { _, new in new }
+            let data = try JSONSerialization.data(withJSONObject: fields)
+            row.update(try JSONDecoder().decode(EngineSnapshot.Quality.self, from: data))
+        }
+        try show(["tcpFailures": 1, "tlsFailures": 2, "connectFailures": 3, "backoffWaits": 4])
+        #expect(row.summary.stringValue == "成功 7/13 · 42 ms")
+        #expect(!row.detail.isHidden)
+        #expect(row.detail.stringValue == "主线失败  TCP 1 · TLS 2 · CONNECT 3  ·  退避等待 4 次")
+        let help = try #require(row.summary.toolTip)
+        #expect(help.contains("最近 16 次"))
+        #expect(help.contains("最终失败 1 次"))
+        #expect(help.contains("含备用接替成功"))
+        #expect(help.contains("认证后"))
+        #expect(help.contains("网关连接目标"))
+        #expect(help.contains("退避而等待 4 次"))
+        #expect(row.summary.accessibilityHelp() == help)
+        #expect(row.detail.accessibilityHelp() == help)
+        #expect(row.detail.toolTip == help)
+
+        try show(["successes": 4, "failures": 60, "preconnectHits": 0, "standbyRecoveries": 0,
+                  "tcpFailures": 20, "tlsFailures": 20, "connectFailures": 20, "backoffWaits": 63])
+        row.view.setFrameSize(NSSize(width: 333, height: 34))
+        row.view.layoutSubtreeIfNeeded()
+        for field in [row.summary, row.detail] {
+            #expect(field.frame.width >= field.intrinsicContentSize.width)
+            #expect(field.frame.height >= field.intrinsicContentSize.height)
+        }
+
+        try show(["backoffWaits": 2])
+        #expect(row.detail.stringValue == "退避等待 2 次")
+        try show(["failures": 0, "standbyRecoveries": 0,
+                  "tcpFailures": 0, "tlsFailures": 0, "connectFailures": 0, "backoffWaits": 0])
+        #expect(row.detail.isHidden)
+        #expect(row.summary.toolTip?.contains("TCP 0 · TLS 0 · CONNECT 0") == true)
+        #expect(row.summary.toolTip?.contains("退避而等待 0 次") == true)
+        try show([:])
+        #expect(row.summary.stringValue == "成功 7/13 · 42 ms")
+        #expect(row.detail.isHidden)
+        #expect(row.summary.toolTip?.contains("退避") == false)
+        #expect(row.summary.toolTip?.contains("TCP") == false)
+        row.update(nil)
+        #expect(row.view.isHidden)
+    }
+
     @Test
     func serviceRoutesIncludeOptionalWebsiteAndTransport() throws {
         let json = Data("""
