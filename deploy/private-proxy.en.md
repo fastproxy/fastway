@@ -12,6 +12,26 @@ This setup pairs one Mac with a Linux server that has a public IPv4 address. Fas
 - The generated profile sets `x-fastway-preconnect: true`. After a real reply, Fastway can prepare one spare connection per host for `chatgpt.com`, `api.openai.com`, and `openai.com` on port 443. Each connection uses mutual TLS. The client sends no early page request. Unused spares expire after six seconds. Set this field to `false` to disable them.
 - Private keys are stored in restricted files. Processes running under your account and administrators may be able to read them. Other local processes can use the running loopback proxy. The YAML file alone cannot connect a new device. Keep identity directories out of repositories, reports, and subscription providers.
 
+## Reuse connections and choose direct routes
+
+The generated profile keeps HTTP/1.1 and leaves domestic direct routing off. To opt in, edit the existing node and add the top-level switch in your local profile. Keep the actual server IP, preconnection setting, rules and any standby deadline. This example uses a documentation address.
+
+```yaml
+mode: rule
+x-fastway-domestic-direct: true
+proxies:
+  - {name: Private, type: fastway-mtls, server: 192.0.2.10, port: 443, network: h2}
+proxy-groups:
+  - {name: AUTO, type: select, proxies: [Private]}
+rules:
+  - MATCH,AUTO
+```
+
+- **Connection reuse.** On the same port, TLS negotiates HTTP/2 or HTTP/1.1 with an older peer. The first request opens a connection. With eight active streams, another request can open a second connection. Each supports up to 96 concurrent streams. A change of network retires the old pool for new requests. An unused client connection closes after a minute. A tunnel with no progress closes after five minutes. Loss on one TCP connection can delay several transfers. Remove `network: h2` to return to HTTP/1.1. The gateway never replays a failed CONNECT.
+- **Direct routes.** In rule mode, earlier rules take priority. Fastway inserts the [listed suffixes](../Core/src/config.rs), including `.cn`, Baidu, JD and Bilibili, before the final match. This requires one static private node, no providers and a final match to that node or its single-member group. An unlisted site, a third-party resource or a literal IP keeps its configured route. The local network can see direct destinations and the sites see your normal exit address. Direct names use local DNS. Set `x-fastway-domestic-direct` to `false` or remove it to disable these additions. A failed direct request does not go to standby.
+- **Gateway DNS.** For repeated host and port pairs the gateway keeps up to 256 successful answers for five seconds, with up to 16 vetted IPv4 addresses each. It checks local and prohibited destinations again before each dial. Address changes can take up to five seconds to appear.
+- **Overview.** The latest 64 private dial outcomes stay in memory without destination names. The median covers successful fresh primary dials through CONNECT. Preconnected streams and standby recoveries have separate counts. Direct traffic and probes are excluded. These measurements cannot establish whether a network is blocking traffic. Connection reuse leaves the server IP, timing and traffic volume visible.
+
 ## First deployment
 
 Use a dedicated Linux host with systemd, OpenSSL, iproute2, tar, coreutils, and TCP port 443 available. Verify its SSH host key against the provider console, then configure an SSH alias for noninteractive login. Deployment requires root or `--sudo` with noninteractive sudo. The script installs and enables a service. It does not configure SSH or your firewall.
@@ -76,7 +96,7 @@ x-fastway-standby:
 - Each new eligible connection tries the private node first. A transport failure before authentication or a three-second authentication timeout can trigger standby. Each standby dial has a 1.25-second limit. Certificate failures, CONNECT errors after authentication, and website responses never trigger standby.
 - Standby nodes do not participate in scheduled probes or preconnection. **连接** shows standby state and active connections. **备用待命** means local validation passed. It does not confirm remote reachability.
 - When the primary recovers, new connections prefer it. Existing requests are never replayed. The deadline closes active standby connections and prevents new ones. To disable standby early, disconnect and reimport the original private profile.
-- Standby profiles skip automatic direct rules and reject `DIRECT` as a group member or empty fallback. Explicit direct rules, direct mode, and quitting the app still affect routing.
+- Standby profiles add domestic direct rules only with `x-fastway-domestic-direct: true` and reject `DIRECT` as a group member or empty fallback. Explicit direct rules, direct mode, and quitting the app still affect routing.
 
 ## Stop, renew, or recover
 

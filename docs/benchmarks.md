@@ -62,6 +62,22 @@ python3 -B scripts/verify-core.py "$FASTWAY_CORE_EXECUTABLE" --benchmark
 
 The [relay test](../scripts/verify-core.py) alternates direct TCP and SOCKS5 over loopback. Each path transfers 128 MiB five times. It reports median Gbit/s and fails on a short read. Use `--relay-buffer-kib` to compare buffer sizes on the buffered path. On Linux, direct SOCKS5 connections can use [splice](../Core/src/splice.rs) instead. An encrypted remote proxy does different work.
 
+## Private gateway connection reuse
+
+The [private comparison](../Tests/Integration/measure_private.py) uses the 0.2.10 and 0.2.11 release clients with synthetic TLS identities and local HTTP/1.1 and HTTP/2 peers. Set `OLD_CORE` to the 0.2.10 release binary. Use Python with TLS 1.3 and set `OPENSSL` to OpenSSL 3 if needed.
+
+```sh
+python3 -m venv .build/h2-tests
+.build/h2-tests/bin/python -m pip install 'h2==4.3.0'
+(cd Core && cargo build --release --locked)
+(cd Server && cargo build --release --locked)
+NEW_CORE="$PWD/Core/target/release/fastway-core"
+.build/h2-tests/bin/python -B Tests/Integration/test_private_h2.py -v
+.build/h2-tests/bin/python -B Tests/Integration/measure_private.py "$OLD_CORE" "$NEW_CORE" --rounds 12 --rtt-ms 160
+```
+
+Each round alternates client order, opens a new target and checks the CONNECT destination and four echoed bytes. The first round includes cold startup. `dial_ms` ends when the proxy confirms CONNECT. `total_ms` includes the echo. `transports` counts cumulative client connections to the loopback link. The link delays bytes in each direction by half the requested round trip. The local TCP handshake, DNS and remote server processing do not incur simulated delay. Compare with `--rtt-ms 0` to isolate local costs. These numbers cannot predict internet throughput or blocking.
+
 ## Optional live HTTPS measurements
 
 The following test sends real requests. Use it only where you have permission. Keep the node and network path fixed and use two different local proxy ports.

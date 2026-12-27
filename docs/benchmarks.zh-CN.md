@@ -62,6 +62,22 @@ python3 -B scripts/verify-core.py "$FASTWAY_CORE_EXECUTABLE" --benchmark
 
 [转发测试](../scripts/verify-core.py)交替测量直连 TCP 和 SOCKS5。每条路径传输五轮，每轮 128 MiB。脚本以 Gbit/s 报告中位数，数据提前截断时会失败。可用 `--relay-buffer-kib` 对比普通转发缓冲区。Linux 的 SOCKS5 直连路径可使用 [splice](../Core/src/splice.rs)，加密节点则需要额外的协议处理。
 
+## 私人代理连接复用
+
+[对照脚本](../Tests/Integration/measure_private.py)使用 0.2.10 和 0.2.11 的发布版内核、临时测试证书、本机 HTTP/1.1 和 HTTP/2 服务。将 `OLD_CORE` 指向 0.2.10 的发布版内核，使用支持 TLS 1.3 的 Python，必要时设置 `OPENSSL` 指向 OpenSSL 3。
+
+```sh
+python3 -m venv .build/h2-tests
+.build/h2-tests/bin/python -m pip install 'h2==4.3.0'
+(cd Core && cargo build --release --locked)
+(cd Server && cargo build --release --locked)
+NEW_CORE="$PWD/Core/target/release/fastway-core"
+.build/h2-tests/bin/python -B Tests/Integration/test_private_h2.py -v
+.build/h2-tests/bin/python -B Tests/Integration/measure_private.py "$OLD_CORE" "$NEW_CORE" --rounds 12 --rtt-ms 160
+```
+
+每轮交替运行新旧客户端，连接一个新目标，核对 CONNECT 目标和回传的 4 个字节。第一轮包含冷启动。`dial_ms` 统计到代理确认 CONNECT 的耗时，`total_ms` 包含回传耗时，`transports` 记录到本地模拟链路的累计连接数。两个方向的数据分别等待设置往返时间的一半。本地 TCP 握手、DNS 和远端处理未计入模拟延迟。用 `--rtt-ms 0` 可以对照本地开销。该结果无法推算公网下载速度或封锁风险。
+
 ## 可选的真实 HTTPS 测试
 
 以下命令会访问公网。请仅在获准的网络中运行。使用相同节点和网络出口，指定两个不同的本地代理端口。

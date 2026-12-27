@@ -56,7 +56,7 @@ x-fastway-mux: false
 x-fastway-preconnect: false
 ```
 
-- 通过订阅地址新建配置时，`x-fastway-optimized` 为 `true`。导入配置缺少此字段时保持原规则。若存在 `AUTO` 组且最后一条是 `MATCH,AUTO`，优化会在这条规则前加入 `.cn` 及[部分常用域名](../Core/src/config.rs)的直连规则。更早的规则优先。启用临时备用的私人配置不会自动添加这些规则。
+- 通过订阅地址新建配置时，`x-fastway-optimized` 为 `true`。导入配置缺少此字段时保持原规则。若存在 `AUTO` 组且最后一条是 `MATCH,AUTO`，优化会在这条规则前加入 `.cn` 及[部分常用域名](../Core/src/config.rs)的直连规则。更早的规则优先。启用临时备用的私人配置不会自动添加这些规则。私人配置可单独启用 [HTTP/2 连接复用和国内直连](../deploy/private-proxy.md#复用连接和选择直连域名)，直连目标使用本地网络和 DNS。
 - 新建的优化订阅会为 ChatGPT、OpenAI 和相关资源建立独立的**域名策略 · OpenAI / Codex** 组。兼容的默认测速配置会检查 `https://chatgpt.com/robots.txt` 的 HTTP 200 响应。自定义地址、特殊预期状态和过滤条件会保留。
 - 在规则模式下，若该自动组同时处理 `chatgpt.com` 和 `openai.com`，内核可以复测最多四个健康节点。ChatGPT、Codex、登录和 API 优先共用主线。官网和静态资源可以走另一条实测更合适的线路。固定该组后不再进行这项复测。
 - 每轮复测最多增加 24 次不带登录凭据的请求，目标包括两站的 `robots.txt`、Codex 页面和 OpenAI 首页。复用试验最多再增加六次小请求和一次公开 Codex 页下载，校验上限为 1 MiB。

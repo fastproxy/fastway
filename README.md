@@ -20,6 +20,8 @@ These are local release-build measurements on a Mac with Apple silicon. The firs
 
 Linux can use `splice` for direct SOCKS5 TCP relays. Encrypted paths keep their protocol handlers. On eligible routes, Fastway also tests multiplexing and prepares short-lived connections after real replies. [Review the extra requests and disable individual optimizations](docs/guide.md#optimization-switches).
 
+For a [private gateway](deploy/private-proxy.en.md#reuse-connections-and-choose-direct-routes), add `network: h2` to the node to share authenticated connections. The separate profile option `x-fastway-domestic-direct: true` routes listed Chinese domains directly in rule mode. Both are opt-in. The overview summarizes recent real dials without launching a speed test.
+
 ## Network security and limits
 
 - **Control the exit.** The [manual profile](examples/subscription.example.yaml) has no automatic direct route or scheduled group probes. A new subscription created in the app enables optimizations that can route selected domains directly. Review **规则** before relying on a route.

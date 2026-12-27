@@ -6,6 +6,7 @@ import shutil
 import socket
 import socketserver
 import ssl
+import threading
 import time
 import unittest
 
@@ -174,6 +175,39 @@ class PrivateH2(GatewayTestCase):
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as workers:
             list(workers.map(request, range(12)))
         self.assertEqual(len(peer.hits), 12)
+        self.assertFalse(self.backup.hits)
+
+    def test_bulk_stream_and_small_requests_share_the_same_connection(self):
+        peer = self.peer()
+        bulk = self.open("video.example.com:443")
+        active, completed = threading.Event(), threading.Event()
+
+        def transfer():
+            count = 0
+            while count < 256 or not completed.is_set():
+                if count == 2048:
+                    self.fail("small requests made no progress")
+                chunk = bytes([count % 256]) * 16384
+                bulk.sendall(chunk)
+                self.assertEqual(verify.receive(bulk, len(chunk)), chunk)
+                count += 1
+                if count == 4:
+                    active.set()
+            return count
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            download = pool.submit(transfer)
+            try:
+                self.assertTrue(active.wait(5))
+                for i in range(12):
+                    with self.open(f"page{i}.example.com:443") as sock:
+                        sock.sendall(b"page")
+                        self.assertEqual(verify.receive(sock, 4), b"page")
+            finally:
+                completed.set()
+            self.assertGreaterEqual(download.result(timeout=10), 256)
+        self.assertEqual(peer.protocols, ["h2"])
+        self.assertEqual(len(peer.hits), 13)
         self.assertFalse(self.backup.hits)
 
     def test_authenticated_rejections_never_reach_standby(self):
