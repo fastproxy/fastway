@@ -29,6 +29,7 @@ public struct EngineSnapshot: Decodable, Sendable {
         public let medianDialMs: UInt64?
         public let tcpFailures: Int?
         public let tlsFailures: Int?
+        public let quicFailures: Int?
         public let connectFailures: Int?
         public let backoffWaits: Int?
     }

@@ -1,0 +1,196 @@
+use std::{
+    net::SocketAddrV4,
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use anyhow::{Result, ensure};
+use quinn::rustls::{
+    self, ClientConfig, RootCertStore, SignatureScheme,
+    client::{ResolvesClientCert, Resumption},
+    crypto::ring,
+    sign::CertifiedKey,
+};
+use tokio::{
+    sync::Mutex,
+    time::{Instant, timeout_at},
+};
+use xray_transport::{
+    TlsClientConfig, TlsConnector, TransportDialer,
+    hysteria::{HysteriaClient, HysteriaConfig, HysteriaError},
+};
+
+use super::{
+    BoxStream, Destination, Failure, Identity, Node, load_identity, pacing::Pacing, validate_target,
+};
+
+const CONNECT: Duration = Duration::from_secs(6);
+
+#[cfg(test)]
+mod tests;
+
+pub(crate) struct Client {
+    remote: SocketAddrV4,
+    tls: ClientConfig,
+    current: Mutex<Option<Session>>,
+    pacing: Pacing,
+}
+
+struct Session {
+    network: Weak<TransportDialer>,
+    state: State,
+}
+
+enum State {
+    Ready(HysteriaClient),
+    Failed(Instant),
+}
+
+// A configured client certificate alone doesn't require a TLS peer to request it.
+// Record selection per handshake before allowing any target on the session.
+#[derive(Debug)]
+struct ClientAuth {
+    identity: Arc<dyn ResolvesClientCert>,
+    selected: AtomicBool,
+}
+
+impl ResolvesClientCert for ClientAuth {
+    fn resolve(&self, hints: &[&[u8]], schemes: &[SignatureScheme]) -> Option<Arc<CertifiedKey>> {
+        let cert = self.identity.resolve(hints, schemes)?;
+        cert.key.choose_scheme(schemes)?;
+        self.selected.store(true, Ordering::Release);
+        Some(cert)
+    }
+
+    fn has_certs(&self) -> bool {
+        self.identity.has_certs()
+    }
+}
+
+impl Client {
+    pub(in crate::outbound) fn load(node: &Node) -> Result<Self> {
+        let remote = Self::endpoint(node)?;
+        Self::new(remote, load_identity(*remote.ip(), remote.port())?)
+    }
+
+    fn endpoint(node: &Node) -> Result<SocketAddrV4> {
+        let endpoint = Node {
+            name: node.name.clone(),
+            kind: "fastway-mtls".into(),
+            network: Some("hysteria2".into()),
+            server: node.server.clone(),
+            port: node.port,
+            ..Node::default()
+        };
+        ensure!(node == &endpoint, "unexpected private Hysteria 2 settings");
+        Ok(SocketAddrV4::new(node.server.parse()?, node.port))
+    }
+
+    fn new(remote: SocketAddrV4, Identity { ca, cert, key }: Identity) -> Result<Self> {
+        let mut roots = RootCertStore::empty();
+        roots.add(ca)?;
+        let mut tls = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .with_root_certificates(roots)
+            .with_client_auth_cert(vec![cert], key.into())?;
+        tls.alpn_protocols = vec![b"h3".to_vec()];
+        tls.resumption = Resumption::disabled();
+        tls.enable_early_data = false;
+        Ok(Self {
+            remote,
+            tls,
+            current: Mutex::default(),
+            pacing: Pacing::default(),
+        })
+    }
+
+    async fn authenticate(&self, dialer: &TransportDialer) -> Result<HysteriaClient, Failure> {
+        let client_auth = Arc::new(ClientAuth {
+            identity: self.tls.client_auth_cert_resolver.clone(),
+            selected: AtomicBool::new(false),
+        });
+        let mut tls = self.tls.clone();
+        tls.client_auth_cert_resolver = client_auth.clone();
+        let mut connector = TlsConnector::with_pinned_client_config(Arc::new(tls));
+        if let Some(protector) = dialer.socket_protector_arc() {
+            connector = connector.with_socket_protector(protector);
+        }
+        let tls = TlsClientConfig {
+            server_name: self.remote.ip().to_string(),
+            allow_insecure: false,
+            pinned_peer_cert_sha256: Vec::new(),
+            verify_peer_cert_by_name: Vec::new(),
+            alpn: vec!["h3".into()],
+            fingerprint: None,
+        };
+        let mut config = HysteriaConfig::new(self.remote.into(), tls, "fastway-mtls".into());
+        config.limits.max_tcp_streams = 64;
+        config.limits.operation_timeout = CONNECT;
+        let client = HysteriaClient::connect(config, &connector)
+            .await
+            .map_err(|_| Failure::Quic)?;
+        if !client_auth.selected.load(Ordering::Acquire) || client.udp_enabled() {
+            return Err(Failure::Quic);
+        }
+        Ok(client)
+    }
+
+    async fn session(
+        &self,
+        dialer: &Arc<TransportDialer>,
+        started: Instant,
+        waited: &mut bool,
+    ) -> Result<HysteriaClient, Failure> {
+        let deadline = started + CONNECT;
+        let network = Arc::downgrade(dialer);
+        let mut current = timeout_at(deadline, self.current.lock())
+            .await
+            .map_err(|_| Failure::Unavailable)?;
+        if let Some(session) = &*current
+            && session.network.ptr_eq(&network)
+        {
+            match &session.state {
+                State::Ready(client) if client.is_live() => return Ok(client.clone()),
+                State::Failed(at) if started <= *at => return Err(Failure::Quic),
+                _ => {}
+            }
+        }
+        let _permit = timeout_at(deadline, self.pacing.enter(&network, waited))
+            .await
+            .map_err(|_| Failure::Unavailable)?;
+        let result = timeout_at(deadline, self.authenticate(dialer))
+            .await
+            .unwrap_or(Err(Failure::Quic));
+        self.pacing.finish(&network, result.is_err());
+        *current = Some(Session {
+            network,
+            state: match &result {
+                Ok(client) => State::Ready(client.clone()),
+                Err(_) => State::Failed(Instant::now()),
+            },
+        });
+        result
+    }
+
+    pub(crate) async fn connect(
+        &self,
+        target: &Destination,
+        dialer: &Arc<TransportDialer>,
+        waited: &mut bool,
+    ) -> Result<BoxStream, Failure> {
+        validate_target(target)?;
+        let started = Instant::now();
+        let client = self.session(dialer, started, waited).await?;
+        let stream = timeout_at(started + CONNECT, client.open_tcp(&target.xray_target()))
+            .await
+            .map_err(|_| Failure::Connect)?
+            .map_err(|error| match error {
+                HysteriaError::SessionLimit | HysteriaError::Target => Failure::Unavailable,
+                _ => Failure::Connect,
+            })?;
+        Ok(Box::new(stream))
+    }
+}

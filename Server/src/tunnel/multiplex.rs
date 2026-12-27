@@ -17,10 +17,9 @@ use tokio::{
     time::timeout,
 };
 
-use super::{DIAL, HEADER, MAX_HEADER, Target, with_idle};
+use super::{DIAL, HEADER, MAX_HEADER, PARENT_IDLE, Target, with_idle};
 
 const STREAMS: usize = 96;
-const PARENT_IDLE: std::time::Duration = std::time::Duration::from_secs(90);
 
 pub async fn serve(
     client: impl AsyncRead + AsyncWrite + Unpin,

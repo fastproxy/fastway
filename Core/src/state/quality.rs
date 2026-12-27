@@ -20,7 +20,10 @@ pub(super) struct Attempt {
 }
 
 #[derive(Default)]
-pub(super) struct Window(Mutex<VecDeque<(Outcome, Attempt)>>);
+pub(super) struct Window {
+    recent: Mutex<VecDeque<(Outcome, Attempt)>>,
+    quic: bool,
+}
 
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,13 +35,22 @@ pub(super) struct Status {
     median_dial_ms: Option<u64>,
     tcp_failures: usize,
     tls_failures: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quic_failures: Option<usize>,
     connect_failures: usize,
     backoff_waits: usize,
 }
 
 impl Window {
+    pub fn new(quic: bool) -> Self {
+        Self {
+            quic,
+            ..Self::default()
+        }
+    }
+
     pub fn record(&self, outcome: Outcome, attempt: Attempt) {
-        let mut recent = self.0.lock().unwrap();
+        let mut recent = self.recent.lock().unwrap();
         if recent.len() == LIMIT {
             recent.pop_front();
         }
@@ -46,13 +58,17 @@ impl Window {
     }
 
     pub fn status(&self) -> Status {
-        let mut status = Status::default();
+        let mut status = Status {
+            quic_failures: self.quic.then_some(0),
+            ..Status::default()
+        };
         let mut times = ArrayVec::<Duration, LIMIT>::new();
-        for (outcome, attempt) in self.0.lock().unwrap().iter() {
+        for (outcome, attempt) in self.recent.lock().unwrap().iter() {
             status.backoff_waits += usize::from(attempt.waited);
             match attempt.failure {
                 Some(MtlsFailure::Tcp(_)) => status.tcp_failures += 1,
                 Some(MtlsFailure::Tls(_)) => status.tls_failures += 1,
+                Some(MtlsFailure::Quic) => *status.quic_failures.get_or_insert(0) += 1,
                 Some(MtlsFailure::Connect) => status.connect_failures += 1,
                 Some(MtlsFailure::Unavailable) | None => {}
             }
@@ -78,6 +94,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn quic_session_and_tcp_stream_failures_have_distinct_counters() {
+        let window = Window::new(true);
+        assert_eq!(
+            serde_json::to_value(window.status()).unwrap()["quicFailures"],
+            0
+        );
+        for reason in [MtlsFailure::Quic, MtlsFailure::Connect] {
+            assert!(!reason.unreachable());
+            window.record(
+                Outcome::Failed,
+                Attempt {
+                    failure: Some(reason),
+                    waited: false,
+                },
+            );
+        }
+        let status = serde_json::to_value(window.status()).unwrap();
+        assert_eq!(status["failures"], 2);
+        assert_eq!(status["quicFailures"], 1);
+        assert_eq!(status["connectFailures"], 1);
+        assert_eq!(status["tlsFailures"], 0);
+        assert_eq!(status["tcpFailures"], 0);
+    }
+
+    #[test]
     fn failure_stage_and_wait_age_out_with_their_user_outcome() {
         let window = Window::default();
         window.record(
@@ -91,6 +132,7 @@ mod tests {
             window.record(Outcome::Preconnected, Attempt::default());
         }
         let status = serde_json::to_value(window.status()).unwrap();
+        assert!(status.get("quicFailures").is_none());
         assert_eq!(status["connectFailures"], 1);
         assert_eq!(status["tcpFailures"], 0);
         assert_eq!(status["tlsFailures"], 0);

@@ -313,7 +313,12 @@ final class QualityRow {
         主线新建成功耗时中位数 \(median)（含目标连接，不含网页加载）
         """
         var parts = [String]()
-        if let tcp = recent.tcpFailures, let tls = recent.tlsFailures, let connect = recent.connectFailures {
+        if let quic = recent.quicFailures, let connect = recent.connectFailures {
+            let stages = "QUIC \(quic) · 目标连接 \(connect)"
+            if quic > 0 || connect > 0 { parts.append("主线失败  " + stages) }
+            help += "\n主线失败阶段  " + stages
+            help += "\nQUIC 包括会话建立与认证。目标连接包括认证后的请求和网关连接目标的过程。"
+        } else if let tcp = recent.tcpFailures, let tls = recent.tlsFailures, let connect = recent.connectFailures {
             let stages = "TCP \(tcp) · TLS \(tls) · CONNECT \(connect)"
             if tcp > 0 || tls > 0 || connect > 0 { parts.append("主线失败  " + stages) }
             help += "\n主线失败阶段（含备用接替成功的连接）  " + stages

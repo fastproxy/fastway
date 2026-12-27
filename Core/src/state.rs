@@ -80,9 +80,14 @@ impl State {
             .x_fastway_standby
             .as_ref()
             .map(|policy| standby::Standby::load(policy, &state_dir));
-        let quality = (profile.profile.proxy_providers.is_empty()
-            && matches!(profile.profile.proxies.as_slice(), [primary] if primary.uses_local_identity()))
-            .then(quality::Window::default);
+        let quality = match profile.profile.proxies.as_slice() {
+            [primary]
+                if primary.uses_local_identity() && profile.profile.proxy_providers.is_empty() =>
+            {
+                Some(quality::Window::new(primary.private_hysteria2()))
+            }
+            _ => None,
+        };
         let sources = Sources::new(profile_dir, state_dir, &profile);
         let (providers, staged) = sources.load(&profile, &egress).await;
         let catalog = Catalog::build(Arc::new(profile), providers, egress, None)?;
@@ -271,6 +276,17 @@ impl State {
             && let Some(Route::Node(node)) = routes.first()
         {
             Ok((Some(node.as_ref()), stream, mux.is_some(), None))
+        } else if let [Route::Node(node)] = routes.as_slice()
+            && let Some(Connector::PrivateHy2(client)) = &node.connector
+        {
+            client
+                .connect(destination, &egress.dialer, &mut attempt.waited)
+                .await
+                .map(|stream| (Some(node.as_ref()), stream, true, None))
+                .map_err(|failure| {
+                    attempt.failure = Some(failure);
+                    DialError::Unavailable
+                })
         } else if let Some(Route::Node(node)) = routes.first()
             && (self.standby.is_some()
                 || (routes.len() == 1 && matches!(node.connector, Some(Connector::FastwayMtls(_)))))
@@ -308,7 +324,7 @@ impl State {
 
         let trace = trace.map(|mut trace| {
             let picked = picked.map_or("DIRECT", |node| node.key.name.as_ref());
-            trace.multiplexed = multiplexed || stream.private_h2();
+            trace.multiplexed = multiplexed || stream.private_multiplexed();
             trace.preconnected = preconnected;
             if standby.is_some() {
                 trace.chain[0] = picked.to_owned();

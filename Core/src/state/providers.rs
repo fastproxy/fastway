@@ -568,10 +568,12 @@ mod mtls_tests {
     fn provider_cannot_use_local_identity() -> Result<()> {
         let yaml = b"proxies:
   - {name: Personal, type: fastway-mtls, server: 127.0.0.1, port: 443}
+  - {name: Private, type: fastway-mtls, network: hysteria2, server: 127.0.0.1, port: 443}
   - {name: Other, type: http, server: 127.0.0.1, port: 1234}";
         let provider = compile_nodes("remote", yaml, None, SystemTime::now())?;
         assert!(provider.entries[0].connector.is_none());
-        assert!(provider.entries[1].connector.is_some());
+        assert!(provider.entries[1].connector.is_none());
+        assert!(provider.entries[2].connector.is_some());
         Ok(())
     }
 }

@@ -44,6 +44,7 @@ jobs:
           python3 -m pip install 'h2==4.3.0'
           python3 -B Tests/Integration/test_private_proxy.py -v
           python3 -B Tests/Integration/test_private_h2.py -v
+          python3 -B Tests/Integration/test_private_hysteria2.py -v
           python3 -B Tests/Integration/test_private_standby.py -v
           python3 -B Tests/Integration/test_private_admission.py -v
 
@@ -69,6 +70,7 @@ jobs:
           python3 -m pip install 'h2==4.3.0'
           python3 -B Tests/Integration/test_private_proxy.py -v
           python3 -B Tests/Integration/test_private_h2.py -v
+          python3 -B Tests/Integration/test_private_hysteria2.py -v
           python3 -B Tests/Integration/test_private_standby.py -v
           python3 -B Tests/Integration/test_private_admission.py -v
 

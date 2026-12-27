@@ -34,8 +34,10 @@ pub trait Stream: AsyncRead + AsyncWrite + Send + Unpin + std::any::Any {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin + 'static> Stream for T {}
 
 impl dyn Stream {
-    pub fn private_h2(&self) -> bool {
-        (self as &dyn std::any::Any).is::<mtls::multiplex::Tunnel>()
+    pub fn private_multiplexed(&self) -> bool {
+        let stream = self as &dyn std::any::Any;
+        stream.is::<mtls::multiplex::Tunnel>()
+            || stream.is::<xray_transport::hysteria::HysteriaTcpStream>()
     }
 
     #[cfg(target_os = "linux")]
@@ -125,6 +127,7 @@ pub enum Connector {
     Tuic(tuic::Client),
     PooledXray(XrayPool),
     FastwayMtls(mtls::Client),
+    PrivateHy2(Box<mtls::hysteria2::Client>),
     Xray(Box<TcpOutbound>),
     Mux(Arc<MuxConnector>),
     Ssr(SsrClient, Destination),
@@ -188,9 +191,12 @@ impl Connector {
                 no_transport_options(node) && node.alpn.is_none(),
                 "unexpected private transport options"
             );
-            return mtls::Client::load(node)
-                .map(Self::FastwayMtls)
-                .map_err(|_| anyhow!("invalid Fastway mTLS endpoint or identity"));
+            let connector = if node.private_hysteria2() {
+                mtls::hysteria2::Client::load(node).map(|client| Self::PrivateHy2(Box::new(client)))
+            } else {
+                mtls::Client::load(node).map(Self::FastwayMtls)
+            };
+            return connector.map_err(|_| anyhow!("invalid Fastway mTLS endpoint or identity"));
         }
         // Classic Shadowsocks stream methods use SSR's origin/plain wire format.
         if node.kind == "ssr"
@@ -286,6 +292,9 @@ impl Connector {
         resolver: &dyn DnsResolver,
     ) -> Result<BoxStream> {
         let stream: BoxStream = match self {
+            Self::PrivateHy2(client) => {
+                return Ok(client.connect(destination, dialer, &mut false).await?);
+            }
             Self::FastwayMtls(client) => {
                 return Ok(client
                     .connect(destination, dialer, resolver, None, &mut false)

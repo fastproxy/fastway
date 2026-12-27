@@ -40,6 +40,8 @@ Linux can use `splice` for direct SOCKS5 TCP relays. Encrypted paths keep their 
 
 For a [private gateway](deploy/private-proxy.en.md#reuse-connections-and-choose-direct-routes), add `network: h2` to the node to share authenticated connections. The separate profile option `x-fastway-domestic-direct: true` routes listed Chinese domains directly in rule mode. Both are opt-in. The overview shows primary failures by stage and how many requests waited after repeated network failures. These counts use real requests and require no extra probes.
 
+To compare transports without changing your primary profile, run the [optional Hysteria 2 service](deploy/private-proxy.en.md#test-hysteria-2-alongside-tcp) on UDP 443. It uses the same device and server certificates. Test it with a separate local profile without standby.
+
 ## Network security and limits
 
 - **Control the exit.** The [manual profile](examples/subscription.example.yaml) has no automatic direct route or scheduled group probes. A new subscription created in the app enables optimizations that can route selected domains directly. Review **规则** before relying on a route.

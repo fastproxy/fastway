@@ -60,6 +60,12 @@ struct InterfaceTests {
             #expect(field.frame.height >= field.intrinsicContentSize.height)
         }
 
+        try show(["tcpFailures": 0, "tlsFailures": 0, "quicFailures": 1, "connectFailures": 2])
+        #expect(row.detail.stringValue == "主线失败  QUIC 1 · 目标连接 2")
+        #expect(row.detail.toolTip?.contains("会话建立与认证") == true)
+        try show(["quicFailures": 0, "connectFailures": 0])
+        #expect(row.detail.isHidden)
+
         try show(["backoffWaits": 2])
         #expect(row.detail.stringValue == "退避等待 2 次")
         try show(["failures": 0, "standbyRecoveries": 0,

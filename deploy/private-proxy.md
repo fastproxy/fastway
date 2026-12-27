@@ -2,7 +2,7 @@
 
 [返回首页](../README.zh-CN.md) · [English](private-proxy.en.md) · [使用指南](../docs/guide.zh-CN.md)
 
-这套配置适合一台 Mac 和一台有公网 IPv4 的 Linux 服务器。Fastway 用 TLS 1.3 双向证书验证连接，再用 HTTP CONNECT 请求目标。两个方向使用独立的签发证书，客户端核对服务器证书中的 IP。服务端只接受指定签发方的客户端证书。
+这套配置适合一台 Mac 和一台有公网 IPv4 的 Linux 服务器。Fastway 用 TLS 1.3 双向证书验证连接，默认的 TCP 服务再用 HTTP CONNECT 请求目标。两个方向使用独立的签发证书，客户端核对服务器证书中的 IP。服务端只接受指定签发方的客户端证书。
 
 ## 使用范围
 
@@ -10,7 +10,7 @@
 - 服务端仍然要求可信的客户端证书。请求客户端证书时不再附带客户端 CA 名称列表。发起握手的一方仍能读取服务端证书和签发者信息。
 - 自动生成的配置只有一个节点，没有订阅和直连备用。选用规则模式时，连接失败会报错。手动切到直连、退出 Fastway 或关闭 TUN 后，系统可以直接联网。系统代理模式只覆盖遵守代理设置的应用。
 - 配置中的 `x-fastway-preconnect: true` 会在收到实际回包后为 `chatgpt.com`、`api.openai.com`、`openai.com` 的 443 端口各保留至多一个备用连接。预连接使用经过双向认证的通道，不会提前发送网页请求，闲置 6 秒后关闭。同一域名连续两次预连接过期后，暂停补充。若请求间隔有规律，允许再延后尝试一次。6 秒内收到两次实际回包也会恢复补充。命中可用的预连接后，过期计数清零。设为 `false` 可关闭。
-- 只转发公网 IPv4 的 TCP 80 和 443。域名传给服务器解析，私网、本地地址、元数据地址及其他保留地址会被拒绝。纯 IPv6 目标、SSH、通用 UDP 和 QUIC 不受支持。应用需要能回退到 TCP。
+- 只转发公网 IPv4 的 TCP 80 和 443。域名传给服务器解析，私网、本地地址、元数据地址及其他保留地址会被拒绝。不支持纯 IPv6 目标、SSH 和应用发出的 UDP 流量（包括 QUIC）。应用需要能回退到 TCP。
 - 服务器能看到目标域名、地址和流量特征。请使用 HTTPS 保护到网站的内容。Fastway 服务本身不记录访问目标，系统日志、DNS 服务商和云平台各有自己的记录策略。
 - 私钥以权限受限的文件保存。同一 Mac 账户下的其他进程和管理员可能读取它。本机其他进程也能使用正在运行的本地代理。YAML 不含私钥，单独复制 YAML 不能在新设备上连接。请勿把密钥目录交给订阅源或上传到代码库。
 
@@ -34,6 +34,34 @@ rules:
 - **网关 DNS**。服务器按域名和端口缓存最多 256 条成功结果，每条最多 16 个通过检查的 IPv4 地址，保留 5 秒。每次连接都会重新排除本机和受限地址。地址变化可能需要 5 秒才生效。
 - **连续失败后的等待**。同一网关在认证前连续两次发生网络故障后，下一次新握手先等待 250 毫秒。若继续失败，等待时间逐次翻倍，最长 2 秒。认证成功或切换网络后重置。可用的现有连接继续复用。等待计入主线建连时限，等待本身不会触发备用，也不会启动后台重试。
 - **连接质量**。内存中只保留最近 64 次私人连接的结果，不记录目标域名。中位耗时统计主线成功新建连接到 CONNECT 完成的时间。预连接命中和备用接替单独计数，直连和测速不计入。将指针移到主线连接统计上，可查看 TCP、TLS 和认证后的 CONNECT 失败次数。CONNECT 包括网关连接目标的阶段。备用成功接替时仍会统计主线失败。等待过的请求也可能成功。复用连接后，服务器 IP、时间和流量大小仍然可见，仅凭这些统计无法判断是否遭遇封锁。
+
+## 并行测试 Hysteria 2
+
+从 Fastway 0.2.13 起，可以用 QUIC 把应用的 TCP 请求送到同一网关。可选的 Rust 服务监听 UDP 443，与原 TCP 服务独立运行。两者读取同一套证书，都要求设备通过双向认证，只允许相同的公网网页目标。Hysteria 2 的认证字段使用公开标记 `fastway-mtls`，连接仍需配对的客户端证书和私钥。
+
+先确认已有私人网关，UDP 443 空闲且可达。准备与服务器架构匹配的新版 Linux 二进制文件。以下命令只适用于两个新路径均未占用的情况，在服务器上执行。保留原 TCP 可执行文件和服务。
+
+```sh
+sudo install -m 0755 ./fastway-server /usr/local/bin/fastway-hysteria2
+sudo install -m 0644 ./deploy/fastway-hysteria2.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl start fastway-hysteria2.service
+sudo systemctl is-active fastway-server.service fastway-hysteria2.service
+```
+
+在 Mac 上另存一份本地配置，示例地址和端口改成现有设备身份对应的值。只留一个私人节点，省略备用、订阅源、密码和证书选项。可复制原来的直连和预连接开关。
+
+```yaml
+mode: rule
+proxies:
+  - {name: Trial, type: fastway-mtls, server: 192.0.2.10, port: 443, network: hysteria2}
+rules:
+  - MATCH,Trial
+```
+
+保持系统配置不变。用 `fastway-core --config trial.yaml --proxy-port 0` 启动独立内核，只让测试请求使用它打印的本机端口。若已启用 TUN，用 `FASTWAY_TUN_EGRESS` 和 `FASTWAY_TUN_DNS` 指定物理网卡和该网卡的 DNS 服务器，避免测试流量嵌套经过另一条线路。对测试端口做[出口验证](#连接和验证)。私人测试节点失败后不会重试 TCP 或切到其他节点。订阅里的普通 `type: hysteria2` 节点无法读取设备身份。
+
+测试后退出独立内核。要让服务随服务器启动，执行 `sudo systemctl enable fastway-hysteria2.service`。若只想停用 UDP 服务，执行 `sudo systemctl disable --now fastway-hysteria2.service`。将来换证后，分别重启已启用的服务才能加载新证书。两种传输共用一个 IP，一次请求成功无法证明长期可用。
 
 ## 临时使用旧订阅作备用
 

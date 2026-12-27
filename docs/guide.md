@@ -49,7 +49,7 @@ Fastway forwards TCP application traffic only. Hysteria, Hysteria 2, TUIC, and H
 
 Subscriptions are limited to 20 MiB and 16,384 node records. Text records are limited to 64 KiB per line. **设置** shows how many text records were skipped. **节点** marks incompatible nodes as **不支持**. A refresh with no compatible nodes, duplicate names, or an invalidated pin keeps the existing cache. Private standby uses saved indices, so every node record must parse to keep each index pointing at its intended server.
 
-Fastway requires certificate verification for TLS. TLS obfuscation in simple-obfs and Snell only imitates record framing and provides no certificate verification. Subscriptions cannot load device identities, import WireGuard private keys, join a Tailscale network, or launch external programs. Configure private `fastway-mtls` nodes locally.
+Fastway requires certificate verification for TLS. TLS obfuscation in simple-obfs and Snell only imitates record framing and provides no certificate verification. Subscriptions cannot load device identities, import WireGuard private keys, join a Tailscale network, or launch external programs. Configure private `fastway-mtls` nodes locally. For a [parallel Hysteria 2 trial](../deploy/private-proxy.en.md#test-hysteria-2-alongside-tcp), use `network: hysteria2` with that type in a separate single-node profile. A subscription node with `type: hysteria2` uses its own credentials.
 
 ## Connect and disconnect
 

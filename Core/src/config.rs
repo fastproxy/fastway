@@ -276,6 +276,10 @@ impl Node {
     pub fn uses_local_identity(&self) -> bool {
         self.kind == "fastway-mtls"
     }
+
+    pub fn private_hysteria2(&self) -> bool {
+        self.uses_local_identity() && self.network.as_deref() == Some("hysteria2")
+    }
 }
 
 #[derive(Clone, Deserialize, PartialEq)]
@@ -591,6 +595,18 @@ impl CompiledProfile {
             !profile.proxies.is_empty() || !profile.proxy_providers.is_empty(),
             "profile has no nodes or providers"
         );
+        if profile.proxies.iter().any(Node::private_hysteria2) {
+            ensure!(
+                profile.proxies.len() == 1
+                    && profile.proxy_providers.is_empty()
+                    && profile.x_fastway_standby.is_none()
+                    && profile.proxy_groups.iter().all(|group| {
+                        matches!(group.proxies.as_slice(), [target] if !builtin(target))
+                            && group.empty_fallback.is_none()
+                    }),
+                "private Hysteria 2 requires one endpoint without fallback"
+            );
+        }
         if let Some(policy) = &profile.x_fastway_standby {
             let digest = |s: &str| {
                 s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -975,6 +991,48 @@ mod tests {
 
     const PRIVATE: &str =
         "proxies: [{name: Private, type: fastway-mtls, server: 127.0.0.1, port: 443}]";
+
+    #[test]
+    fn private_hysteria2_preserves_rules_but_rejects_alternate_dials() -> Result<()> {
+        let private = PRIVATE.replace("port: 443", "port: 443, network: hysteria2");
+        let digest = "1a".repeat(32);
+        for source in [
+            private.replace(
+                "}]",
+                "}, {name: Other, type: http, server: localhost, port: 80}]",
+            ),
+            format!("{private}\nproxy-providers: {{p: {{type: file, path: nodes.yml}}}}"),
+            format!(
+                "{private}\nx-fastway-standby: {{cache: {digest}, sha256: {digest}, until: 123, indices: [0]}}"
+            ),
+            format!(
+                "{private}\nproxy-groups: [{{name: AUTO, type: fallback, proxies: [Private, DIRECT]}}]"
+            ),
+            format!(
+                "{private}\nproxy-groups: [{{name: AUTO, type: select, proxies: [Private], empty-fallback: DIRECT}}]"
+            ),
+            format!(
+                "{private}\nproxy-groups: [{{name: AUTO, type: url-test, proxies: [Private, Nested]}}, {{name: Nested, type: select, proxies: [Private]}}]"
+            ),
+        ] {
+            assert!(
+                CompiledProfile::parse(source.as_bytes()).is_err(),
+                "{source}"
+            );
+        }
+        let source = format!(
+            "{private}
+x-fastway-preconnect: true
+x-fastway-domestic-direct: true
+rules: ['DOMAIN,blocked.cn,REJECT', 'DOMAIN,direct.test,DIRECT', 'MATCH,AUTO']"
+        );
+        let config = CompiledProfile::parse(source.as_bytes())?;
+        assert_eq!(target(&config, "blocked.cn"), "REJECT");
+        assert_eq!(target(&config, "direct.test"), "DIRECT");
+        assert_eq!(target(&config, "www.hupu.com"), "DIRECT");
+        assert_eq!(target(&config, "example.org"), "AUTO");
+        Ok(())
+    }
 
     #[test]
     fn domestic_direct_is_opt_in_with_or_without_standby() {

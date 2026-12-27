@@ -1,3 +1,4 @@
+pub(super) mod hysteria2;
 pub(super) mod multiplex;
 mod pacing;
 
@@ -32,6 +33,8 @@ pub(crate) enum Failure {
     Tcp(Kind),
     #[error("private TLS handshake failed")]
     Tls(Kind),
+    #[error("private QUIC session setup failed")]
+    Quic,
     #[error("private CONNECT failed")]
     Connect,
     #[error("private connection unavailable")]
@@ -77,6 +80,29 @@ pub(crate) struct Client {
     pacing: pacing::Pacing,
 }
 
+struct Identity {
+    ca: CertificateDer<'static>,
+    cert: CertificateDer<'static>,
+    key: PrivatePkcs8KeyDer<'static>,
+}
+
+fn load_identity(ip: Ipv4Addr, port: u16) -> Result<Identity> {
+    let home = PathBuf::from(std::env::var_os("HOME").context("missing home directory")?);
+    let dir = identity_dir(&home, ip, port)?;
+    Ok(Identity {
+        ca: CertificateDer::from_pem_reader(credential(&dir, "server-ca.crt")?)?,
+        cert: CertificateDer::from_pem_reader(credential(&dir, "client.crt")?)?,
+        key: PrivatePkcs8KeyDer::from_pem_reader(credential(&dir, "client.key")?)?,
+    })
+}
+
+fn validate_target(target: &Destination) -> Result<(), Failure> {
+    if !matches!(target.port, 80 | 443) || target.ip.is_some_and(|ip| ip.is_ipv6()) {
+        return Err(Failure::Unavailable);
+    }
+    Ok(())
+}
+
 impl Client {
     pub(super) fn load(node: &Node) -> Result<Self> {
         let multiplex = match node.network.as_deref() {
@@ -93,15 +119,9 @@ impl Client {
                 && node.reality_opts.is_none(),
             "unexpected credentials or server name"
         );
-        let home = PathBuf::from(std::env::var_os("HOME").context("missing home directory")?);
-        let dir = identity_dir(&home, ip, node.port)?;
+        let Identity { ca, cert, key } = load_identity(ip, node.port)?;
         let mut roots = RootCertStore::empty();
-        roots.add(CertificateDer::from_pem_reader(credential(
-            &dir,
-            "server-ca.crt",
-        )?)?)?;
-        let cert = CertificateDer::from_pem_reader(credential(&dir, "client.crt")?)?;
-        let key = PrivatePkcs8KeyDer::from_pem_reader(credential(&dir, "client.key")?)?;
+        roots.add(ca)?;
         let mut config = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_root_certificates(roots)
@@ -127,9 +147,7 @@ impl Client {
         auth_budget: Option<Duration>,
         waited: &mut bool,
     ) -> Result<BoxStream, Failure> {
-        if !matches!(target.port, 80 | 443) || target.ip.is_some_and(|ip| ip.is_ipv6()) {
-            return Err(Failure::Unavailable);
-        }
+        validate_target(target)?;
         if let Some(pool) = &self.pool {
             return pool
                 .open(self, target, dialer, resolver, auth_budget, waited)

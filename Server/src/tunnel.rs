@@ -11,11 +11,13 @@ use tokio::{
 
 use crate::target::Target;
 
+pub mod hysteria2;
 pub mod multiplex;
 
 const HEADER: Duration = Duration::from_secs(5);
 const DIAL: Duration = Duration::from_secs(5);
 const IDLE: Duration = Duration::from_secs(300);
+const PARENT_IDLE: Duration = Duration::from_secs(90);
 const MAX_HEADER: u64 = 8192;
 
 async fn read_request(stream: &mut BufReader<impl AsyncRead + Unpin>) -> io::Result<Vec<u8>> {

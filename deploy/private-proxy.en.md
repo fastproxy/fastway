@@ -2,14 +2,14 @@
 
 [Back to the README](../README.md) · [简体中文](private-proxy.md) · [User guide](../docs/guide.md)
 
-This setup pairs one Mac with a Linux server that has a public IPv4 address. Fastway uses TLS 1.3 mutual authentication before sending HTTP CONNECT. The client verifies the IP in the server certificate. Each side trusts a separate issuer for its peer.
+This setup pairs one Mac with a Linux server that has a public IPv4 address. Fastway uses TLS 1.3 mutual authentication before sending HTTP CONNECT on the default TCP service. The client verifies the IP in the server certificate. Each side trusts a separate issuer for its peer.
 
 ## What the gateway covers
 
 - The gateway accepts up to 32 unfinished TLS handshakes at once, with a limit of eight per source IP. Devices behind one public address share this limit. Authentication, failure, cancellation, or the eight-second timeout releases the slot. Established tunnels no longer occupy a handshake slot.
 - The server requires a trusted client certificate and omits the list of client CA names in the TLS certificate request. A connecting peer can still read the server certificate and its issuer.
 - The generated profile has one private node, no subscription, and no direct fallback. In rule mode a failed connection returns an error. Direct mode, quitting Fastway, or leaving TUN can allow direct access. Some apps ignore system proxy settings.
-- The gateway resolves hostnames and accepts public IPv4 destinations on TCP ports 80 and 443. It rejects local, private, metadata, and other reserved addresses. IPv6-only destinations, SSH, general UDP, and QUIC are unsupported.
+- The gateway resolves hostnames and accepts public IPv4 destinations on TCP ports 80 and 443. It rejects local, private, metadata, and other reserved addresses. IPv6-only destinations, SSH, and application UDP traffic (including QUIC) are unsupported.
 - The server can see destinations and traffic patterns. Use HTTPS to the final site. The Fastway server does not log destination names, but the host, DNS provider, and cloud provider have separate logging policies.
 - The generated profile sets `x-fastway-preconnect: true`. After a real reply, Fastway can prepare one spare connection per host for `chatgpt.com`, `api.openai.com`, and `openai.com` on port 443. Each connection uses mutual TLS. The client sends no early page request. Unused spares expire after six seconds. After two unused spares for one host, Fastway pauses refills for that host. A predictable request interval allows one delayed refill. Two replies within six seconds can restart refills. A usable spare resets the expiry count when a request takes it. Set this field to `false` to disable them.
 - Private keys are stored in restricted files. Processes running under your account and administrators may be able to read them. Other local processes can use the running loopback proxy. The YAML file alone cannot connect a new device. Keep identity directories out of repositories, reports, and subscription providers.
@@ -34,6 +34,34 @@ rules:
 - **Gateway DNS.** For repeated host and port pairs the gateway keeps up to 256 successful answers for five seconds, with up to 16 vetted IPv4 addresses each. It checks local and prohibited destinations again before each dial. Address changes can take up to five seconds to appear.
 - **Connection attempts.** Two consecutive network failures before authentication delay the next new handshake to that gateway. Delays start at 250 ms, double up to two seconds, and reset on success or a network change. Fastway waits for demand and reuses healthy sessions. Waiting alone cannot trigger standby. The primary request deadline includes the wait.
 - **Overview.** The latest 64 private dial outcomes stay in memory without destination names. The median covers successful fresh primary dials through CONNECT. Preconnected streams and standby recoveries have separate counts. Direct traffic and probes are excluded. Hover over the primary connection count to see TCP, TLS, and authenticated CONNECT failures. CONNECT includes attempts to reach the destination. A primary failure still counts if standby succeeds. The wait count can include successful requests. These measurements cannot establish whether a network is blocking traffic. Connection reuse leaves the server IP, timing and traffic volume visible.
+
+## Test Hysteria 2 alongside TCP
+
+Fastway 0.2.13 can carry TCP requests to the same gateway over QUIC. The optional Rust service listens on UDP 443 and leaves the TCP listener alone. Both services read the same certificates. Each authenticates the device and enforces the same public web destination policy. The Hysteria 2 auth field carries the public protocol marker `fastway-mtls`. Access requires the matching client certificate and private key.
+
+Start with an existing installation. UDP 443 must be available and reachable. Use a Linux build of the new server for your architecture. Run these commands on the server only when the two new paths are unused. Keep the existing TCP binary and unit in place.
+
+```sh
+sudo install -m 0755 ./fastway-server /usr/local/bin/fastway-hysteria2
+sudo install -m 0644 ./deploy/fastway-hysteria2.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl start fastway-hysteria2.service
+sudo systemctl is-active fastway-server.service fastway-hysteria2.service
+```
+
+On the Mac, save a separate local file with the same IP and port as your identity. Replace the example address. Keep a single private node and omit standby, providers, passwords and certificate options. Copy your direct routing and preconnection settings if needed.
+
+```yaml
+mode: rule
+proxies:
+  - {name: Trial, type: fastway-mtls, server: 192.0.2.10, port: 443, network: hysteria2}
+rules:
+  - MATCH,Trial
+```
+
+Keep the system profile unchanged. Start an isolated core with `fastway-core --config trial.yaml --proxy-port 0` and use the printed loopback port only for test requests. If TUN is already active, bind the test core to its physical uplink and DNS servers with `FASTWAY_TUN_EGRESS` and `FASTWAY_TUN_DNS` to avoid measuring a nested path. Verify the test port with the [exit check](#connect-and-verify). The private trial never retries over TCP or another node. A regular subscription node of type `hysteria2` cannot read the device identity.
+
+After testing, stop the test core. To start the service at boot, run `sudo systemctl enable fastway-hysteria2.service`. To turn off only the UDP service, run `sudo systemctl disable --now fastway-hysteria2.service`. If you renew certificates later, restart each enabled service to load them. Both transports depend on the same IP. A successful request does not establish long-term availability.
 
 ## First deployment
 

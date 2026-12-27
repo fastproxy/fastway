@@ -49,7 +49,7 @@ Fastway 只转发应用的 TCP 流量。Hysteria、Hysteria 2、TUIC 和 HTTP/3 
 
 订阅上限为 20 MiB、16,384 条节点记录，文本节点行上限为 64 KiB。**设置**会显示跳过的文本记录数。无法连接的协议或参数组合可能在**节点**页显示为**不支持**。无兼容节点、节点重名或固定节点失效时，刷新失败并保留原缓存。按序号选择的私人备用线路要求每条节点记录均可解析，以免选中其他服务器。
 
-Fastway 不会跳过 TLS 证书校验。simple-obfs 和 Snell 的 TLS 混淆仅模拟数据格式，不提供证书校验。订阅不能加载本机设备身份、导入 WireGuard 私钥、加入 Tailscale 网络或启动外部程序。私人网关的 `fastway-mtls` 节点仍须在本地配置。
+Fastway 不会跳过 TLS 证书校验。simple-obfs 和 Snell 的 TLS 混淆仅模拟数据格式，不提供证书校验。订阅不能加载本机设备身份、导入 WireGuard 私钥、加入 Tailscale 网络或启动外部程序。私人网关的 `fastway-mtls` 节点仍须在本地配置。[并行测试 Hysteria 2](../deploy/private-proxy.md#并行测试-hysteria-2) 时，在独立的单节点配置中为它加上 `network: hysteria2`。订阅中的 `type: hysteria2` 节点使用订阅自身的凭据。
 
 ## 连接和断开
 
