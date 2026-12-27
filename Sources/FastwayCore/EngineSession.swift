@@ -152,7 +152,7 @@ public final class EngineSession {
             let result = output.fileHandleForReading.readDataToEndOfFile()
             edit.waitUntilExit()
             guard edit.terminationStatus == 0, !result.isEmpty else {
-                throw FastwayError.invalidProfile("请检查 Clash YAML 订阅地址和刷新间隔。")
+                throw FastwayError.invalidProfile("请检查订阅地址和刷新间隔。")
             }
             return result
         }.value

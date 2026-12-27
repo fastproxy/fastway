@@ -7,13 +7,49 @@
 | 需求 | 操作 | 会产生的网络请求 |
 | --- | --- | --- |
 | 自己选择节点 | 复制[示例配置](../examples/subscription.example.yaml)，在仓库外替换订阅地址，再导入 | `select` 组不会发起定时测速。仍会刷新订阅、检查连接 |
-| 自动比较多个节点 | 在**设置**的**订阅管理**中保存 Clash YAML 订阅地址和刷新间隔 | 新建配置会启用优化规则、定时测速和符合条件的站点复测 |
+| 自动比较多个节点 | 在**设置**的**订阅管理**中保存订阅地址和刷新间隔 | 新建配置会启用优化规则、定时测速和符合条件的站点复测 |
 | 保留已有规则 | 断开后点**导入配置**，选择 YAML 或 JSON | 取决于配置的订阅源、策略组和优化开关 |
 | 只有自己的服务器 | 导入[私人代理部署脚本](../deploy/private-proxy.md)生成的 `fastway.yaml` | 默认只用私人节点。预连接已开启，备用订阅需单独配置 |
 
 订阅地址可能包含访问凭据。使用可信的 HTTPS 订阅源。Fastway 直接访问订阅源，即使此时已经连上代理。断开时点**立即刷新**只更新所选来源。查看本地缓存不会触发下载。下载或校验失败时保留原缓存。
 
 不要移动导入配置所依赖的相对路径文件。应用把配置和元数据保存在 `~/Library/Application Support/Fastway/`，仍从原目录读取本地订阅文件。编辑、导入和离线刷新共用会话锁。遇到占用提示时先退出其他实例。配置写入中断后，应用会在下次取得锁时尝试恢复。
+
+## 订阅格式和节点协议
+
+在**设置** → **订阅管理**中粘贴可信的订阅链接并保存。点**立即刷新**后，可在**节点**页查看结果，也可以等到连接时加载。Fastway 每次刷新都会按返回内容自动识别订阅格式，将各条记录转换为统一的内部节点模型。无需选择订阅类型或修改链接参数。
+
+| 订阅来源 | 读取的内容 |
+| --- | --- |
+| Clash、Stash | YAML 或 JSON 的 `proxies` 列表 |
+| Surge、Surfboard | `[Proxy]` 段或独立的节点行 |
+| Quantumult X | `[server_local]` 段或独立的节点行。按[官方示例](https://github.com/crossutility/Quantumult-X/blob/master/sample.conf)的说明，已弃用的 `tls13` 字段不限定最低 TLS 版本。 |
+| Shadowrocket、v2rayN | 每行一个节点分享链接，支持明文和整份 Base64 编码 |
+
+订阅只提供节点。Fastway 沿用本地配置中的策略组和规则，不执行远程脚本，也不跟随订阅正文中的其他订阅地址。若要导入本地规则，请用**导入配置**。
+
+下表列出 **21 种节点协议**。Hysteria 和 Hysteria 2 分别计数，TUIC v4/v5 合计一种，Snell v1–v5 也合计一种。私人协议 `fastway-mtls` 只能在本地配置，未计入这 21 种。
+
+| 节点协议 | 支持范围 |
+| --- | --- |
+| HTTP、HTTPS、SOCKS5 | 可使用用户名和密码。支持 SOCKS5 over TLS。 |
+| SOCKS4、SOCKS4a | SOCKS4 仅接受 IPv4 目标。SOCKS4a 还可把域名交给代理解析。两者均可填用户 ID，不支持密码。 |
+| HTTP/2 CONNECT、MASQUE、TrustTunnel | `h2-connect` 要求 HTTP/2，MASQUE 使用 HTTP/3 CONNECT。TrustTunnel 需要用户名和密码，默认使用 HTTP/2，`h3=true` 使用 HTTP/3。 |
+| NaiveProxy | `naive+https` 使用 HTTP/2，`naive+quic` 使用 HTTP/3。两者都需要用户名、密码和原版 NaiveProxy 填充格式。 |
+| Shadowsocks、ShadowsocksR | 支持常见流加密、AEAD 和 Shadowsocks 2022。Shadowsocks 支持 simple-obfs 的 HTTP 和 TLS 模式，以及关闭多路复用的 v2ray-plugin WebSocket 模式。 |
+| VMess AEAD、VLESS、Trojan | 支持 TCP、带 HTTP 头的 TCP、WebSocket、gRPC、HTTPUpgrade 和 XHTTP。VMess 支持 `auto`、`aes-128-gcm` 和 `chacha20-poly1305`，要求 `alterId` 为 0 或省略。VLESS 可使用 Reality。Vision 要求原始 TCP 搭配 TLS 或 Reality。 |
+| Hysteria、Hysteria 2 | 第一版使用标准 QUIC，需提供上下行速率。第二版支持 Salamander、Gecko 和端口跳跃。 |
+| TUIC | v4 用令牌，v5 用 UUID 和密码。只支持固定端口。 |
+| AnyTLS | 支持 v2。每个 TCP 流单独建立并验证 TLS 连接。 |
+| Snell | 支持 v1 至 v5，每个 TCP 流单独连接。五个版本均支持 HTTP 混淆，v1 至 v3 还支持 TLS 混淆。建议明确指定版本。省略时，Surge 节点行默认 v1，`snell://` 链接默认 v4。 |
+| Mieru | 支持 v3 的 TCP 模式，可叠加 TLS。使用单个固定端口、标准握手和用户名密码，每条连接只开一个会话。可读取 `mierus://` 简易链接。 |
+| SSH | 使用密码认证，必须指定 Ed25519 服务器公钥或其 SHA256 指纹。仅允许 TCP 转发。 |
+
+Fastway 只转发应用的 TCP 流量。Hysteria、Hysteria 2、TUIC 和 HTTP/3 节点需要本地网络允许 UDP 出站。若网络禁止 UDP，请固定使用 TCP 连接上游的节点。TrustTunnel 会向节点发送平台名称和 Fastway 应用名。
+
+订阅上限为 20 MiB、16,384 条节点记录，文本节点行上限为 64 KiB。**设置**会显示跳过的文本记录数。无法连接的协议或参数组合可能在**节点**页显示为**不支持**。无兼容节点、节点重名或固定节点失效时，刷新失败并保留原缓存。按序号选择的私人备用线路要求每条节点记录均可解析，以免选中其他服务器。
+
+Fastway 不会跳过 TLS 证书校验。simple-obfs 和 Snell 的 TLS 混淆仅模拟数据格式，不提供证书校验。订阅不能加载本机设备身份、导入 WireGuard 私钥、加入 Tailscale 网络或启动外部程序。私人网关的 `fastway-mtls` 节点仍须在本地配置。
 
 ## 连接和断开
 

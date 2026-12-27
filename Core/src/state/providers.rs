@@ -3,7 +3,7 @@ use super::{
     catalog::{Catalog, Entry, InvalidPin},
 };
 use crate::{
-    config::{CompiledProfile, MAX_PROFILE, NodeList, Provider, parse_yaml},
+    config::{CompiledProfile, MAX_PROFILE, NodeList, Provider},
     egress::Egress,
 };
 use anyhow::{Context, Result, ensure};
@@ -33,6 +33,7 @@ pub struct Usage {
 }
 
 pub(super) struct ProviderData {
+    pub skipped: usize,
     pub entries: Vec<Arc<Entry>>,
     pub updated_at: SystemTime,
     pub usage: Option<Usage>,
@@ -459,7 +460,7 @@ fn compile_nodes(
     usage: Option<Usage>,
     updated_at: SystemTime,
 ) -> Result<ProviderData> {
-    let list: NodeList = parse_yaml(data)?;
+    let list = NodeList::parse(data)?;
     let provider: Arc<str> = name.into();
     let mut names = HashSet::new();
     let mut entries = Vec::with_capacity(list.proxies.len());
@@ -473,14 +474,13 @@ fn compile_nodes(
         "subscription contains no compatible nodes"
     );
     Ok(ProviderData {
+        skipped: list.skipped,
         entries,
         usage,
         updated_at,
     })
 }
 
-// A YAML comment keeps the optional quota and its subscription in one atomic
-// rename. Cache readers strip the comment before parsing the original bytes.
 pub(super) const USAGE_HEADER: &[u8] = b"# Fastway-Usage: ";
 
 pub(super) struct StagedCache {

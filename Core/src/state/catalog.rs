@@ -32,6 +32,7 @@ pub(super) struct Entry {
     pub id: u64,
     pub key: NodeKey,
     pub kind: String,
+    pub protocol_version: Option<u8>,
     pub endpoint: (String, u16),
     pub connector: Option<Connector>,
     pub mux_source: Option<Box<Node>>,
@@ -57,9 +58,15 @@ impl Entry {
                 name: node.name.as_str().into(),
             },
             kind: node.kind.clone(),
+            protocol_version: match node.kind.as_str() {
+                "tuic" if connector.is_some() => Some(if node.token.is_some() { 4 } else { 5 }),
+                "snell" => node.version,
+                _ => None,
+            },
             endpoint: (host, node.port),
+            mux_source: (connector.is_some() && MuxConnector::eligible(node))
+                .then(|| Box::new(node.clone())),
             connector,
-            mux_source: MuxConnector::eligible(node).then(|| Box::new(node.clone())),
         })
     }
 }

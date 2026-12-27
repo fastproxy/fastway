@@ -8,6 +8,24 @@ Fastway is a native macOS proxy client built with Swift 6 and AppKit. Its Rust c
 
 Bring your own nodes or run the optional Linux gateway. Fastway focuses on **fast connection setup and network security**. You can choose which nodes may see a destination, pin a route, and decide whether a private connection may use standby.
 
+## Subscriptions and 21 node protocols
+
+Paste a trusted HTTPS subscription URL into **设置** → **订阅管理** and save it. **You don’t need to choose a format.** On each refresh, Fastway detects the format and converts entries to a common node model. It keeps your local groups and routing rules.
+
+Fastway reads [common subscription formats](docs/guide.md#subscription-formats-and-node-protocols) used by **Clash, Surge, Shadowrocket, Stash, Quantumult X, v2rayN, and Surfboard**.
+
+| Node protocols | Connection details |
+| --- | --- |
+| Hysteria, Hysteria 2, TUIC v4/v5 | All three use QUIC. TUIC v4 uses a token and v5 uses a UUID and password. |
+| AnyTLS v2, Snell v1–v5, Mieru v3 | Each TCP flow uses a separate connection. |
+| Shadowsocks, ShadowsocksR | Shadowsocks also supports simple-obfs and the WebSocket mode of v2ray-plugin. |
+| VMess, VLESS, Trojan | Transports include WebSocket, gRPC, HTTPUpgrade, and XHTTP. VLESS supports Reality and the Vision flow. |
+| SSH | Pin the server's Ed25519 host key or its SHA256 fingerprint. |
+| HTTP, HTTPS, SOCKS4, SOCKS4a, SOCKS5 | SOCKS4 requires an IPv4 address. SOCKS4a can send the hostname to the proxy for resolution. |
+| HTTP/2 CONNECT, MASQUE, TrustTunnel, NaiveProxy | MASQUE uses HTTP/3. TrustTunnel and NaiveProxy support HTTP/2 and HTTP/3. |
+
+Fastway forwards TCP traffic from apps. QUIC and HTTP/3 connections to upstream nodes require outbound UDP. Fastway does not forward general UDP or QUIC traffic from apps.
+
 ## Performance
 
 | Workload | Observed result | Why it changes |
@@ -44,11 +62,11 @@ open dist/Fastway.app
 
 The script builds the app, core, recovery helper, and TUN helper. It uses ad hoc signing by default. The interface is in Simplified Chinese.
 
-1. In **设置** → **订阅管理**, save a trusted Clash YAML subscription URL. Alternatively, choose **导入配置** to import a YAML or JSON profile.
+1. Save your subscription URL under **设置** → **订阅管理**. Click **立即刷新** to preview the nodes before connecting. For a local YAML or JSON profile, choose **导入配置**.
 2. On **连接**, choose **系统代理** for apps that use macOS proxy settings. Choose **TUN 代理** for TCP and DNS routing across apps. The first TUN installation needs administrator approval.
 3. Check the current route and local port. Choose **节点** to test or pin a node. Click the active connection method to disconnect. Closing the window leaves Fastway in the menu bar.
 
-General UDP and QUIC forwarding are unsupported. See the [guide](docs/guide.md) for routing, subscription refresh, recovery, and TUN removal.
+See the [user guide](docs/guide.md) for routing, subscription refresh, recovery, and TUN removal.
 
 ### Standalone core
 
@@ -59,7 +77,7 @@ On Linux or macOS, build the core and validate the example offline.
 Core/target/release/fastway-core --config examples/subscription.example.yaml --check
 ```
 
-Copy the example to `~/.config/fastway/config.yaml` outside the checkout. Replace the placeholder URL with a trusted HTTPS subscription that returns a `proxies` list. Restrict the file to your account. Then start the core.
+Copy the example to `~/.config/fastway/config.yaml` outside the checkout. Replace the placeholder URL with a trusted HTTPS subscription. The core detects the [feed format](docs/guide.md#subscription-formats-and-node-protocols) automatically. Restrict the file to your account. Then start the core.
 
 ```sh
 Core/target/release/fastway-core --config "$HOME/.config/fastway/config.yaml"

@@ -130,7 +130,7 @@ final class NodesPage: NSViewController, NSTableViewDataSource, NSTableViewDeleg
 
     static func filtered(_ nodes: [EngineSnapshot.Node], query: String, order: Int) -> [EngineSnapshot.Node] {
         let matching = query.isEmpty ? nodes : nodes.filter {
-            $0.name.localizedCaseInsensitiveContains(query) || $0.kind.localizedCaseInsensitiveContains(query)
+            $0.name.localizedCaseInsensitiveContains(query) || $0.matchesProtocol(query)
         }
         switch order {
         case 1: return matching.sorted { ($0.delay ?? .max) < ($1.delay ?? .max) }
@@ -215,8 +215,8 @@ private final class NodeCell: ListCell {
         name.textColor = current || website ? UIStyle.green : node.available ? UIStyle.ink : UIStyle.muted
         badge.isHidden = !current && !website
         badge.stringValue = fixed ? "已固定" : website ? "官网" : group?.usesSeparateWebsite == true ? "主线" : "当前"
-        kind.stringValue = node.kind.uppercased()
-        kind.toolTip = node.kind
+        kind.stringValue = node.protocolName
+        kind.toolTip = node.protocolName
         if let ms = node.delay {
             delay.stringValue = "\(ms) ms"
             delay.textColor = ms < 120 ? UIStyle.green : ms < 260 ? UIStyle.warning : UIStyle.danger

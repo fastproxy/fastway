@@ -4,6 +4,28 @@ import Testing
 import FastwayCore
 
 struct InterfaceTests {
+    @Test @MainActor
+    func nodeProtocolsUseReadableNamesAndKeepShortAliasesSearchable() throws {
+        let json = Data("""
+        [
+          {"name":"one","kind":"hysteria2","tested":false,"available":true},
+          {"name":"two","kind":"ss","tested":false,"available":true},
+          {"name":"three","kind":"tuic","protocolVersion":4,"tested":false,"available":true},
+          {"name":"four","kind":"tuic","protocolVersion":5,"tested":false,"available":true},
+          {"name":"five","kind":"snell","protocolVersion":5,"tested":false,"available":true}
+        ]
+        """.utf8)
+        let nodes = try JSONDecoder().decode([EngineSnapshot.Node].self, from: json)
+        #expect(nodes.map(\.protocolName) == ["Hysteria 2", "Shadowsocks", "TUIC v4", "TUIC v5", "Snell v5"])
+        for query in ["Hysteria 2", "hy2", "HYSTERIA2"] {
+            #expect(NodesPage.filtered(nodes, query: query, order: 0).map(\.name) == ["one"])
+        }
+        for query in ["Shadowsocks", "SS"] {
+            #expect(NodesPage.filtered(nodes, query: query, order: 0).map(\.name) == ["two"])
+        }
+        #expect(NodesPage.filtered(nodes, query: "tuic v5", order: 0).map(\.name) == ["four"])
+    }
+
     @Test
     func serviceRoutesIncludeOptionalWebsiteAndTransport() throws {
         let json = Data("""

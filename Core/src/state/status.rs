@@ -57,6 +57,8 @@ pub struct GroupStatus {
 #[serde(rename_all = "camelCase")]
 pub struct NodeStatus {
     node_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    protocol_version: Option<u8>,
     name: String,
     kind: String,
     delay: Option<u64>,
@@ -69,6 +71,8 @@ pub struct NodeStatus {
 pub struct ProviderStatus {
     name: String,
     nodes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skipped: Option<usize>,
     usage: Option<Usage>,
     refresh_seconds: u64,
 }
@@ -145,6 +149,7 @@ impl State {
                     .values()
                     .filter(|n| n.connector.is_none())
                     .count()
+                    + catalog.providers.values().map(|p| p.skipped).sum::<usize>()
             }),
             rules: (versions.rules != Some(catalog.rules_revision))
                 .then(|| catalog.profile.profile.rules.clone()),
@@ -185,17 +190,16 @@ impl Catalog {
                     .members
                     .iter()
                     .map(|m| {
-                        let (kind, node_id) = match &m.target {
-                            Target::Node(key) => {
-                                (self.nodes[key].kind.clone(), Some(self.nodes[key].id))
-                            }
-                            Target::Named(_) => ("内置".into(), None),
+                        let node = match &m.target {
+                            Target::Node(key) => Some(&self.nodes[key]),
+                            Target::Named(_) => None,
                         };
                         let history = m.probe.as_ref().and_then(|key| self.history.get(key));
                         NodeStatus {
                             name: m.label.clone(),
-                            node_id,
-                            kind,
+                            node_id: node.map(|n| n.id),
+                            kind: node.map_or_else(|| "内置".into(), |n| n.kind.clone()),
+                            protocol_version: node.and_then(|n| n.protocol_version),
                             delay: history.and_then(|h| h.latest()),
                             tested: history.is_some(),
                             available: m.available,
@@ -226,6 +230,7 @@ impl Catalog {
                 ProviderStatus {
                     name: name.clone(),
                     nodes: provider.map_or(0, |p| p.entries.len()),
+                    skipped: provider.map(|p| p.skipped).filter(|&n| n > 0),
                     usage: provider.and_then(|p| p.usage),
                     refresh_seconds: source.interval().as_secs(),
                 }

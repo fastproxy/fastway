@@ -105,6 +105,34 @@ private final class Sparkline: NSView {
     }
 }
 
+extension EngineSnapshot.Node {
+    var protocolName: String {
+        let label = switch kind {
+        case "ss": "Shadowsocks"
+        case "ssr": "ShadowsocksR"
+        case "trojan": "Trojan"
+        case "vmess": "VMess"
+        case "hysteria": "Hysteria"
+        case "hysteria2": "Hysteria 2"
+        case "anytls": "AnyTLS"
+        case "socks4a": "SOCKS4a"
+        case "snell": "Snell"
+        case "naive": "NaiveProxy"
+        case "mieru": "Mieru"
+        case "trust-tunnel": "TrustTunnel"
+        case "h2-connect": "H2 CONNECT"
+        default: kind.uppercased()
+        }
+        return protocolVersion.map { "\(label) v\($0)" } ?? label
+    }
+
+    func matchesProtocol(_ query: String) -> Bool {
+        kind.localizedCaseInsensitiveContains(query)
+            || protocolName.localizedCaseInsensitiveContains(query)
+            || (kind == "hysteria2" && query.lowercased() == "hy2")
+    }
+}
+
 /// Use a compact region code for a leading flag. A regional indicator pair can
 /// render as a missing glyph depending on the system locale. Never send this
 /// display string back to the engine as a node identifier.

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use url::Url;
 
 pub const MAX_PROFILE: usize = 20 * 1024 * 1024;
+pub const MAX_SUBSCRIPTION_NODES: usize = 16_384;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -61,33 +62,214 @@ fn default_port() -> u16 {
 
 #[derive(Deserialize)]
 pub struct NodeList {
+    #[serde(skip)]
+    pub skipped: usize,
+    #[serde(deserialize_with = "subscription_nodes")]
     pub proxies: Vec<Node>,
 }
 
-#[derive(Clone, Deserialize, PartialEq)]
+fn subscription_nodes<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Node>, D::Error> {
+    struct Nodes;
+    impl<'de> serde::de::Visitor<'de> for Nodes {
+        type Value = Vec<Node>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a subscription node list")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Vec<Node>, A::Error> {
+            let mut nodes = Vec::new();
+            while let Some(node) = seq.next_element()? {
+                if nodes.len() == MAX_SUBSCRIPTION_NODES {
+                    return Err(serde::de::Error::custom("too many subscription entries"));
+                }
+                nodes.push(node);
+            }
+            Ok(nodes)
+        }
+    }
+    de.deserialize_seq(Nodes)
+}
+
+fn node_number<'de, D: serde::Deserializer<'de>>(de: D) -> Result<u16, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Number {
+        Numeric(u16),
+        Text(String),
+    }
+    match Number::deserialize(de)? {
+        Number::Numeric(n) => Ok(n),
+        Number::Text(s) => s.parse().map_err(serde::de::Error::custom),
+    }
+}
+
+fn string_list<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Vec<String>>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum List {
+        Items(Vec<String>),
+        Text(String),
+    }
+    Ok(Option::<List>::deserialize(de)?.map(|list| match list {
+        List::Items(items) => items,
+        List::Text(text) => text.split(',').map(|s| s.trim().to_owned()).collect(),
+    }))
+}
+
+#[derive(Clone, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub struct Node {
     pub name: String,
     #[serde(rename = "type")]
     pub kind: String,
     pub server: String,
+    #[serde(deserialize_with = "node_number")]
     pub port: u16,
     pub uuid: Option<String>,
+    #[serde(alias = "user")]
+    pub username: Option<String>,
+    pub server_fingerprint: Option<String>,
+    #[serde(default, deserialize_with = "string_list")]
+    pub host_key: Option<Vec<String>>,
+    #[serde(default)]
+    pub h3: bool,
+    pub psk: Option<String>,
+    pub token: Option<String>,
+    pub auth: Option<String>,
+    #[serde(alias = "auth_str")]
+    pub auth_str: Option<String>,
+    pub version: Option<u8>,
+    pub reuse: Option<bool>,
+    pub ports: Option<String>,
+    pub hop_interval: Option<String>,
+    pub up: Option<String>,
+    pub down: Option<String>,
+    pub congestion_controller: Option<String>,
+    pub obfs_password: Option<String>,
+    #[serde(default)]
+    pub disable_sni: bool,
+    pub encryption: Option<String>,
+    #[serde(alias = "pass")]
     pub password: Option<String>,
+    #[serde(alias = "method")]
     pub cipher: Option<String>,
     pub protocol: Option<String>,
     pub protocol_param: Option<String>,
     pub obfs: Option<String>,
     pub obfs_param: Option<String>,
+    #[serde(alias = "transport")]
     pub network: Option<String>,
+    pub multiplexing: Option<String>,
+    pub http_opts: Option<Box<RawHttpOptions>>,
+    pub ws_opts: Option<Box<WsOptions>>,
+    pub grpc_opts: Option<Box<GrpcOptions>>,
+    #[serde(alias = "http-upgrade-opts")]
+    pub httpupgrade_opts: Option<Box<HttpOptions>>,
+    pub xhttp_opts: Option<Box<XhttpOptions>>,
+    pub plugin: Option<String>,
+    pub plugin_opts: Option<Box<PluginOptions>>,
+    pub obfs_opts: Option<Box<PluginOptions>>,
+    #[serde(alias = "sni", alias = "tls-host")]
     pub servername: Option<String>,
+    #[serde(default, deserialize_with = "string_list")]
+    pub alpn: Option<Vec<String>>,
+    #[serde(default)]
+    pub skip_cert_verify: bool,
     pub client_fingerprint: Option<String>,
     pub flow: Option<String>,
     pub reality_opts: Option<Reality>,
-    #[serde(default, rename = "alterId")]
+    #[serde(
+        default,
+        rename = "alterId",
+        alias = "alter-id",
+        alias = "alterid",
+        deserialize_with = "node_number"
+    )]
     pub alter_id: u16,
-    #[serde(default)]
+    #[serde(default, alias = "over-tls")]
     pub tls: bool,
+    #[serde(default)]
+    pub tls13: bool,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde::de::IgnoredAny>,
+}
+
+#[derive(Clone, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case", default)]
+pub struct RawHttpOptions {
+    pub method: Option<String>,
+    #[serde(default, deserialize_with = "string_list")]
+    pub path: Option<Vec<String>>,
+    pub headers: BTreeMap<String, Vec<String>>,
+    #[serde(flatten)]
+    pub unsupported: BTreeMap<String, serde::de::IgnoredAny>,
+}
+
+#[derive(Clone, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case", default)]
+pub struct HttpOptions {
+    pub path: Option<String>,
+    pub host: Option<String>,
+    pub headers: BTreeMap<String, String>,
+    #[serde(flatten)]
+    pub unsupported: BTreeMap<String, serde::de::IgnoredAny>,
+}
+
+#[derive(Clone, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case", default)]
+pub struct WsOptions {
+    pub path: Option<String>,
+    pub host: Option<String>,
+    pub headers: BTreeMap<String, String>,
+    pub max_early_data: Option<u32>,
+    pub early_data_header_name: Option<String>,
+    pub v2ray_http_upgrade: bool,
+    pub v2ray_http_upgrade_fast_open: bool,
+    #[serde(flatten)]
+    pub unsupported: BTreeMap<String, serde::de::IgnoredAny>,
+}
+
+#[derive(Clone, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case", default)]
+pub struct GrpcOptions {
+    #[serde(alias = "service-name", alias = "serviceName")]
+    pub grpc_service_name: Option<String>,
+    #[serde(alias = "grpc-authority")]
+    pub authority: Option<String>,
+    #[serde(alias = "multiMode", alias = "grpc-multi-mode")]
+    pub multi_mode: bool,
+    #[serde(flatten)]
+    pub unsupported: BTreeMap<String, serde::de::IgnoredAny>,
+}
+
+#[derive(Clone, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case", default)]
+pub struct XhttpOptions {
+    pub path: Option<String>,
+    pub host: Option<String>,
+    pub headers: BTreeMap<String, String>,
+    pub mode: Option<String>,
+    #[serde(flatten)]
+    pub unsupported: BTreeMap<String, serde::de::IgnoredAny>,
+}
+
+#[derive(Clone, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case", default)]
+pub struct PluginOptions {
+    pub mode: Option<String>,
+    pub uri: Option<String>,
+    pub path: Option<String>,
+    pub host: Option<String>,
+    pub headers: BTreeMap<String, String>,
+    pub tls: bool,
+    pub mux: bool,
+    pub skip_cert_verify: bool,
+    #[serde(flatten)]
+    pub unsupported: BTreeMap<String, serde::de::IgnoredAny>,
 }
 
 impl Node {

@@ -364,3 +364,361 @@ async fn mux_parent_error_only_retires_after_client_data() -> Result<()> {
     })
     .await?
 }
+
+fn configured_node(port: u16, options: Value) -> Node {
+    let mut config = fixture(port);
+    config
+        .as_object_mut()
+        .unwrap()
+        .extend(options.as_object().unwrap().clone());
+    serde_json::from_value(config).unwrap()
+}
+
+#[test]
+fn transports_accept_verified_tls_and_exclude_raw_mux() -> Result<()> {
+    for protocol in ["vmess", "vless", "ss", "trojan"] {
+        for network in ["http", "ws", "grpc", "httpupgrade", "xhttp"] {
+            let mut options = json!({
+                "type":protocol, "network":network, "tls":true, "sni":"edge.example",
+                "alpn":[if matches!(network, "grpc" | "xhttp") { "h2" } else { "http/1.1" }],
+                "client-fingerprint":"firefox",
+            });
+            if protocol == "ss" {
+                options["cipher"] = json!("aes-128-gcm");
+            }
+            if matches!(protocol, "ss" | "trojan") {
+                options["password"] = json!("sample");
+            }
+            let node = configured_node(443, options);
+            Connector::from_node(&node).with_context(|| format!("{protocol} over {network}"))?;
+            assert!(!MuxConnector::eligible(&node));
+        }
+    }
+    let plugin = configured_node(
+        443,
+        json!({
+            "type":"ss","cipher":"aes-128-gcm","password":"sample",
+            "plugin":"v2ray-plugin",
+            "plugin-opts":{"mode":"websocket","host":"edge.example","path":"/data","tls":true}
+        }),
+    );
+    Connector::from_node(&plugin)?;
+    Ok(())
+}
+
+#[test]
+fn unsupported_options_never_fall_back_to_raw_or_anonymous() {
+    for options in [
+        json!({"type":"http","username":"test"}),
+        json!({"type":"https","password":"sample"}),
+        json!({"type":"socks5","username":"test","password":""}),
+        json!({"type":"socks5","username":"test","password":"a".repeat(256)}),
+        json!({"type":"vmess","tls":true,"skip-cert-verify":true}),
+        json!({"type":"https","skip-cert-verify":true}),
+        json!({"type":"ss","cipher":"aes-128-gcm","password":"test","plugin":"other"}),
+        json!({"type":"ss","cipher":"aes-128-gcm","password":"test","plugin":"v2ray-plugin","plugin-opts":{"mux":true}}),
+        json!({"type":"ssr","cipher":"aes-128-cfb","password":"test","network":"grpc"}),
+        json!({"ws-opts":{"path":"/data"}}),
+        json!({"encryption":"unsupported"}),
+        json!({"dialer-proxy":"other"}),
+        json!({"sni":"edge.test"}),
+        json!({"tls":true,"name-cert-verify":"other.test"}),
+        json!({"tls":true,"shadow-tls-opts":{"password":"example"}}),
+        json!({"tls":true,"restls-opts":{"password":"example"}}),
+        json!({"tls":true,"custom-auth":"unsupported"}),
+        json!({"token":"v4"}),
+        json!({"server-fingerprint":"unsupported"}),
+        json!({"ca-str":"unknown"}),
+        json!({"auth-str":"legacy"}),
+        json!({"client-key":"unsupported"}),
+        json!({"obfs-opts":{"mode":"http"}}),
+        json!({"security":"tls"}),
+        json!({"ports":"443,8080"}),
+        json!({"network":"http","http-opts":{"headers":{"Host":["bad\r\nheader"]}}}),
+        json!({"network":"http","http-opts":{"path":["/wrong path"]}}),
+        json!({"network":"http","http-opts":{"headers":{"Content-Length":["5"]}}}),
+        json!({"network":"http","flow":"xtls-rprx-vision","tls":true}),
+        json!({"network":"ws","http-opts":{"path":["/"]}}),
+        json!({"network":"ws","grpc-opts":{"grpc-service-name":"test"}}),
+        json!({"network":"ws","ws-opts":{"headers":{"Host":"bad\r\nX-Bad: true"}}}),
+        json!({"network":"ws","ws-opts":{"path":"/bad\r\n"}}),
+        json!({"network":"grpc","flow":"xtls-rprx-vision","tls":true}),
+        json!({"network":"grpc","tls":true,"alpn":["http/1.1"]}),
+        json!({"network":"xhttp","xhttp-opts":{"mode":"invalid"}}),
+        json!({"network":"xhttp","xhttp-opts":{"extra":{"downloadSettings":{}}}}),
+        json!({"network":"unknown"}),
+    ] {
+        let node = configured_node(443, options.clone());
+        assert!(Connector::from_node(&node).is_err(), "{options}");
+        assert!(!MuxConnector::eligible(&node), "{options}");
+    }
+}
+
+async fn round_trip(options: Value, peer: impl AsyncFnOnce(TcpStream) -> Result<()>) -> Result<()> {
+    timeout(Duration::from_secs(5), async {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let node = configured_node(listener.local_addr()?.port(), options);
+        let outbound = Connector::from_node(&node)?;
+        let client = async move {
+            let mut stream = outbound
+                .connect(
+                    &Destination::new("test.example", 443)?,
+                    &Arc::new(TransportDialer::system()?),
+                    &SystemDnsResolver,
+                )
+                .await?;
+            stream.write_all(b"ping").await?;
+            stream.flush().await?;
+            let mut reply = [0; 4];
+            stream.read_exact(&mut reply).await?;
+            assert_eq!(&reply, b"pong");
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::try_join!(client, async { peer(listener.accept().await?.0).await })?;
+        Ok(())
+    })
+    .await?
+}
+
+async fn http_head(peer: &mut TcpStream) -> Result<String> {
+    let mut bytes = Vec::new();
+    while !bytes.ends_with(b"\r\n\r\n") {
+        ensure!(bytes.len() < 16384, "oversized request");
+        bytes.push(peer.read_u8().await?);
+    }
+    Ok(String::from_utf8(bytes)?)
+}
+
+#[tokio::test]
+async fn upstream_http_basic_and_socks5_password_carry_application_bytes() -> Result<()> {
+    round_trip(
+        json!({"type":"http","username":"test","password":"pass"}),
+        async |mut peer| {
+            let head = http_head(&mut peer).await?;
+            assert!(head.starts_with("CONNECT test.example:443 HTTP/1.1\r\n"));
+            assert!(
+                head.lines()
+                    .any(|line| line == "Proxy-Authorization: Basic dGVzdDpwYXNz")
+            );
+            peer.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await?;
+            let mut data = [0; 4];
+            peer.read_exact(&mut data).await?;
+            assert_eq!(&data, b"ping");
+            peer.write_all(b"pong").await?;
+            Ok(())
+        },
+    )
+    .await?;
+    round_trip(
+        json!({"type":"socks5","username":"test","password":"pass"}),
+        async |mut peer| {
+            let mut greeting = [0; 3];
+            peer.read_exact(&mut greeting).await?;
+            assert_eq!(greeting, [5, 1, 2]);
+            peer.write_all(&[5, 2]).await?;
+            let mut credentials = [0; 11];
+            peer.read_exact(&mut credentials).await?;
+            assert_eq!(&credentials, b"\x01\x04test\x04pass");
+            peer.write_all(&[1, 0]).await?;
+            let mut target = [0; 19];
+            peer.read_exact(&mut target).await?;
+            assert_eq!(&target, b"\x05\x01\x00\x03\x0ctest.example\x01\xbb");
+            peer.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 1]).await?;
+            let mut data = [0; 4];
+            peer.read_exact(&mut data).await?;
+            assert_eq!(&data, b"ping");
+            peer.write_all(b"pong").await?;
+            Ok(())
+        },
+    )
+    .await
+}
+
+fn vless_ping() -> Vec<u8> {
+    let mut data = vec![0];
+    data.extend(uuid::Uuid::parse_str(ID).unwrap().as_bytes());
+    data.extend_from_slice(b"\x00\x01\x01\xbb\x02\x0ctest.exampleping");
+    data
+}
+
+#[tokio::test]
+async fn vless_http_transport_preserves_headers_and_payload() -> Result<()> {
+    let options = json!({"network":"http", "http-opts":{
+        "path":["/resource"], "headers":{"Host":["origin.example"],"X-Route":["blue"]}
+    }});
+    round_trip(options, async |mut peer| {
+        let head = http_head(&mut peer).await?;
+        assert!(head.starts_with("GET /resource HTTP/1.1\r\n"));
+        assert!(head.contains("\r\nHost: origin.example\r\n"));
+        assert!(head.contains("\r\nX-Route: blue\r\n"));
+        let expected = vless_ping();
+        let mut data = vec![0; expected.len()];
+        peer.read_exact(&mut data).await?;
+        assert_eq!(data, expected);
+        peer.write_all(b"HTTP/1.1 200 OK\r\n\r\n\0\0pong").await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn vless_websocket_and_upgrade_use_configured_path_host_and_headers() -> Result<()> {
+    for upgrade in [false, true] {
+        let options = json!({"network":"ws", "ws-opts":{
+            "path":"/edge", "headers":{"Host":"origin.example","X-Route":"blue"},
+            "v2ray-http-upgrade":upgrade
+        }});
+        round_trip(options, async |mut peer| {
+            let head = http_head(&mut peer).await?;
+            let lower = head.to_ascii_lowercase();
+            assert!(head.starts_with("GET /edge HTTP/1.1\r\n"));
+            assert!(lower.contains("\r\nhost: origin.example\r\n"));
+            assert!(lower.contains("\r\nx-route: blue\r\n"));
+            let key = head.lines().filter_map(|line| line.split_once(": "))
+                .find(|(key, _)| key.eq_ignore_ascii_case("sec-websocket-key")).map(|(_, v)| v);
+            let accept = if upgrade {
+                assert!(key.is_none_or(str::is_empty));
+                String::new()
+            } else {
+                format!("Sec-WebSocket-Accept: {}\r\n", xray_transport::stream::accept_key_for(key.unwrap()))
+            };
+            peer.write_all(format!("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n{accept}\r\n").as_bytes()).await?;
+            let expected = vless_ping();
+            let mut received = Vec::new();
+            if upgrade {
+                received.resize(expected.len(), 0);
+                peer.read_exact(&mut received).await?;
+            } else {
+                while received.len() < expected.len() {
+                    assert_eq!(peer.read_u8().await?, 0x82);
+                    let len = peer.read_u8().await?;
+                    assert!((128..254).contains(&len));
+                    let mut mask = [0;4];
+                    peer.read_exact(&mut mask).await?;
+                    for i in 0..(len & 127) {
+                        received.push(peer.read_u8().await? ^ mask[usize::from(i%4)]);
+                    }
+                }
+                peer.write_all(&[0x82,6]).await?;
+            }
+            assert_eq!(received, expected);
+            peer.write_all(b"\0\0pong").await?;
+            Ok(())
+        }).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn vless_grpc_carries_data_on_the_requested_service() -> Result<()> {
+    let options = json!({"network":"grpc","grpc-opts":{
+        "grpc-service-name":"edge","authority":"origin.example"
+    }});
+    round_trip(options, async |peer| {
+        let mut conn = h2::server::handshake(peer).await?;
+        let (request, mut reply) = conn.accept().await.context("missing request")??;
+        assert_eq!(request.uri().path(), "/edge/Tun");
+        assert_eq!(request.uri().authority().unwrap(), "origin.example");
+        let mut body = request.into_body();
+        let mut response = reply.send_response(
+            http::Response::builder()
+                .header("content-type", "application/grpc")
+                .body(())?,
+            false,
+        )?;
+        let driver = tokio::spawn(async move { while conn.accept().await.is_some() {} });
+        let expected = vless_ping();
+        let mut bytes = Vec::new();
+        let mut received = Vec::new();
+        while received.len() < expected.len() {
+            bytes.extend_from_slice(&body.data().await.context("missing gRPC message")??);
+            while bytes.len() >= 7 {
+                let len = usize::from(bytes[6]);
+                assert_eq!(&bytes[..6], &[0, 0, 0, 0, (len + 2) as u8, 10]);
+                if bytes.len() < len + 7 {
+                    break;
+                }
+                received.extend_from_slice(&bytes[7..len + 7]);
+                bytes.drain(..len + 7);
+            }
+        }
+        assert_eq!(received, expected);
+        response.send_data(
+            bytes::Bytes::from_static(b"\0\0\0\0\x08\x0a\x06\0\0pong"),
+            true,
+        )?;
+        driver.await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn vless_xhttp_stream_one_is_duplex() -> Result<()> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let options = json!({"network":"xhttp","xhttp-opts":{
+        "mode":"stream-one","path":"/edge","host":"origin.example"
+    }});
+    round_trip(options, async |mut peer| {
+        let head = http_head(&mut peer).await?.to_ascii_lowercase();
+        assert!(head.starts_with("post /edge/ http/1.1\r\n"));
+        assert!(head.contains("\r\nhost: origin.example"));
+        let mut reader = BufReader::new(peer);
+        let expected = vless_ping();
+        let mut data = Vec::new();
+        while data.len() < expected.len() {
+            let mut line = String::new();
+            reader.read_line(&mut line).await?;
+            let len = usize::from_str_radix(line.trim(), 16)?;
+            assert!(len <= expected.len());
+            let start = data.len();
+            data.resize(start + len, 0);
+            reader.read_exact(&mut data[start..]).await?;
+            assert_eq!(reader.read_u16().await?, 0x0d0a);
+        }
+        assert_eq!(data, expected);
+        reader
+            .get_mut()
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n\0\0pong")
+            .await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn https_starts_tls_before_sending_credentials_or_destination() -> Result<()> {
+    timeout(Duration::from_secs(5), async {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let node = configured_node(
+            listener.local_addr()?.port(),
+            json!({
+                "type":"https", "username":"test", "password":"pass",
+                "sni":"upstream.example", "alpn":["http/1.1"]
+            }),
+        );
+        let outbound = Connector::from_node(&node)?;
+        let client = async {
+            let result = outbound
+                .connect(
+                    &Destination::new("test.example", 443)?,
+                    &Arc::new(TransportDialer::system()?),
+                    &SystemDnsResolver,
+                )
+                .await;
+            ensure!(result.is_err(), "expected TLS failure");
+            Ok::<_, anyhow::Error>(())
+        };
+        let server = async {
+            let (peer, _) = listener.accept().await?;
+            let accepted = tokio_rustls::LazyConfigAcceptor::new(Default::default(), peer).await?;
+            let hello = accepted.client_hello();
+            assert_eq!(hello.server_name(), Some("upstream.example"));
+            assert_eq!(hello.alpn().unwrap().collect::<Vec<_>>(), [b"http/1.1"]);
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::try_join!(client, server)?;
+        Ok(())
+    })
+    .await?
+}

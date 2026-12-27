@@ -8,6 +8,24 @@ Fastway 是用 Swift 6 和 AppKit 开发的原生 macOS 代理客户端，Rust �
 
 Fastway 把**建连性能和网络安全**放在首位。你可以使用自己的节点，也可以部署私人网关。哪些节点能看到连接目标、是否固定线路、私人节点不可达时能否使用备用订阅，都由你决定。
 
+## 订阅导入与 21 种节点协议
+
+在**设置** → **订阅管理**中粘贴可信的 HTTPS 订阅链接并保存，**无需选择订阅类型**。每次刷新时，Fastway 都会自动识别订阅格式，将各条记录转换为统一的内部节点模型，沿用本地策略组和分流规则。
+
+支持 **Clash、Surge、Shadowrocket、Stash、Quantumult X、v2rayN、Surfboard** 的[常见订阅格式](docs/guide.zh-CN.md#订阅格式和节点协议)。
+
+| 节点协议 | 连接说明 |
+| --- | --- |
+| Hysteria、Hysteria 2、TUIC v4/v5 | 均使用 QUIC。TUIC v4 使用令牌，v5 使用 UUID 和密码。 |
+| AnyTLS v2、Snell v1–v5、Mieru v3 | 每个 TCP 流单独建立连接。 |
+| Shadowsocks、ShadowsocksR | Shadowsocks 还支持 simple-obfs 和 v2ray-plugin 的 WebSocket 模式。 |
+| VMess、VLESS、Trojan | 支持 WebSocket、gRPC、HTTPUpgrade 和 XHTTP 等传输方式。VLESS 还支持 Reality 和 Vision。 |
+| SSH | 需要指定服务器的 Ed25519 公钥或其 SHA256 指纹。 |
+| HTTP、HTTPS、SOCKS4、SOCKS4a、SOCKS5 | SOCKS4 要求目标是 IPv4 地址。SOCKS4a 可将域名交给代理解析。 |
+| HTTP/2 CONNECT、MASQUE、TrustTunnel、NaiveProxy | MASQUE 使用 HTTP/3。TrustTunnel 和 NaiveProxy 支持 HTTP/2 和 HTTP/3。 |
+
+Fastway 只转发应用的 TCP 流量。通过 QUIC 或 HTTP/3 连接上游需要允许 UDP 出站。应用发出的通用 UDP 和 QUIC 流量不在转发范围内。
+
 ## 性能优化
 
 | 测试场景 | 实测结果 | 优化方式 |
@@ -44,11 +62,11 @@ open dist/Fastway.app
 
 脚本会打包应用、代理内核、恢复进程和 TUN 辅助程序，默认使用本地临时签名。界面语言为简体中文。
 
-1. 在**设置**的**订阅管理**中保存可信的 Clash YAML 订阅地址，或点**导入配置**载入 YAML 或 JSON 文件。
+1. 在**设置** → **订阅管理**中保存订阅链接。连接前可点**立即刷新**查看节点。导入本地 YAML 或 JSON 配置时，请选**导入配置**。
 2. 在**连接**页选择**系统代理**。若要接管忽略系统代理的应用，可选 **TUN 代理**。首次安装 TUN 服务需要管理员授权。
 3. 确认当前线路和本地端口。在**节点**页可测速或固定节点。再次点击已选中的连接方式即可断开。关闭窗口后，Fastway 仍在菜单栏运行。
 
-当前不转发通用 UDP 或 QUIC。[使用指南](docs/guide.zh-CN.md)介绍了分流、订阅刷新、网络恢复和 TUN 服务卸载。
+[使用指南](docs/guide.zh-CN.md)介绍了分流、订阅刷新、网络恢复和 TUN 服务卸载。
 
 ### 独立运行内核
 
@@ -59,7 +77,7 @@ open dist/Fastway.app
 Core/target/release/fastway-core --config examples/subscription.example.yaml --check
 ```
 
-把示例复制到仓库外的 `~/.config/fastway/config.yaml`。将占位地址改为可信的 HTTPS 订阅地址，订阅内容应包含 `proxies` 列表。确保只有自己的账户能读取该文件，再启动内核。
+把示例复制到仓库外的 `~/.config/fastway/config.yaml`。将占位地址改为可信的 HTTPS 订阅地址。内核会自动识别[订阅格式](docs/guide.zh-CN.md#订阅格式和节点协议)。确保只有自己的账户能读取该文件，再启动内核。
 
 ```sh
 Core/target/release/fastway-core --config "$HOME/.config/fastway/config.yaml"

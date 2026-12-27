@@ -108,7 +108,7 @@ struct ProfileTests {
             [view] + view.subviews.flatMap { descendants($0) }
         }
         let controls = descendants(page.view)
-        let address = try #require(controls.compactMap { $0 as? NSTextField }.first { $0.accessibilityLabel() == "Clash YAML 订阅地址" })
+        let address = try #require(controls.compactMap { $0 as? NSTextField }.first { $0.accessibilityLabel() == "订阅地址" })
         let save = try #require(controls.compactMap { $0 as? NSButton }.first { $0.title == "保存" })
         try #require(address.stringValue == url)
         address.stringValue = ""

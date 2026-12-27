@@ -21,7 +21,7 @@ public enum FastwayError: LocalizedError {
         case let .invalidProfile(detail): "无法导入配置。\(detail)"
         case .missingProfile: "请先导入代理配置。"
         case .missingEngine: "找不到 Rust 内核。请使用打包后的 Fastway.app。"
-        case .subscriptionRefresh: "订阅刷新失败，原缓存未更改。请检查订阅地址和网络。"
+        case .subscriptionRefresh: "订阅刷新失败，原缓存未更改。请检查订阅地址、节点协议和网络。"
         case let .engineStart(detail): "Rust 内核未能启动。\(detail)"
         case let .tunnelStart(detail): "TUN 连接失败。\(detail)"
         case let .controller(status): "内核请求失败（HTTP \(status)）。"

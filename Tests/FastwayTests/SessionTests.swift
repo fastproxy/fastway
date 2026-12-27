@@ -255,7 +255,7 @@ struct SessionTests {
         let root = try #require(window.window?.contentView)
         let controls = descendants(root)
         let url = try #require(controls.compactMap { $0 as? NSTextField }.first {
-            $0.accessibilityLabel() == "Clash YAML 订阅地址"
+            $0.accessibilityLabel() == "订阅地址"
         })
         let minutes = try #require(controls.compactMap { $0 as? NSTextField }.first {
             $0.accessibilityLabel() == "刷新间隔（分钟）"
@@ -426,7 +426,14 @@ struct SessionTests {
                 quota = 'total=10737418240;' if self.path == '/subscription' else ''
                 self.send_header('subscription-userinfo', f'upload=0; download={Handler.hits * 1073741824}; {quota} expire=2051222400')
                 self.end_headers()
-                self.wfile.write(('proxies: [{name: node-%d, type: http, server: 127.0.0.1, port: 1}]' % Handler.hits).encode())
+                if Handler.hits == 2:
+                    self.wfile.write(b'[Proxy]\\nnode-2 = http, 127.0.0.1, 1\\n'
+                                     b'West = hysteria2, 127.0.0.1, 1, password=test\\n'
+                                     b'East = tuic-v5, 127.0.0.1, 1, uuid=00aabbcc-ddee-4477-8800-112233445566, password=test\\n'
+                                     b'North = anytls, 127.0.0.1, 1, password=test\\n'
+                                     b'Unrecognized = unknown, 127.0.0.1, 1')
+                else:
+                    self.wfile.write(('proxies: [{name: node-%d, type: http, server: 127.0.0.1, port: 1}]' % Handler.hits).encode())
         """, arguments: [started.path, proceed.path])
         defer { origin.terminate() }
         let store = ProfileStore(directory: folder.appendingPathComponent("store"))
@@ -501,6 +508,10 @@ struct SessionTests {
         try await wait { !model.profileBusy }
         #expect(model.catalog?.providers.first?.usage?.download == 2_147_483_648)
         #expect(model.catalog?.defaultGroup?.nodes.first?.name == "node-2")
+        let expectedProtocols = ["HTTP", "Hysteria 2", "TUIC v5", "AnyTLS"]
+        #expect(model.catalog?.defaultGroup?.nodes.map(\.protocolName) == expectedProtocols)
+        #expect(model.catalog?.providers.first?.skipped == 1)
+        #expect(descendants(root).compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains("跳过 1 条") })
         try render(.settings)
         update.performClick(nil)
         try await wait { !model.profileBusy }
@@ -515,10 +526,13 @@ struct SessionTests {
         try await wait { reopened.catalog != nil }
         #expect(reopened.catalog?.providers.first?.usage?.download == 2_147_483_648)
         #expect(reopened.catalog?.defaultGroup?.nodes.first?.name == "node-2")
+        #expect(reopened.catalog?.defaultGroup?.nodes.map(\.protocolName) == expectedProtocols)
+        #expect(reopened.catalog?.providers.first?.skipped == 1)
         reopened.toggleConnection()
         try await wait { !reopened.connection.changing }
         try #require(reopened.connection == .connected)
         #expect(reopened.snapshot?.defaultGroup?.nodes.first?.name == "node-2")
+        #expect(reopened.snapshot?.defaultGroup?.nodes.map(\.protocolName) == expectedProtocols)
         reopened.disconnect()
         try await wait { reopened.connection == .disconnected && reopened.catalog != nil }
         #expect(reopened.snapshot == nil)

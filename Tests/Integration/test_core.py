@@ -3,6 +3,7 @@
 Use python3 Tests/Integration/test_core.py -v.  FASTWAY_CORE_EXECUTABLE can override
 the release build. All listeners, providers and upstreams run on loopback.
 """
+import base64
 import contextlib
 import importlib.util
 import json
@@ -96,7 +97,9 @@ class CatalogSubscription(socketserver.StreamRequestHandler):
         self.server.hits.append(self.rfile.readline(4096).split()[1])
         while self.rfile.readline(4096) not in (b"\r\n", b""):
             pass
-        body = json.dumps({"proxies": self.server.nodes}).encode()
+        body = getattr(self.server, "body", None)
+        if body is None:
+            body = json.dumps({"proxies": self.server.nodes}).encode()
         headers = (f"HTTP/1.1 {self.server.status}\r\n"
                    f"Subscription-Userinfo: upload=2; download={len(self.server.hits)}; total=100; expire=1999999999\r\n"
                    f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n")
@@ -393,7 +396,7 @@ class CoreIntegration(unittest.TestCase):
             self.assertEqual(verify.receive(client, 6), b"ready\n")
         self.assertEqual(mock.hits, [target, target])
 
-    def test_ssr_encrypted_greeting_before_client_data(self):
+    def test_classic_shadowsocks_and_ssr_encrypted_greeting_before_client_data(self):
         # AES-256-CFB test vector for b"ready\n" with password "localtest",
         # IV 00..0f and the origin/plain wire format. No external server.
         greeting = bytes(range(16)) + bytes.fromhex("f7b492b38729")
@@ -408,12 +411,17 @@ class CoreIntegration(unittest.TestCase):
 
         mock = self.ctx.enter_context(server(EncryptedBanner))
         profile = {"proxies": [dict(node("n", mock), type="ssr", cipher="aes-256-cfb",
-                                    protocol="origin", obfs="plain", password="localtest")],
-                   "proxy-groups": [group("G", ["n"])]}
+                                    protocol="origin", obfs="plain", password="localtest"),
+                               dict(node("classic", mock), type="ss", cipher="aes-256-cfb",
+                                    password="localtest")],
+                   "proxy-groups": [group("G", ["n", "classic"])]}
         engine = self.engine(profile)
-        with verify.socks(engine.proxy, "server.test", 25) as client:
-            client.settimeout(2)
-            self.assertEqual(verify.receive(client, 6), b"ready\n")
+        for name in ("n", "classic"):
+            with self.subTest(name=name):
+                self.assertEqual(engine.api("/proxies/G", "PUT", {"name": name})[0], 204)
+                with verify.socks(engine.proxy, "server.test", 25) as client:
+                    client.settimeout(2)
+                    self.assertEqual(verify.receive(client, 6), b"ready\n")
 
     def catalog(self, engine, provider=None, success=True):
         command = engine.command + ["--subscription-catalog", "--asset-dir", str(engine.folder),
@@ -428,6 +436,145 @@ class CoreIntegration(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
         self.assertNotEqual(result.returncode, 0, result.stdout)
+
+    def test_subscription_format_follows_body_and_keeps_route_on_failure(self):
+        sub = self.ctx.enter_context(server(CatalogSubscription))
+        sub.status = "200 OK"
+        sub.body = (f"[Proxy]\nshared = http, 127.0.0.1, {self.a.port}\n"
+                    "[Rule]\nFINAL,DIRECT\n").encode()
+        path = "/feed?via=quantumult%20x"
+        source = {"type": "http", "url": f"http://127.0.0.1:{sub.port}{path}"}
+        engine = self.engine({"proxy-providers": {"P": source},
+                              "proxy-groups": [by_provider("G", "P")], "rules": ["MATCH,G"]},
+                             start=False)
+        first = self.catalog(engine, "P")
+        self.assertEqual(first["groups"][0]["current"], "shared")
+        self.assertEqual(self.catalog(engine)["providers"], first["providers"])
+        with contextlib.ExitStack() as running:
+            engine.start(running)
+            self.assertEqual(engine.identify(), "A")
+            self.assertEqual(engine.api("/proxies/G", "PUT", {"name": "shared"})[0], 204)
+            sub.body = (f"[server_local]\nhttp=127.0.0.1:{self.b.port}, tag=shared\n"
+                        "[filter_local]\nfinal, direct\n").encode()
+            self.assertEqual(engine.api("/subscriptions/P", "PUT")[0], 204)
+            self.assertEqual(engine.status()["groups"][0]["fixed"], "shared")
+            self.assertEqual(engine.identify(), "B")
+            invalid_feeds = (
+                b"<html>expired</html>", b"ss://invalid", b"[Proxy]\nOnly = direct",
+                b"anytls=127.0.0.1:1, password=example, tls-verification=false, tag=shared",
+                b"[Proxy]\nshared = unknown, 127.0.0.1, 1\nother = http, 127.0.0.1, 1",
+            )
+            for invalid in invalid_feeds:
+                sub.body = invalid
+                self.assertEqual(engine.api("/subscriptions/P", "PUT")[0], 502)
+                self.assertEqual(engine.identify(), "B")
+        engine.start(self.ctx)
+        self.assertEqual(engine.identify(), "B")
+        self.assertEqual(engine.status()["providers"][0]["usage"]["Download"], 2)
+        self.assertEqual(sub.hits, [path.encode()] * (2 + len(invalid_feeds)))
+
+    def test_subscription_protocols_survive_format_changes_and_cache_reload(self):
+        sub = self.ctx.enter_context(server(CatalogSubscription))
+        sub.status = "200 OK"
+        source = {"type": "http", "url": f"http://127.0.0.1:{sub.port}/feed"}
+        engine = self.engine({"proxy-providers": {"P": source},
+                              "proxy-groups": [by_provider("G", "P")], "rules": ["MATCH,G"]},
+                             start=False)
+        host, port = "127.0.0.1", self.a.port
+        uid = "00aabbcc-ddee-4477-8800-112233445566"
+        links = (f"hy2://example@{host}:{port}#HY\n"
+                 f"tuic://{uid}:example@{host}:{port}#TU\n"
+                 f"anytls://example@{host}:{port}#AT").encode()
+        feeds = {
+            "yaml": ("proxies:\n"
+                     f"  - {{name: HY, type: hysteria2, server: {host}, port: {port}, password: example}}\n"
+                     f"  - {{name: TU, type: tuic, server: {host}, port: {port}, uuid: {uid}, password: example}}\n"
+                     f"  - {{name: AT, type: anytls, server: {host}, port: {port}, password: example}}").encode(),
+            "proxy": (f"[Proxy]\nHY = hysteria2, {host}, {port}, password=example\n"
+                      f"TU = tuic-v5, {host}, {port}, uuid={uid}, password=example\n"
+                      f"AT = anytls, {host}, {port}, password=example").encode(),
+            "server_local": (f"[server_local]\nhysteria2={host}:{port}, password=example, "
+                             f"port-hopping={port},2000-2010, tag=HY\n"
+                             f"tuic={host}:{port}, uuid={uid}, password=example, tag=TU\n"
+                             f"anytls={host}:{port}, password=example, tag=AT").encode(),
+            "links": links,
+            "base64": base64.b64encode(links),
+        }
+        for index, (name, body) in enumerate(feeds.items(), 1):
+            with self.subTest(feed=name):
+                sub.body = body
+                fresh = self.catalog(engine, "P")
+                self.assertEqual(fresh["providers"][0]["usage"]["Download"], index)
+                nodes = fresh["groups"][0]["nodes"]
+                self.assertEqual([(n["name"], n["kind"], n.get("protocolVersion")) for n in nodes
+                                  if n["available"]],
+                                 [("HY", "hysteria2", None), ("TU", "tuic", 5), ("AT", "anytls", None)])
+                self.assertEqual(self.catalog(engine)["groups"][0]["nodes"], nodes)
+        self.assertEqual(sub.hits, [b"/feed"] * len(feeds))
+
+    def test_pasted_subscription_normalizes_uri_protocols_without_exposing_credentials(self):
+        sub = self.ctx.enter_context(server(CatalogSubscription))
+        sub.status = "200 OK"
+        engine = self.engine({}, start=False)
+        engine.config.unlink()
+        path = "/nodes?via=stash"
+        url = f"http://127.0.0.1:{sub.port}{path}"
+        created = subprocess.run(engine.command + ["--set-subscription", "60"], input=url.encode(),
+                                 capture_output=True, timeout=10, check=True)
+        engine.config.write_bytes(created.stdout)
+        self.assertFalse(sub.hits)
+        uid = "00aabbcc-ddee-4477-8800-112233445566"
+        endpoint = f"127.0.0.1:{self.a.port}"
+        password = "sample-password"
+        ss = base64.urlsafe_b64encode(f"aes-128-gcm:{password}".encode()).decode().rstrip("=")
+        ssr_password = base64.urlsafe_b64encode(password.encode()).decode().rstrip("=")
+        ssr = f"{endpoint}:origin:aes-128-cfb:plain:{ssr_password}/?remarks=U1NS"
+        vmess = {"v": "2", "ps": "VM", "add": "127.0.0.1", "port": str(self.a.port),
+                 "id": uid, "aid": "0", "net": "ws", "path": "/test", "tls": "tls"}
+        links = [
+            f"ss://{ss}@{endpoint}#SS",
+            "vmess://" + base64.b64encode(json.dumps(vmess).encode()).decode(),
+            f"vless://{uid}@{endpoint}?type=grpc&security=tls&serviceName=demo#VL",
+            f"trojan://{password}@{endpoint}?sni=example.test#TR",
+            f"hy2://{password}@{endpoint}/?sni=example.test#HY",
+            f"tuic://{uid}:{password}@{endpoint}?sni=example.test&alpn=h3#TU",
+            f"anytls://{password}@{endpoint}?sni=example.test#AT",
+            f"tuic://{password}@{endpoint}?sni=example.test#TU4",
+            f"snell://{password}@{endpoint}?version=4#SN",
+            f"hysteria://{endpoint}?auth={password}&upmbps=100&downmbps=100#HY1",
+            f"h2-connect://user:{password}@{endpoint}#H2",
+            f"socks5+tls://user:{password}@{endpoint}#S5",
+            f"tt://user:{password}@{endpoint}?h3=true#TT",
+            f"masque://user:{password}@{endpoint}#MQ",
+            f"ssh://user:{password}@{endpoint}?hk=SHA256%3A{'A' * 43}#SSH",
+            "ssr://" + base64.urlsafe_b64encode(ssr.encode()).decode().rstrip("="),
+            f"http://user:{password}@{endpoint}#HT",
+            f"https://user:{password}@{endpoint}#HS",
+            f"naive+https://user:{password}@{endpoint}#N2",
+            f"naive+quic://user:{password}@{endpoint}#N3",
+            f"mierus://user:{password}@127.0.0.1?port={self.a.port}&protocol=TCP&profile=MR",
+            f"socks4://user@{endpoint}#S4",
+            f"socks4a://user@{endpoint}#S4a",
+            f"unknown://{password}@{endpoint}#Ignored",
+        ]
+        expected = [("SS", "ss"), ("VM", "vmess"), ("VL", "vless"), ("TR", "trojan"),
+                    ("HY", "hysteria2"), ("TU", "tuic"), ("AT", "anytls"), ("TU4", "tuic"),
+                    ("SN", "snell"), ("HY1", "hysteria"), ("H2", "h2-connect"), ("S5", "socks5"),
+                    ("TT", "trust-tunnel"), ("MQ", "masque"), ("SSH", "ssh"), ("SSR", "ssr"),
+                    ("HT", "http"), ("HS", "https"), ("N2", "naive"), ("N3", "naive"),
+                    ("MR", "mieru"), ("S4", "socks4"), ("S4a", "socks4a")]
+        plain = "\r\n".join(links).encode()
+        for sub.body in (plain, base64.encodebytes(plain), base64.urlsafe_b64encode(plain).rstrip(b"=")):
+            catalog = self.catalog(engine, "网络订阅")
+            nodes = catalog["groups"][0]["nodes"]
+            self.assertEqual([(n["name"], n["kind"]) for n in nodes if n["available"]], expected)
+            self.assertEqual({n["name"]: n["protocolVersion"] for n in nodes if "protocolVersion" in n},
+                             {"TU": 5, "TU4": 4, "SN": 4})
+            self.assertEqual(catalog["providers"][0]["skipped"], 1)
+            self.assertNotIn(password, json.dumps(catalog))
+            self.assertNotIn(uid, json.dumps(catalog))
+            self.assertEqual(self.catalog(engine)["providers"], catalog["providers"])
+        self.assertEqual(sub.hits, [path.encode()] * 3)
 
     def test_disconnected_refresh_only_downloads_selected_subscription(self):
         sub = self.ctx.enter_context(server(CatalogSubscription))

@@ -7,13 +7,49 @@
 | Goal | How to start | Network activity |
 | --- | --- | --- |
 | Pick a node yourself | Copy the [example](../examples/subscription.example.yaml) outside the repository, replace the URL, and import it | The `select` group has no scheduled latency probes. Subscription refreshes and connectivity checks still run. |
-| Compare nodes automatically | Save a Clash YAML subscription and refresh interval under **设置** → **订阅管理** | New profiles enable optimized rules, scheduled probes, and eligible site checks. |
+| Compare nodes automatically | Save a subscription URL and refresh interval under **设置** → **订阅管理** | New profiles enable optimized rules, scheduled probes, and eligible site checks. |
 | Keep your existing rules | Disconnect and choose **导入配置** to import YAML or JSON | The profile controls providers, groups, and optimizations. |
 | Use your own server | Import the `fastway.yaml` produced by the [deployment script](../deploy/private-proxy.en.md) | The generated profile uses one private node with preconnection enabled. Standby requires separate configuration. |
 
 Subscription URLs can contain credentials. Use a trusted HTTPS source. Fastway contacts the provider directly, even while connected. When disconnected, **立即刷新** refreshes only the selected provider. Viewing the cache does not trigger a download. Fastway keeps the previous cache if download or validation fails.
 
 Keep files referenced by relative paths beside the original profile. Fastway stores the imported profile and metadata under `~/Library/Application Support/Fastway/` and resolves local providers against the original directory. Import, editing, and offline refresh share a session lock. Quit other instances if the profile is busy. After an interrupted write, Fastway attempts recovery the next time it obtains the lock.
+
+## Subscription formats and node protocols
+
+Paste a trusted subscription URL under **设置** → **订阅管理** and save it. Click **立即刷新** to see the results under **节点**, or wait until you connect. Fastway detects the format from each response and converts the entries to a common node model. You do not need to select a format or edit the URL parameters.
+
+| Source | What Fastway reads |
+| --- | --- |
+| Clash, Stash | The `proxies` list in YAML or JSON |
+| Surge, Surfboard | The `[Proxy]` section or standalone node lines |
+| Quantumult X | The `[server_local]` section or standalone node lines. As in the [official sample](https://github.com/crossutility/Quantumult-X/blob/master/sample.conf), the deprecated `tls13` field does not set the minimum TLS version. |
+| Shadowrocket, v2rayN | One share link per line, in plain text or a Base64-encoded list |
+
+Subscriptions supply nodes only. Fastway keeps the groups and rules in your local profile. It ignores scripts and nested subscription references. Use **导入配置** to import local rules.
+
+The table covers **21 node protocols**. Hysteria and Hysteria 2 count separately. TUIC v4 and v5 count as one protocol, as do Snell v1 through v5. The private `fastway-mtls` protocol requires local configuration and is excluded from this count.
+
+| Node protocol | Supported settings |
+| --- | --- |
+| HTTP, HTTPS, SOCKS5 | Optional username and password. SOCKS5 also supports TLS. |
+| SOCKS4, SOCKS4a | SOCKS4 accepts IPv4 destinations. SOCKS4a also sends domain names to the proxy for resolution. Both accept a user ID without a password. |
+| HTTP/2 CONNECT, MASQUE, TrustTunnel | `h2-connect` requires HTTP/2. MASQUE uses HTTP/3 CONNECT. TrustTunnel requires a username and password and uses HTTP/2 by default or HTTP/3 with `h3=true`. |
+| NaiveProxy | `naive+https` uses HTTP/2 and `naive+quic` uses HTTP/3. Both require a username, password, and the original NaiveProxy padding format. |
+| Shadowsocks, ShadowsocksR | Common stream ciphers, AEAD, and Shadowsocks 2022. Shadowsocks supports simple-obfs in HTTP and TLS modes and v2ray-plugin WebSocket with multiplexing off. |
+| VMess AEAD, VLESS, Trojan | TCP, TCP with HTTP headers, WebSocket, gRPC, HTTPUpgrade, and XHTTP. VMess accepts `auto`, `aes-128-gcm`, and `chacha20-poly1305` with `alterId` zero or omitted. VLESS supports Reality. Vision requires raw TCP with TLS or Reality. |
+| Hysteria, Hysteria 2 | Version 1 uses standard QUIC and requires upload and download rates. Version 2 supports Salamander, Gecko, and port hopping. |
+| TUIC | v4 uses a token. v5 uses a UUID and password. Both require a fixed port. |
+| AnyTLS | v2 with a separate verified TLS connection per TCP flow. |
+| Snell | v1 through v5, one TCP flow per connection. HTTP obfuscation works with all five versions. TLS obfuscation works with v1 through v3. Specify the version explicitly. Surge entries default to v1 and `snell://` links default to v4. |
+| Mieru | v3 over TCP, optionally with TLS. Supports a single fixed port, standard handshake, username and password, and one session per connection. Accepts `mierus://` simple links. |
+| SSH | Password authentication with a pinned Ed25519 host key or SHA256 fingerprint. Only TCP forwarding is available. |
+
+Fastway forwards TCP application traffic only. Hysteria, Hysteria 2, TUIC, and HTTP/3 nodes require outbound UDP. On networks that block UDP, pin a node that uses TCP to reach the upstream. TrustTunnel sends the platform and Fastway app name to the node.
+
+Subscriptions are limited to 20 MiB and 16,384 node records. Text records are limited to 64 KiB per line. **设置** shows how many text records were skipped. **节点** marks incompatible nodes as **不支持**. A refresh with no compatible nodes, duplicate names, or an invalidated pin keeps the existing cache. Private standby uses saved indices, so every node record must parse to keep each index pointing at its intended server.
+
+Fastway requires certificate verification for TLS. TLS obfuscation in simple-obfs and Snell only imitates record framing and provides no certificate verification. Subscriptions cannot load device identities, import WireGuard private keys, join a Tailscale network, or launch external programs. Configure private `fastway-mtls` nodes locally.
 
 ## Connect and disconnect
 

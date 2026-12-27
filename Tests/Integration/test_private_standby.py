@@ -1,3 +1,4 @@
+import base64
 import contextlib
 import hashlib
 import json
@@ -70,11 +71,12 @@ class PrivateStandby(unittest.TestCase):
         }
         self.write_cache()
 
-    def write_cache(self, expires=None):
+    def write_cache(self, expires=None, body=None):
         usage = {"Upload": 0, "Download": 0, "Total": 9000,
                  "Expire": self.policy["until"] if expires is None else expires}
-        body = {"proxies": self.nodes, "rules": ["MATCH,DIRECT"]}
-        data = ("# Fastway-Usage: " + json.dumps(usage) + "\n" + json.dumps(body)).encode()
+        if body is None:
+            body = json.dumps({"proxies": self.nodes, "rules": ["MATCH,DIRECT"]}).encode()
+        data = ("# Fastway-Usage: " + json.dumps(usage) + "\n").encode() + body
         self.cache.write_bytes(data)
         self.cache.chmod(0o600)
         self.policy["sha256"] = hashlib.sha256(data).hexdigest()
@@ -106,6 +108,27 @@ class PrivateStandby(unittest.TestCase):
         conn, header = verify.connect(self.engine.proxy, target)
         conn.close()
         self.assertNotIn("200 OK", header)
+
+    def test_encoded_standby_obeys_selected_index(self):
+        body = "\n".join(f"http://127.0.0.1:{peer.port}#hidden{index}"
+                         for index, peer in enumerate([self.first, self.second]))
+        self.policy["indices"] = [1]
+        self.write_cache(body=base64.b64encode(body.encode()))
+        engine = self.start()
+        self.assertEqual(engine.status()["standby"]["state"], "ready")
+        self.open(b"B").close()
+        self.assertFalse(self.first.hits)
+        self.assertEqual(len(self.second.hits), 1)
+
+    def test_unsupported_standby_row_cannot_redirect_the_selected_index(self):
+        body = (f"[Proxy]\nfirst = unknown, 127.0.0.1, {self.first.port}\n"
+                f"second = http, 127.0.0.1, {self.second.port}\n")
+        self.policy["indices"] = [0]
+        self.write_cache(body=body.encode())
+        engine = self.start()
+        self.assertEqual(engine.status()["standby"]["state"], "unavailable")
+        self.denied()
+        self.assertFalse(self.first.hits or self.second.hits)
 
     def test_h2_pre_auth_outage_still_prefers_recovered_gateway_for_new_requests(self):
         self.profile["proxies"][0]["network"] = "h2"

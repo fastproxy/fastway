@@ -100,14 +100,39 @@ impl Destination {
     }
 }
 
+mod anytls;
+mod h2_connect;
+mod h3_connect;
+mod hysteria;
+mod hysteria2;
+mod mieru;
 mod mtls;
+mod naive;
+mod quic;
+mod simple_obfs;
+mod snell;
+mod socks4;
+mod ssh;
+mod tuic;
+mod verified_tls;
 pub(crate) use mtls::Failure as MtlsFailure;
 
 pub enum Connector {
+    AnyTls(anytls::Client),
+    H2Connect(h2_connect::Client),
+    H3Connect(h3_connect::Client),
+    Hysteria(hysteria::Client),
+    Tuic(tuic::Client),
+    PooledXray(XrayPool),
     FastwayMtls(mtls::Client),
     Xray(Box<TcpOutbound>),
     Mux(Arc<MuxConnector>),
     Ssr(SsrClient, Destination),
+    SimpleObfs(simple_obfs::Client, Destination),
+    Mieru(mieru::Client, Destination),
+    Snell(snell::Client, Destination),
+    Socks4(socks4::Client, Destination),
+    Ssh(ssh::Client, Destination),
     VlessTcp {
         address: Destination,
         id: uuid::Uuid,
@@ -116,18 +141,88 @@ pub enum Connector {
 
 impl Connector {
     pub fn from_node(node: &Node) -> Result<Self> {
-        Destination::new(&node.server, node.port)?;
+        let server = Destination::new(&node.server, node.port)?;
         ensure!(!node.name.is_empty(), "node name is missing");
+        transport::validate_options(node)?;
+        match node.kind.as_str() {
+            "hysteria" => {
+                ensure!(no_transport_options(node), "unexpected Hysteria options");
+                return hysteria::Client::new(node).map(Self::Hysteria);
+            }
+            "hysteria2" => {
+                ensure!(no_transport_options(node), "unexpected Hysteria 2 options");
+                return Self::pooled_xray(hysteria2::definition(node)?);
+            }
+            "tuic" => {
+                ensure!(no_transport_options(node), "unexpected TUIC options");
+                return tuic::Client::new(node).map(Self::Tuic);
+            }
+            "ss" if node.plugin.as_deref() == Some("obfs") => {
+                return Ok(Self::SimpleObfs(simple_obfs::Client::new(node)?, server));
+            }
+            "mieru" => return Ok(Self::Mieru(mieru::Client::new(node)?, server)),
+            "socks4" | "socks4a" => return Ok(Self::Socks4(socks4::Client::new(node)?, server)),
+            "ssh" => return Ok(Self::Ssh(ssh::Client::new(node)?, server)),
+            "snell" => {
+                ensure!(
+                    raw_tcp(node) && node.alpn.is_none() && node.servername.is_none(),
+                    "unsupported Snell transport"
+                );
+                return Ok(Self::Snell(snell::Client::new(node)?, server));
+            }
+            "trust-tunnel" | "naive" if node.h3 => {
+                return h3_connect::Client::new(node).map(Self::H3Connect);
+            }
+            "masque" => return h3_connect::Client::new(node).map(Self::H3Connect),
+            "h2-connect" | "trust-tunnel" | "naive" => {
+                return h2_connect::Client::new(node).map(Self::H2Connect);
+            }
+            "anytls" => {
+                ensure!(raw_tcp(node), "unsupported AnyTLS transport");
+                return anytls::Client::new(node).map(Self::AnyTls);
+            }
+            _ => {}
+        }
         if node.uses_local_identity() {
+            ensure!(
+                no_transport_options(node) && node.alpn.is_none(),
+                "unexpected private transport options"
+            );
             return mtls::Client::load(node)
                 .map(Self::FastwayMtls)
                 .map_err(|_| anyhow!("invalid Fastway mTLS endpoint or identity"));
         }
-        if node.kind == "ssr" {
+        // Classic Shadowsocks stream methods use SSR's origin/plain wire format.
+        if node.kind == "ssr"
+            || node.kind == "ss"
+                && matches!(
+                    node.cipher.as_deref(),
+                    Some(
+                        "aes-128-cfb"
+                            | "aes-192-cfb"
+                            | "aes-256-cfb"
+                            | "aes-128-ctr"
+                            | "aes-192-ctr"
+                            | "aes-256-ctr"
+                            | "chacha20"
+                            | "chacha20-ietf"
+                            | "salsa20"
+                            | "rc4-md5"
+                    )
+                )
+        {
+            ensure!(
+                raw_tcp(node) && !node.tls && node.reality_opts.is_none() && node.alpn.is_none(),
+                "unsupported SSR transport"
+            );
             let config = SsrClientConfig {
                 server: node.server.clone(),
                 server_port: node.port,
-                password: node.password.clone().context("SSR password is missing")?,
+                password: node
+                    .password
+                    .clone()
+                    .filter(|s| !s.is_empty())
+                    .context("missing proxy password")?,
                 method: CipherType::from_name(
                     node.cipher.as_deref().context("SSR cipher is missing")?,
                 )?,
@@ -137,22 +232,24 @@ impl Connector {
                 obfs_param: node.obfs_param.clone().unwrap_or_default(),
                 ..Default::default()
             };
-            return Ok(Self::Ssr(
-                SsrClient::new(config),
-                Destination::new(&node.server, node.port)?,
-            ));
+            return Ok(Self::Ssr(SsrClient::new(config), server));
         }
-        ensure!(
-            matches!(node.network.as_deref(), None | Some("tcp" | "raw")),
-            "unsupported node transport"
-        );
-        if node.kind == "vless" && !node.tls && node.reality_opts.is_none() {
+        if node.kind == "vless"
+            && raw_tcp(node)
+            && !node.tls
+            && node.reality_opts.is_none()
+            && matches!(node.encryption.as_deref(), None | Some("none"))
+        {
+            ensure!(
+                node.alpn.as_ref().is_none_or(Vec::is_empty),
+                "ALPN requires TLS"
+            );
             ensure!(
                 node.flow.as_deref().is_none_or(str::is_empty),
                 "Vision requires TLS or Reality"
             );
             return Ok(Self::VlessTcp {
-                address: Destination::new(&node.server, node.port)?,
+                address: server,
                 id: node
                     .uuid
                     .as_deref()
@@ -160,8 +257,26 @@ impl Connector {
                     .parse()?,
             });
         }
-        let outbound = xray_outbound(node_definition(node)?)?;
+        let definition = node_definition(node)?;
+        if matches!(
+            node.network.as_deref(),
+            Some("grpc" | "xhttp" | "splithttp")
+        ) || node.kind == "https"
+            || node.kind == "http" && node.tls
+        {
+            return Self::pooled_xray(definition);
+        }
+        let outbound = xray_outbound(definition)?;
         Ok(Self::Xray(Box::new(outbound)))
+    }
+
+    fn pooled_xray(definition: Value) -> Result<Self> {
+        let config = xray_config(definition)?;
+        select_xray(config.clone())?;
+        Ok(Self::PooledXray(XrayPool {
+            config,
+            current: Default::default(),
+        }))
     }
 
     pub async fn connect(
@@ -175,6 +290,37 @@ impl Connector {
                 return Ok(client.connect(destination, dialer, resolver, None).await?);
             }
             Self::Mux(pool) => return pool.connect(destination, dialer, resolver).await,
+            Self::AnyTls(client) => return client.connect(destination, dialer, resolver).await,
+            Self::H2Connect(client) => return client.connect(destination, dialer, resolver).await,
+            Self::H3Connect(client) => return client.connect(destination, dialer, resolver).await,
+            Self::Hysteria(client) => {
+                return timeout(
+                    Duration::from_secs(8),
+                    client.connect(destination, dialer, resolver),
+                )
+                .await?;
+            }
+            Self::Tuic(client) => {
+                return timeout(
+                    Duration::from_secs(8),
+                    client.connect(destination, dialer, resolver),
+                )
+                .await?;
+            }
+            Self::PooledXray(pool) => {
+                let session = pool.session(dialer)?;
+                let inner = open_tcp_stream_with_resolver_and_dialer(
+                    &session.outbound,
+                    &destination.xray_target(),
+                    resolver,
+                    dialer,
+                )
+                .await?;
+                Box::new(SessionStream {
+                    inner,
+                    _session: session,
+                })
+            }
             Self::Xray(outbound) => Box::new(
                 open_tcp_stream_with_resolver_and_dialer(
                     outbound,
@@ -184,6 +330,33 @@ impl Connector {
                 )
                 .await?,
             ),
+            Self::SimpleObfs(client, server) => {
+                let socket = dial_direct(server, dialer, resolver).await?;
+                timeout(Duration::from_secs(8), client.connect(socket, destination)).await??
+            }
+            Self::Mieru(client, server) => {
+                let socket = dial_direct(server, dialer, resolver).await?;
+                timeout(Duration::from_secs(8), client.connect(socket, destination)).await??
+            }
+            Self::Socks4(client, server) => {
+                let request = client.request(destination)?;
+                let socket = dial_direct(server, dialer, resolver).await?;
+                Box::new(
+                    timeout(
+                        Duration::from_secs(8),
+                        socks4::Client::open(socket, &request),
+                    )
+                    .await??,
+                )
+            }
+            Self::Ssh(client, server) => {
+                let socket = dial_direct(server, dialer, resolver).await?;
+                timeout(Duration::from_secs(8), client.connect(socket, destination)).await??
+            }
+            Self::Snell(client, server) => {
+                let socket = dial_direct(server, dialer, resolver).await?;
+                timeout(Duration::from_secs(8), client.connect(socket, destination)).await??
+            }
             Self::Ssr(client, server) => Box::new(
                 client
                     .open_session_over(
@@ -209,8 +382,12 @@ impl Connector {
 }
 
 fn xray_outbound(definition: Value) -> Result<TcpOutbound> {
-    let json = json!({"outbounds": [definition]});
-    let parsed = xray_config::parse_xray_json(&json.to_string()).map_err(|error| {
+    select_xray(xray_config(definition)?)
+}
+
+fn xray_config(definition: Value) -> Result<Arc<xray_config::CoreConfig>> {
+    let config = json!({"outbounds": [definition]}).to_string();
+    let parsed = xray_config::parse_xray_json(&config).map_err(|error| {
         let fields = error
             .diagnostics
             .into_iter()
@@ -218,10 +395,77 @@ fn xray_outbound(definition: Value) -> Result<TcpOutbound> {
             .collect::<Vec<_>>();
         anyhow!("invalid outbound configuration ({})", fields.join(", "))
     })?;
-    let router = OutboundRouter::new(Arc::new(parsed.config));
-    router
+    Ok(Arc::new(parsed.config))
+}
+
+fn select_xray(config: Arc<xray_config::CoreConfig>) -> Result<TcpOutbound> {
+    OutboundRouter::new(config)
         .select_tcp_outbound()
         .map_err(|_| anyhow!("could not prepare outbound"))
+}
+
+// Stateful Xray transports retain their dialer's socket policy. Replacing
+// the egress must start a fresh session even when the node is unchanged.
+pub(crate) struct XrayPool {
+    config: Arc<xray_config::CoreConfig>,
+    current: std::sync::Mutex<std::sync::Weak<XraySession>>,
+}
+
+struct XraySession {
+    dialer: Arc<TransportDialer>,
+    outbound: TcpOutbound,
+}
+
+impl XrayPool {
+    fn session(&self, dialer: &Arc<TransportDialer>) -> Result<Arc<XraySession>> {
+        let mut current = self.current.lock().unwrap();
+        if let Some(session) = current.upgrade()
+            && Arc::ptr_eq(&session.dialer, dialer)
+        {
+            return Ok(session);
+        }
+        let session = Arc::new(XraySession {
+            dialer: dialer.clone(),
+            outbound: select_xray(self.config.clone())?,
+        });
+        *current = Arc::downgrade(&session);
+        Ok(session)
+    }
+}
+
+// Dropping the Xray outbound closes all of its Hysteria streams. Keep it
+// through a provider refresh and release it with the last live stream.
+struct SessionStream<T, S> {
+    inner: T,
+    _session: S,
+}
+
+impl<T: AsyncRead + Unpin, S: Unpin> AsyncRead for SessionStream<T, S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<T: AsyncWrite + Unpin, S: Unpin> AsyncWrite for SessionStream<T, S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
 }
 
 const MUX_CHILDREN: usize = 4;
@@ -239,7 +483,9 @@ impl MuxConnector {
     pub(crate) fn eligible(node: &Node) -> bool {
         !node.name.is_empty()
             && (node.kind == "vmess" || node.kind == "vless" && !node.tls)
-            && matches!(node.network.as_deref(), None | Some("tcp" | "raw"))
+            && raw_tcp(node)
+            && transport::validate_options(node).is_ok()
+            && matches!(node.encryption.as_deref(), None | Some("none"))
             && node.reality_opts.is_none()
             && node.flow.as_deref().is_none_or(str::is_empty)
             && node.alter_id == 0
@@ -464,83 +710,8 @@ async fn dial_direct(
     Ok(stream)
 }
 
-fn node_definition(node: &Node) -> Result<Value> {
-    let address = &node.server;
-    let port = node.port;
-    let (protocol, settings) = match node.kind.as_str() {
-        "vless" => {
-            let id = node.uuid.as_deref().context("VLESS UUID is missing")?;
-            (
-                "vless",
-                json!({"vnext": [{"address": address, "port": port, "users": [{
-                    "id": id, "encryption": "none", "flow": node.flow.as_deref().unwrap_or_default()
-                }]}]}),
-            )
-        }
-        "vmess" => {
-            ensure!(node.alter_id == 0, "legacy VMess is unsupported");
-            let id = node.uuid.as_deref().context("VMess UUID is missing")?;
-            (
-                "vmess",
-                json!({"vnext": [{"address": address, "port": port, "users": [{
-                    "id": id, "alterId": 0, "security": node.cipher.as_deref().unwrap_or("auto")
-                }]}]}),
-            )
-        }
-        "ss" => {
-            let password = node
-                .password
-                .as_deref()
-                .context("Shadowsocks password is missing")?;
-            let cipher = node
-                .cipher
-                .as_deref()
-                .context("Shadowsocks cipher is missing")?;
-            (
-                "shadowsocks",
-                json!({"servers": [{"address": address, "port": port, "password": password, "method": cipher}]}),
-            )
-        }
-        "trojan" => {
-            let password = node
-                .password
-                .as_deref()
-                .context("Trojan password is missing")?;
-            (
-                "trojan",
-                json!({"servers": [{"address": address, "port": port, "password": password}]}),
-            )
-        }
-        "http" | "socks5" => {
-            ensure!(
-                node.password.is_none(),
-                "authenticated upstream is unsupported"
-            );
-            let protocol = if node.kind == "socks5" {
-                "socks"
-            } else {
-                "http"
-            };
-            (
-                protocol,
-                json!({"servers": [{"address": address, "port": port}]}),
-            )
-        }
-        _ => bail!("unsupported node protocol"),
-    };
-    let server_name = node.servername.as_deref().unwrap_or(address);
-    let stream = if let Some(reality) = &node.reality_opts {
-        json!({"network": "raw", "security": "reality", "realitySettings": {
-            "serverName": server_name, "publicKey": reality.public_key, "shortId": reality.short_id,
-            "fingerprint": node.client_fingerprint.as_deref().unwrap_or("chrome")
-        }})
-    } else if node.tls || protocol == "trojan" {
-        json!({"network": "raw", "security": "tls", "tlsSettings": {"serverName": server_name}})
-    } else {
-        json!({"network": "raw", "security": "none"})
-    };
-    Ok(json!({"tag": "node", "protocol": protocol, "settings": settings, "streamSettings": stream}))
-}
+mod transport;
+use transport::{no_transport_options, node_definition, raw_tcp};
 
 mod validation;
 

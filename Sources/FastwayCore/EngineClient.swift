@@ -54,6 +54,7 @@ public struct EngineSnapshot: Decodable, Sendable {
 
     public struct Node: Decodable, Sendable, Equatable {
         public let nodeId: UInt64?
+        public let protocolVersion: Int?
         public let name: String
         public let kind: String
         public let delay: UInt64?
@@ -80,6 +81,7 @@ public struct EngineSnapshot: Decodable, Sendable {
 
         public let name: String
         public let nodes: Int
+        public let skipped: Int?
         public let usage: Usage?
         public let refreshSeconds: UInt64
     }

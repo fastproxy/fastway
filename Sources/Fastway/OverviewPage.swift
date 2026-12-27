@@ -179,7 +179,7 @@ final class OverviewPage: NSViewController {
         status.stringValue = firstUse ? "欢迎使用 Fastway" : needsRecovery ? "待恢复" : state.title
         let transport = model.usesTunnel ? "TUN 代理" : "系统代理"
         if firstUse {
-            detail.stringValue = "添加 Clash 订阅地址，或导入本地 YAML、JSON 配置。"
+            detail.stringValue = "添加订阅地址，或导入本地 YAML、JSON 配置。"
         } else if needsRecovery {
             detail.stringValue = "请先恢复上次连接修改的系统代理设置。"
         } else if state == .connected {
@@ -237,7 +237,7 @@ final class OverviewPage: NSViewController {
             route.stringValue = group?.current.map { NodeLabel($0).title } ?? "等待连接"
             routeDetail.stringValue = snapshot?.displayedNode.map {
                 let selection = group?.fixed != nil ? "手动固定" : group?.kind == "select" ? "按配置选择" : "自动选择"
-                return "\($0.kind.uppercased())   ·   \(selection)"
+                return "\($0.protocolName)   ·   \(selection)"
             } ?? "连接后显示当前线路和节点状态"
         }
         route.toolTip = route.stringValue

@@ -8,6 +8,8 @@ use serde_yaml::{Mapping, Value};
 
 use crate::config::{CompiledProfile, MAX_PROFILE, checked_url};
 
+mod formats;
+
 pub fn edit(path: &Path, interval_minutes: u64, selected: Option<&str>) -> Result<()> {
     ensure!(
         (1..=1440).contains(&interval_minutes),

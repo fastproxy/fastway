@@ -401,6 +401,7 @@ async fn replacing_a_provider_with_identical_names_requires_fresh_measurements()
     let egress = Arc::new(crate::egress::configure(None).unwrap());
     let build = |previous: Option<&Catalog>| {
         let provider = ProviderData {
+            skipped: 0,
             entries: inline
                 .profile
                 .proxies

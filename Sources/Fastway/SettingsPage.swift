@@ -99,8 +99,8 @@ final class SettingsPage: NSViewController, NSTextFieldDelegate {
 
     private func subscriptionSection() -> NSView {
         savedInterval = model.session.store.refreshMinutes
-        address.placeholderString = "粘贴 Clash YAML 订阅地址"
-        address.setAccessibilityLabel("Clash YAML 订阅地址")
+        address.placeholderString = "粘贴订阅地址，自动识别格式"
+        address.setAccessibilityLabel("订阅地址")
         interval.stringValue = String(savedInterval)
         interval.alignment = .center
         interval.setAccessibilityLabel("刷新间隔（分钟）")
@@ -257,7 +257,7 @@ final class SettingsPage: NSViewController, NSTextFieldDelegate {
                 return
             }
         } else {
-            validation = "请先粘贴 Clash YAML 订阅地址。"
+            validation = "请先粘贴订阅地址。"
             updateSave()
             return
         }
@@ -325,6 +325,9 @@ final class SettingsPage: NSViewController, NSTextFieldDelegate {
             return
         }
         var details = ["\(provider.nodes) 个节点"]
+        if let skipped = provider.skipped, skipped > 0 {
+            details.append("跳过 \(skipped) 条")
+        }
         if let usage = provider.usage {
             if usage.total > 0 {
                 details.append("已用 \(UIStyle.data(usage.used)) / \(UIStyle.data(usage.total))")

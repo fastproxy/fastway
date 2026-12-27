@@ -3,7 +3,7 @@ use super::{
     providers::{USAGE_HEADER, Usage},
 };
 use crate::{
-    config::{MAX_PROFILE, NodeList, StandbyPolicy, parse_yaml},
+    config::{MAX_PROFILE, NodeList, StandbyPolicy},
     egress::Egress,
     outbound::{BoxStream, Connector, Destination, MtlsFailure},
 };
@@ -93,7 +93,7 @@ impl Standby {
         ensure!(usage.expire != 0, "missing expiry");
         self.until = self.until.min(usage.expire);
         ensure!(!self.remaining().is_zero(), "expired");
-        let mut list: NodeList = parse_yaml(&data[end + 1..])?;
+        let mut list = NodeList::parse_standby(&data[end + 1..])?;
         policy
             .indices
             .iter()
