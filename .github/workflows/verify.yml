@@ -45,6 +45,7 @@ jobs:
           python3 -B Tests/Integration/test_private_proxy.py -v
           python3 -B Tests/Integration/test_private_h2.py -v
           python3 -B Tests/Integration/test_private_standby.py -v
+          python3 -B Tests/Integration/test_private_admission.py -v
 
   linux:
     runs-on: ubuntu-24.04
@@ -69,6 +70,7 @@ jobs:
           python3 -B Tests/Integration/test_private_proxy.py -v
           python3 -B Tests/Integration/test_private_h2.py -v
           python3 -B Tests/Integration/test_private_standby.py -v
+          python3 -B Tests/Integration/test_private_admission.py -v
 
   arm64:
     runs-on: ubuntu-24.04

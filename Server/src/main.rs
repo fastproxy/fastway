@@ -1,3 +1,4 @@
+mod admission;
 mod target;
 mod tunnel;
 
@@ -73,8 +74,9 @@ fn acceptor(dir: &Path) -> Result<TlsAcceptor> {
         dir,
         "client-ca.crt",
     )?)?)?;
-    let verifier =
-        WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone()).build()?;
+    let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+        .clear_root_hint_subjects()
+        .build()?;
     let cert = CertificateDer::from_pem_reader(credential(dir, "server.crt")?)?;
     let key = PrivatePkcs8KeyDer::from_pem_reader(credential(dir, "server.key")?)?;
     let mut config = ServerConfig::builder_with_provider(provider)
@@ -104,11 +106,15 @@ async fn run() -> Result<()> {
         .context("Cannot bind listener")?;
     let sessions = Arc::new(Semaphore::new(256));
     let handshakes = Arc::new(Semaphore::new(32));
+    let sources = Arc::new(admission::Sources::default());
     loop {
         let session = sessions.clone().acquire_owned().await?;
-        let handshake = handshakes.clone().acquire_owned().await?;
-        let Ok((stream, _)) = listener.accept().await else {
+        let slot = handshakes.clone().acquire_owned().await?;
+        let Ok((stream, peer)) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        };
+        let Some(handshake) = sources.admit(peer.ip(), slot) else {
             continue;
         };
         let tls = tls.clone();
