@@ -50,7 +50,6 @@ enum State {
 }
 
 // A configured client certificate alone doesn't require a TLS peer to request it.
-// Record selection per handshake before allowing any target on the session.
 #[derive(Debug)]
 struct ClientAuth {
     identity: Arc<dyn ResolvesClientCert>,
