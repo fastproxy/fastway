@@ -33,6 +33,7 @@ pub(super) struct Entry {
     pub key: NodeKey,
     pub kind: String,
     pub protocol_version: Option<u8>,
+    pub network: Option<&'static str>,
     pub endpoint: (String, u16),
     pub connector: Option<Connector>,
     pub mux_source: Option<Box<Node>>,
@@ -41,6 +42,22 @@ pub(super) struct Entry {
 impl Entry {
     pub fn new(node: &Node, provider: Option<Arc<str>>) -> Arc<Self> {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        const NETWORKS: &[&str] = &[
+            "h2",
+            "hysteria2",
+            "quic",
+            "udp",
+            "tcp",
+            "raw",
+            "ws",
+            "websocket",
+            "grpc",
+            "http",
+            "httpupgrade",
+            "http-upgrade",
+            "xhttp",
+            "splithttp",
+        ];
         let host = node.server.trim_end_matches('.').trim_matches(['[', ']']);
         let host = host.parse::<std::net::IpAddr>().map_or_else(
             |_| host.to_ascii_lowercase(),
@@ -63,6 +80,12 @@ impl Entry {
                 "snell" => node.version,
                 _ => None,
             },
+            network: node.network.as_deref().and_then(|configured| {
+                if node.kind == "mieru" && configured.eq_ignore_ascii_case("tcp") {
+                    return Some("tcp");
+                }
+                NETWORKS.iter().copied().find(|&name| name == configured)
+            }),
             endpoint: (host, node.port),
             mux_source: (connector.is_some() && MuxConnector::eligible(node))
                 .then(|| Box::new(node.clone())),
@@ -576,6 +599,10 @@ proxy-groups:
   - {{name: G, type: {kind}, proxies: [A, B, C, D], tolerance: 7}}
 "#
         );
+        parse_catalog(&source)
+    }
+
+    fn parse_catalog(source: &str) -> Catalog {
         Catalog::build(
             Arc::new(CompiledProfile::parse(source.as_bytes()).unwrap()),
             BTreeMap::new(),
@@ -583,6 +610,35 @@ proxy-groups:
             None,
         )
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn catalog_only_exposes_recognized_configured_networks() {
+        let catalog = parse_catalog(
+            r#"
+proxies:
+  - {name: Plain, type: http, server: 127.0.0.1, port: 1}
+  - {name: Explicit, type: http, server: 127.0.0.1, port: 2, network: tcp}
+  - {name: Unknown, type: http, server: 127.0.0.1, port: 3, network: untrusted-value}
+  - {name: H3, type: masque, server: 127.0.0.1, port: 4, network: quic}
+  - {name: HY, type: hysteria2, server: 127.0.0.1, port: 5, network: udp}
+  - {name: M, type: mieru, server: 127.0.0.1, port: 6, network: TCP}
+proxy-groups:
+  - {name: Group, type: select, proxies: [Plain, Explicit, Unknown, DIRECT, H3, HY, M]}
+"#,
+        );
+        let status = serde_json::to_value(catalog.subscription_catalog()).unwrap();
+        let nodes = &status["groups"][0]["nodes"];
+        assert_eq!(nodes[1]["network"], "tcp");
+        assert_eq!(nodes[4]["network"], "quic");
+        assert_eq!(nodes[5]["network"], "udp");
+        assert_eq!(nodes[6]["network"], "tcp");
+        for idx in [0, 2, 3] {
+            assert!(nodes[idx].get("network").is_none());
+        }
+        let text = status.to_string();
+        assert!(!text.contains("untrusted-value"));
+        assert!(!text.contains("127.0.0.1"));
     }
 
     fn rank(catalog: &mut Catalog, delays: [Option<u64>; 4]) -> Vec<usize> {

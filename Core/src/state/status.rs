@@ -59,6 +59,8 @@ pub struct NodeStatus {
     node_id: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     protocol_version: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    network: Option<&'static str>,
     name: String,
     kind: String,
     delay: Option<u64>,
@@ -200,6 +202,7 @@ impl Catalog {
                             node_id: node.map(|n| n.id),
                             kind: node.map_or_else(|| "内置".into(), |n| n.kind.clone()),
                             protocol_version: node.and_then(|n| n.protocol_version),
+                            network: node.and_then(|n| n.network),
                             delay: history.and_then(|h| h.latest()),
                             tested: history.is_some(),
                             available: m.available,

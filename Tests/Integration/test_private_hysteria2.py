@@ -88,6 +88,28 @@ class PrivateHysteria2(GatewayTestCase):
                 self.denied(port, expected)
             self.assertFalse(select.select([tcp], [], [], 0)[0], "unexpected TCP fallback")
 
+    def test_status_distinguishes_private_transports_and_rejects_live_replacement(self):
+        self.install_identity(443)
+        for network in ("hysteria2", "h2", None):
+            with self.subTest(network=network), contextlib.ExitStack() as services:
+                config = profile(443)
+                proxy = config["proxies"][0]
+                if network is None:
+                    del proxy["network"]
+                else:
+                    proxy["network"] = network
+                engine = Engine(self.root, config, {})
+                engine.start(services)
+                node = engine.status()["groups"][0]["nodes"][0]
+                self.assertEqual(node["kind"], "fastway-mtls")
+                self.assertEqual(node.get("network"), network)
+                if network is None:
+                    self.assertNotIn("network", node)
+                self.assertFalse({"server", "port", "password", "uuid"} & node.keys())
+                proxy["network"] = "hysteria2" if network == "h2" else "h2"
+                self.assertEqual(engine.reload(config), 400)
+                self.assertEqual(engine.status()["groups"][0]["nodes"][0], node)
+
     def test_requires_a_private_local_identity_and_rejects_standby(self):
         config = profile(443)
         engine = Engine(self.root, config, {})
