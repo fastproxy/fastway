@@ -1,0 +1,232 @@
+import AppKit
+import Foundation
+import Testing
+@testable import FastwayCore
+@testable import Fastway
+
+/// Local, synthetic inputs. No TUN or system settings are enabled.
+@Suite(.serialized)
+@MainActor
+struct ProfileTests {
+    private func temporary() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("FastwayReview-\(UUID())")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        return url
+    }
+
+    private func profile(_ name: String) -> Data {
+        Data("""
+        proxies:
+          - {name: \(name), type: http, server: 127.0.0.1, port: 1}
+        proxy-groups:
+          - {name: test, type: select, proxies: [\(name)]}
+        rules:
+          - MATCH,DIRECT
+        """.utf8)
+    }
+
+    private func wait(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(6)
+        while !condition() && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        try #require(condition())
+    }
+
+    @Test
+    func editingAnActiveProfileFromAnotherInstanceShouldFail() async throws {
+        let dir = try temporary()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = ProfileStore(directory: dir)
+        try store.importProfile(data: profile("one"), selectedURL: dir.appendingPathComponent("one.yaml"))
+        let first = EngineSession(store: store, managesSystemProxy: false)
+        defer { try? first.stop() }
+        let (client, _) = try await first.start()
+        let other = EngineSession(store: store, managesSystemProxy: false)
+        let candidate = dir.appendingPathComponent("two.yaml")
+        try profile("two").write(to: candidate)
+        do {
+            try await other.importProfile(candidate)
+        } catch FastwayError.anotherInstance { return }
+        let current = try await client.snapshot().groups.first?.current
+        #expect(store.name == "one.yaml", "running node \(current ?? "-"), on disk \(store.name ?? "-")")
+    }
+
+    @Test
+    func aPassiveInstanceCanQuitWhileTheOwnerIsRunning() async throws {
+        let dir = try temporary()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = ProfileStore(directory: dir)
+        try store.importProfile(data: profile("one"), selectedURL: dir.appendingPathComponent("one.yaml"))
+        let first = EngineSession(store: store, managesSystemProxy: false)
+        defer { try? first.stop() }
+        _ = try await first.start()
+        // Invalid placeholder so even if the lock regresses this does not call SystemConfiguration.
+        let journal = dir.appendingPathComponent("proxy-recovery.plist")
+        try Data("placeholder".utf8).write(to: journal)
+        let other = EngineSession(store: store)
+        do {
+            try other.recover()
+        } catch FastwayError.anotherInstance {}
+        let passiveModel = AppModel(session: other)
+        try passiveModel.finishForQuit()
+        #expect(first.isRunning)
+        #expect(try Data(contentsOf: journal) == Data("placeholder".utf8))
+    }
+
+    @Test
+    func metadataWriteFailureLeavesOldProfileIntact() throws {
+        let dir = try temporary()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = ProfileStore(directory: dir)
+        let original = profile("one")
+        try original.write(to: store.profileURL)
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("profile.json"), withIntermediateDirectories: false)
+        #expect(throws: (any Error).self) {
+            try store.importProfile(data: profile("two"), selectedURL: dir.appendingPathComponent("two.yaml"))
+        }
+        let kept = try Data(contentsOf: store.profileURL) == original
+        #expect(kept, "the failed import changed profile.yaml")
+    }
+
+    @Test
+    func clearingASubscriptionShouldNotReportFalseSuccess() async throws {
+        _ = NSApplication.shared
+        let dir = try temporary()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let session = EngineSession(store: ProfileStore(directory: dir), managesSystemProxy: false)
+        let model = AppModel(session: session)
+        defer { try? model.finishForQuit() }
+        let url = "https://example.invalid/mock"
+        try await session.setSubscription(address: url, minutes: 15)
+        model.startObserving()
+        try await wait { !model.subscriptionSettings.isEmpty }
+        let page = SettingsPage(model: model)
+        model.onChange = { page.update() }
+        defer { model.onChange = nil }
+        func descendants(_ view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap { descendants($0) }
+        }
+        let controls = descendants(page.view)
+        let address = try #require(controls.compactMap { $0 as? NSTextField }.first { $0.accessibilityLabel() == "Clash YAML 订阅地址" })
+        let save = try #require(controls.compactMap { $0 as? NSButton }.first { $0.title == "保存" })
+        try #require(address.stringValue == url)
+        address.stringValue = ""
+        page.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: address))
+        if !save.isEnabled { return }
+        save.performClick(nil)
+        try await wait { !model.profileBusy }
+        let stored = try await session.subscriptionSettings().first?.address
+        let falseSuccess = model.message?.hasPrefix("订阅已保存") == true && stored == url && address.stringValue.isEmpty
+        #expect(!falseSuccess, "field was empty, stored address unchanged, save enabled \(save.isEnabled), message \(model.message ?? "-")")
+    }
+
+    @Test
+    func interruptedImportRestoresBothFilesBeforeReadingTheProfile() throws {
+        let dir = try temporary()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = ProfileStore(directory: dir)
+        let metadata = dir.appendingPathComponent("profile.json")
+        let journal = dir.appendingPathComponent("profile-recovery.plist")
+        try store.importProfile(data: profile("original"), selectedURL: dir.appendingPathComponent("one.yaml"))
+        let original = try ["profile": Data(contentsOf: store.profileURL), "metadata": Data(contentsOf: metadata)]
+        try writePrivate(PropertyListEncoder().encode(original), to: journal)
+        try writePrivate(profile("changed"), to: store.profileURL)
+        try FileManager.default.removeItem(at: metadata)
+        let session = EngineSession(store: store, managesSystemProxy: false)
+        try session.recover()
+        #expect(!session.requiresCleanup)
+        #expect(!store.needsRecovery)
+        #expect(store.name == "one.yaml")
+        #expect(try Data(contentsOf: store.profileURL) == original["profile"])
+        #expect(try Data(contentsOf: metadata) == original["metadata"])
+        for url in [store.profileURL, metadata] {
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            #expect(attributes[.posixPermissions] as? Int == 0o600)
+        }
+    }
+
+    @Test
+    func interruptedFirstImportRollsBackAndBrokenJournalBlocksOverwrite() throws {
+        let dir = try temporary()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = ProfileStore(directory: dir)
+        let journal = dir.appendingPathComponent("profile-recovery.plist")
+        try writePrivate(PropertyListEncoder().encode([String: Data]()), to: journal)
+        try writePrivate(profile("changed"), to: store.profileURL)
+        let session = EngineSession(store: store, managesSystemProxy: false)
+        try session.recover()
+        #expect(store.name == nil)
+        try writePrivate(Data("broken".utf8), to: journal)
+        #expect(throws: (any Error).self) {
+            try store.importProfile(data: profile("changed"), selectedURL: dir.appendingPathComponent("new.yaml"))
+        }
+        #expect(store.name == nil)
+        #expect(store.needsRecovery)
+        try FileManager.default.removeItem(at: journal)
+        try store.importProfile(data: profile("retry"), selectedURL: dir.appendingPathComponent("retry.yaml"))
+        #expect(store.name == "retry.yaml")
+    }
+
+    @Test
+    func subscriptionEditsRequireLockAndDistinguishEmptyFromUnchanged() async throws {
+        let dir = try temporary()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = ProfileStore(directory: dir)
+        let session = EngineSession(store: store, managesSystemProxy: false)
+        let original = "https://example.invalid/sub"
+        try await session.setSubscription(address: original, minutes: 5)
+        let saved = try #require(try await session.subscriptionSettings().first)
+        do {
+            let lock = try store.lock()
+            defer { withExtendedLifetime(lock) {} }
+            do {
+                try await session.setSubscription(address: nil, minutes: 7, provider: saved.name)
+                Issue.record("Subscription edit ran while another instance had the lock.")
+            } catch FastwayError.anotherInstance {}
+        }
+        do {
+            try await session.setSubscription(address: "   ", minutes: 9, provider: saved.name)
+            Issue.record("Empty address was accepted.")
+        } catch FastwayError.invalidProfile {}
+        #expect(try await session.subscriptionSettings().first == saved)
+        try await session.setSubscription(address: nil, minutes: 8, provider: saved.name)
+        let result = try #require(try await session.subscriptionSettings().first)
+        #expect(result.address == saved.address)
+        #expect(result.refreshMinutes == 8)
+    }
+
+    @Test
+    func incrementalSnapshotsPreserveOnlySectionsWithMatchingVersions() throws {
+        let base: [String: Any] = [
+            "mode": "rule", "proxyPort": 8080, "uploadTotal": 10, "downloadTotal": 20,
+            "activeCount": 0, "catalogRevision": 2, "rulesRevision": 5,
+        ]
+        func read(_ fields: [String: Any], _ previous: EngineSnapshot? = nil) throws -> EngineSnapshot {
+            let data = try JSONSerialization.data(withJSONObject: base.merging(fields) { _, next in next })
+            return try EngineSnapshot.decode(data, since: previous)
+        }
+        let initial = try read(["groups": [["name": "A", "kind": "select", "nodes": []]],
+                                "providers": [], "unsupportedCount": 0, "rules": ["MATCH,A"]])
+        #expect(initial.standby == nil)
+        let backup = try read(["standby": ["state": "active", "until": 2_000_000_000, "activeCount": 2]], initial)
+        #expect(backup.standby?.state == .active)
+        #expect(backup.standby?.activeCount == 2)
+        #expect(backup.standby?.until == 2_000_000_000)
+        #expect(backup.catalog.standbyUntil == 2_000_000_000)
+        let expired = try read(["standby": ["state": "expired", "until": 2_000_000_000, "activeCount": 0]], backup)
+        #expect(expired.standby?.state == .expired)
+        #expect(expired.standby?.activeCount == 0)
+        #expect(try read([:], expired).standby == nil)
+        let next = try read(["uploadTotal": 99, "mode": "global"], initial)
+        #expect(next.uploadTotal == 99)
+        #expect(next.mode == .global)
+        #expect(next.groups.first?.name == "A")
+        #expect(next.rules == ["MATCH,A"])
+        let updated = try read(["rulesRevision": 6, "rules": ["MATCH,REJECT"]], next)
+        #expect(updated.rules == ["MATCH,REJECT"])
+        #expect(updated.groups.first?.name == "A")
+        #expect(throws: (any Error).self) { _ = try read(["rulesRevision": 7], next) }
+        #expect(throws: (any Error).self) { _ = try read(["catalogRevision": 3], next) }
+    }
+}

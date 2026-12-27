@@ -1,0 +1,51 @@
+[package]
+name = "fastway-core"
+version = "0.1.0"
+license-file = "../LICENSE"
+edition = "2024"
+rust-version = "1.96"
+
+[dependencies]
+anyhow = "1"
+arrayvec = "0.7"
+axum = "0.8"
+bytes = "1"
+fancy-regex = "0.18"
+futures-util = "0.3"
+http = "1"
+httparse = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+ipnet = "2"
+libc = "0.2"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "gzip"] }
+rustls = { version = "=0.23.40", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+sha2 = "0.10"
+ssr-client-rs = { path = "vendor/ssr-client-rs" }
+async-trait = "0.1"
+thiserror = "2"
+time = { version = "0.3", features = ["formatting"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+url = { version = "2", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+webpki-roots = "1"
+# Keep the adapters on the same upstream revision. The 0.11 series
+# uses its own transport packages and includes the Linux musl ABI fix.
+xray-config = { git = "https://github.com/aimalygin/xray-rust", rev = "5696d0200062797924f8c469d39d656a34c3bbbf" }
+xray-core-rs = { git = "https://github.com/aimalygin/xray-rust", rev = "5696d0200062797924f8c469d39d656a34c3bbbf" }
+xray-proxy = { git = "https://github.com/aimalygin/xray-rust", rev = "5696d0200062797924f8c469d39d656a34c3bbbf" }
+xray-routing = { git = "https://github.com/aimalygin/xray-rust", rev = "5696d0200062797924f8c469d39d656a34c3bbbf" }
+xray-transport = { git = "https://github.com/aimalygin/xray-rust", rev = "5696d0200062797924f8c469d39d656a34c3bbbf" }
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+
+[patch."https://github.com/aimalygin/xray-rust"]
+xray-proxy = { path = "vendor/xray-proxy-compat" }

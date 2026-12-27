@@ -1,0 +1,868 @@
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    net::IpAddr,
+    path::{Component, Path},
+    time::Duration,
+};
+
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use fancy_regex::Regex;
+use ipnet::IpNet;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use url::Url;
+
+pub const MAX_PROFILE: usize = 20 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Rule,
+    Global,
+    Direct,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Profile {
+    #[serde(default)]
+    pub mode: Mode,
+    #[serde(default)]
+    x_fastway_optimized: bool,
+    pub x_fastway_mux: Option<bool>,
+    pub x_fastway_preconnect: Option<bool>,
+    pub x_fastway_standby: Option<StandbyPolicy>,
+    #[serde(default = "default_port")]
+    pub mixed_port: u16,
+    #[serde(default)]
+    pub proxies: Vec<Node>,
+    #[serde(default)]
+    pub proxy_providers: BTreeMap<String, Provider>,
+    #[serde(default)]
+    pub proxy_groups: Vec<GroupConfig>,
+    #[serde(default)]
+    pub rules: Vec<String>,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct StandbyPolicy {
+    pub cache: String,
+    pub sha256: String,
+    pub until: u64,
+    pub indices: Vec<usize>,
+}
+
+fn default_port() -> u16 {
+    7890
+}
+
+#[derive(Deserialize)]
+pub struct NodeList {
+    pub proxies: Vec<Node>,
+}
+
+#[derive(Clone, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub struct Node {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub server: String,
+    pub port: u16,
+    pub uuid: Option<String>,
+    pub password: Option<String>,
+    pub cipher: Option<String>,
+    pub protocol: Option<String>,
+    pub protocol_param: Option<String>,
+    pub obfs: Option<String>,
+    pub obfs_param: Option<String>,
+    pub network: Option<String>,
+    pub servername: Option<String>,
+    pub client_fingerprint: Option<String>,
+    pub flow: Option<String>,
+    pub reality_opts: Option<Reality>,
+    #[serde(default, rename = "alterId")]
+    pub alter_id: u16,
+    #[serde(default)]
+    pub tls: bool,
+}
+
+impl Node {
+    pub fn uses_local_identity(&self) -> bool {
+        self.kind == "fastway-mtls"
+    }
+}
+
+#[derive(Clone, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub struct Reality {
+    pub public_key: String,
+    #[serde(default)]
+    pub short_id: String,
+}
+
+#[derive(Clone, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub struct Provider {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub url: Option<Url>,
+    pub path: Option<String>,
+    pub interval: Option<u64>,
+}
+
+impl Provider {
+    pub fn source_path(&self, root: &Path) -> Option<std::path::PathBuf> {
+        let path = Path::new(self.path.as_deref()?);
+        if path
+            .components()
+            .any(|p| !matches!(p, Component::Normal(_) | Component::CurDir))
+        {
+            return None;
+        }
+        Some(root.join(path))
+    }
+
+    pub fn interval(&self) -> Duration {
+        Duration::from_secs(self.interval.unwrap_or(3600).clamp(60, 86_400))
+    }
+}
+
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub struct GroupConfig {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub proxies: Vec<String>,
+    #[serde(default, rename = "use")]
+    pub providers: Vec<String>,
+    pub filter: Option<String>,
+    pub exclude_filter: Option<String>,
+    pub empty_fallback: Option<String>,
+    pub url: Option<String>,
+    pub interval: Option<u64>,
+    pub expected_status: Option<u16>,
+    #[serde(default)]
+    pub tolerance: u64,
+    #[serde(skip)]
+    pub service_checks: bool,
+}
+
+const OPENAI_GROUP: &str = "域名策略 · OpenAI / Codex";
+const OPENAI_DOMAINS: &[&str] = &[
+    "chatgpt.com",
+    "openai.com",
+    "oaistatic.com",
+    "oaiusercontent.com",
+    "oaistatsig.com",
+    "cdn.openaimerge.com",
+];
+const DIRECT_DOMAINS: &[&str] = &[
+    "cn",
+    "126.com",
+    "163.com",
+    "360buyimg.com",
+    "alicdn.com",
+    "alipay.com",
+    "baidu.com",
+    "bdimg.com",
+    "bdstatic.com",
+    "bilibili.com",
+    "biliimg.com",
+    "bilivideo.com",
+    "csdn.net",
+    "douban.com",
+    "douyin.com",
+    "douyincdn.com",
+    "gitee.com",
+    "gtimg.com",
+    "hdslb.com",
+    "iqiyi.com",
+    "jd.com",
+    "meituan.com",
+    "netease.com",
+    "qq.com",
+    "sina.com",
+    "sohu.com",
+    "taobao.com",
+    "tencent.com",
+    "tmall.com",
+    "toutiao.com",
+    "weibo.com",
+    "weixin.com",
+    "xhscdn.com",
+    "xiaohongshu.com",
+    "xiaomi.com",
+    "youku.com",
+    "zhihu.com",
+    "zhimg.com",
+];
+
+impl Profile {
+    fn optimize_routes(&mut self, implicit_rules: bool) {
+        let index = self.rules.len() - 1;
+        if implicit_rules
+            && let [auto] = self.proxy_groups.as_slice()
+            && auto.name == "AUTO"
+            && auto.kind == "url-test"
+            && auto.proxies.is_empty()
+            && !auto.providers.is_empty()
+            && auto.empty_fallback.is_none()
+            && auto.url.is_none()
+            && auto.expected_status.is_none()
+            && !self.proxies.iter().any(|node| node.name == OPENAI_GROUP)
+        {
+            self.proxy_groups.push(GroupConfig {
+                name: OPENAI_GROUP.into(),
+                ..auto.clone()
+            });
+            self.rules.splice(
+                index..index,
+                OPENAI_DOMAINS
+                    .iter()
+                    .map(|domain| format!("DOMAIN-SUFFIX,{domain},{OPENAI_GROUP}")),
+            );
+        }
+        if let Some(group) = self
+            .proxy_groups
+            .iter_mut()
+            .find(|group| group.name == OPENAI_GROUP && group.kind == "url-test")
+            && matches!(group.expected_status, None | Some(204))
+            && matches!(
+                group.url.as_deref(),
+                None | Some(
+                    "https://www.gstatic.com/generate_204" | "http://www.gstatic.com/generate_204"
+                )
+            )
+        {
+            group.url = Some("https://chatgpt.com/robots.txt".into());
+            group.expected_status = Some(200);
+            group.service_checks = true;
+        }
+        let index = self.rules.len() - 1;
+        if matches!(
+            split_fields(&self.rules[index]).as_deref(),
+            Ok(["MATCH", "AUTO"])
+        ) && self.proxy_groups.iter().any(|g| g.name == "AUTO")
+        {
+            self.rules.splice(
+                index..index,
+                DIRECT_DOMAINS
+                    .iter()
+                    .map(|domain| format!("DOMAIN-SUFFIX,{domain},DIRECT")),
+            );
+        }
+    }
+}
+
+pub struct Group {
+    pub config: GroupConfig,
+    include: Option<Regex>,
+    exclude: Option<Regex>,
+}
+
+impl Group {
+    fn compile(config: GroupConfig) -> Result<Self> {
+        ensure!(
+            matches!(config.kind.as_str(), "select" | "url-test" | "fallback"),
+            "unsupported group type"
+        );
+        let include = config
+            .filter
+            .as_deref()
+            .map(Regex::new)
+            .transpose()
+            .context("invalid group filter")?;
+        let exclude = config
+            .exclude_filter
+            .as_deref()
+            .map(Regex::new)
+            .transpose()
+            .context("invalid group exclusion")?;
+        if let Some(url) = &config.url {
+            checked_url(url)?;
+        }
+        Ok(Self {
+            config,
+            include,
+            exclude,
+        })
+    }
+
+    pub fn includes(&self, name: &str) -> bool {
+        self.include
+            .as_ref()
+            .is_none_or(|r| r.is_match(name).unwrap_or(false))
+            && self
+                .exclude
+                .as_ref()
+                .is_none_or(|r| !r.is_match(name).unwrap_or(true))
+    }
+}
+
+pub struct CompiledProfile {
+    pub profile: Profile,
+    pub groups: Vec<Group>,
+    pub rules: Vec<Rule>,
+    pub rule_targets: HashSet<String>,
+    /// Children before parents, so every subgroup is resolved when used.
+    pub group_order: Vec<usize>,
+}
+
+impl CompiledProfile {
+    pub fn parse(data: &[u8]) -> Result<Self> {
+        let mut profile: Profile = parse_yaml(data)?;
+        ensure!(
+            !profile.proxies.is_empty() || !profile.proxy_providers.is_empty(),
+            "profile has no nodes or providers"
+        );
+        if let Some(policy) = &profile.x_fastway_standby {
+            let digest = |s: &str| {
+                s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            };
+            ensure!(
+                matches!(profile.proxies.as_slice(), [primary] if primary.uses_local_identity())
+                    && profile.proxy_providers.is_empty()
+                    && digest(&policy.cache)
+                    && digest(&policy.sha256)
+                    && policy.until > 0
+                    && (1..=2).contains(&policy.indices.len())
+                    && policy.indices.windows(2).all(|pair| pair[0] != pair[1]),
+                "invalid private standby policy"
+            );
+        }
+        let mut seen = HashSet::new();
+        for node in &profile.proxies {
+            validate_name(&node.name)?;
+            ensure!(seen.insert(node.name.clone()), "duplicate node name");
+        }
+        for (name, provider) in &profile.proxy_providers {
+            ensure!(!name.trim().is_empty(), "empty provider name");
+            match provider.kind.as_str() {
+                "http" => {
+                    validate_url(provider.url.as_ref().context("provider URL is missing")?)?;
+                }
+                "file" => ensure!(
+                    provider.source_path(Path::new(".")).is_some(),
+                    "provider path must be relative"
+                ),
+                _ => bail!("unsupported provider type"),
+            }
+        }
+        if profile.proxy_groups.is_empty() {
+            profile.proxy_groups.push(GroupConfig {
+                name: "AUTO".into(),
+                kind: "url-test".into(),
+                proxies: profile.proxies.iter().map(|n| n.name.clone()).collect(),
+                providers: profile.proxy_providers.keys().cloned().collect(),
+                filter: None,
+                exclude_filter: None,
+                empty_fallback: None,
+                url: None,
+                interval: None,
+                expected_status: None,
+                tolerance: 0,
+                service_checks: false,
+            });
+        }
+        let implicit_rules = profile.rules.is_empty();
+        if implicit_rules {
+            profile
+                .rules
+                .push(format!("MATCH,{}", profile.proxy_groups[0].name));
+        }
+        if profile.x_fastway_optimized && profile.x_fastway_standby.is_none() {
+            profile.optimize_routes(implicit_rules);
+        }
+        let mut groups = Vec::new();
+        for group in std::mem::take(&mut profile.proxy_groups) {
+            validate_name(&group.name)?;
+            ensure!(seen.insert(group.name.clone()), "duplicate group name");
+            ensure!(
+                group
+                    .providers
+                    .iter()
+                    .all(|name| profile.proxy_providers.contains_key(name)),
+                "group refers to an unknown provider"
+            );
+            groups.push(Group::compile(group)?);
+        }
+        if profile.x_fastway_standby.is_some() {
+            ensure!(
+                !groups
+                    .iter()
+                    .flat_map(group_targets)
+                    .any(|target| target == "DIRECT"),
+                "standby groups cannot use a direct route"
+            );
+        }
+        let rules = profile
+            .rules
+            .iter()
+            .enumerate()
+            .map(|(index, source)| {
+                Rule::parse(source).with_context(|| format!("rule {} is invalid", index + 1))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        // Subscription refreshes only need to revalidate distinct targets.
+        let mut rule_targets = HashSet::new();
+        for rule in &rules {
+            if !rule_targets.contains(&rule.target) {
+                rule_targets.insert(rule.target.clone());
+            }
+        }
+        // With providers, bare node names can only be resolved after loading
+        // their contents. Catalog::build validates those references again.
+        for target in groups.iter().flat_map(group_targets).chain(&rule_targets) {
+            ensure!(
+                !target.trim().is_empty() && target != "GLOBAL",
+                "invalid route target"
+            );
+            ensure!(
+                builtin(target) || seen.contains(target) || !profile.proxy_providers.is_empty(),
+                "unknown route target"
+            );
+        }
+        let group_order = group_order(&groups)?;
+        Ok(Self {
+            profile,
+            groups,
+            rules,
+            group_order,
+            rule_targets,
+        })
+    }
+}
+
+pub fn builtin(name: &str) -> bool {
+    matches!(name, "DIRECT" | "REJECT" | "REJECT-DROP")
+}
+
+pub fn validate_name(name: &str) -> Result<()> {
+    ensure!(
+        !name.trim().is_empty() && name != "GLOBAL" && !builtin(name),
+        "reserved or empty route name"
+    );
+    Ok(())
+}
+
+fn group_targets(group: &Group) -> impl Iterator<Item = &String> {
+    group
+        .config
+        .proxies
+        .iter()
+        .chain(group.config.empty_fallback.iter())
+}
+
+fn group_order(groups: &[Group]) -> Result<Vec<usize>> {
+    const MAX_DEPTH: usize = 12;
+    let indices: HashMap<_, _> = groups
+        .iter()
+        .enumerate()
+        .map(|(i, group)| (group.config.name.as_str(), i))
+        .collect();
+    let edges: Vec<Vec<usize>> = groups
+        .iter()
+        .map(|group| {
+            group_targets(group)
+                .filter_map(|name| indices.get(name.as_str()).copied())
+                .collect()
+        })
+        .collect();
+    // None = unseen, Some(0) = on the current path, otherwise subtree height.
+    fn visit(
+        i: usize,
+        depth: usize,
+        edges: &[Vec<usize>],
+        heights: &mut [Option<usize>],
+        order: &mut Vec<usize>,
+    ) -> Result<usize> {
+        ensure!(depth < MAX_DEPTH, "route chain too deep");
+        if let Some(height) = heights[i] {
+            ensure!(height != 0, "cyclic group reference");
+            ensure!(depth + height <= MAX_DEPTH, "route chain too deep");
+            return Ok(height);
+        }
+        heights[i] = Some(0);
+        let mut height = 1;
+        for &child in &edges[i] {
+            height = height.max(1 + visit(child, depth + 1, edges, heights, order)?);
+        }
+        heights[i] = Some(height);
+        order.push(i);
+        Ok(height)
+    }
+    let mut heights = vec![None; groups.len()];
+    let mut order = Vec::with_capacity(groups.len());
+    for i in 0..groups.len() {
+        visit(i, 0, &edges, &mut heights, &mut order)?;
+    }
+    Ok(order)
+}
+
+pub fn parse_yaml<T: DeserializeOwned>(data: &[u8]) -> Result<T> {
+    ensure!(data.len() <= MAX_PROFILE, "configuration is too large");
+    serde_yaml::from_slice(data).map_err(|error| {
+        if let Some(mark) = error.location() {
+            anyhow!(
+                "invalid YAML or configuration field at line {}",
+                mark.line()
+            )
+        } else {
+            anyhow!("invalid YAML or configuration field")
+        }
+    })
+}
+
+pub fn checked_url(raw: &str) -> Result<Url> {
+    let url = Url::parse(raw).map_err(|_| anyhow!("invalid URL"))?;
+    validate_url(&url)?;
+    Ok(url)
+}
+
+fn validate_url(url: &Url) -> Result<()> {
+    ensure!(
+        matches!(url.scheme(), "https" | "http")
+            && url.host().is_some()
+            && url.username().is_empty()
+            && url.password().is_none(),
+        "invalid HTTP(S) URL"
+    );
+    Ok(())
+}
+
+#[derive(Clone)]
+pub struct Rule {
+    predicate: Predicate,
+    pub target: String,
+}
+
+#[derive(Clone)]
+enum Predicate {
+    All,
+    Domain(String),
+    Suffix(String),
+    Keyword(String),
+    Ip(IpNet, bool),
+    Tcp(bool),
+    Port(u16),
+    And(Vec<Self>),
+    Or(Vec<Self>),
+    Not(Box<Self>),
+}
+
+impl Rule {
+    fn parse(input: &str) -> Result<Self> {
+        let mut fields = split_fields(input)?;
+        let no_resolve = fields.last() == Some(&"no-resolve");
+        if no_resolve {
+            fields.pop();
+        }
+        let target = fields
+            .pop()
+            .filter(|value| !value.is_empty())
+            .context("route target is missing")?;
+        let predicate = Predicate::parse(&fields, no_resolve, 0)?;
+        Ok(Self {
+            predicate,
+            target: target.to_owned(),
+        })
+    }
+
+    pub fn matches(&self, host: &str, port: u16, ip: Option<IpAddr>, resolved: &[IpAddr]) -> bool {
+        self.predicate.matches(host, port, ip, resolved)
+    }
+
+    pub fn needs_resolution(&self) -> bool {
+        self.predicate.needs_resolution()
+    }
+}
+
+impl Predicate {
+    fn parse(fields: &[&str], no_resolve: bool, depth: usize) -> Result<Self> {
+        ensure!(depth < 12, "rule nesting is too deep");
+        let word = |value: &str| value.trim_end_matches('.').to_ascii_lowercase();
+        Ok(match fields {
+            ["MATCH"] => Self::All,
+            ["DOMAIN", value] => Self::Domain(word(value)),
+            ["DOMAIN-SUFFIX", value] => Self::Suffix(word(value)),
+            ["DOMAIN-KEYWORD", value] => Self::Keyword(word(value)),
+            ["IP-CIDR" | "IP-CIDR6", value] => Self::Ip(value.parse()?, no_resolve),
+            ["NETWORK", "tcp"] => Self::Tcp(true),
+            ["NETWORK", "udp"] => Self::Tcp(false),
+            ["DST-PORT", value] => Self::Port(value.parse()?),
+            [kind @ ("AND" | "OR" | "NOT"), value] => {
+                let terms = split_fields(unparenthesize(value)?)?;
+                let mut parsed = Vec::new();
+                for term in terms {
+                    let mut fields = split_fields(unparenthesize(term)?)?;
+                    let nested_no_resolve = fields.last() == Some(&"no-resolve");
+                    if nested_no_resolve {
+                        fields.pop();
+                    }
+                    parsed.push(Self::parse(
+                        &fields,
+                        no_resolve || nested_no_resolve,
+                        depth + 1,
+                    )?);
+                }
+                match *kind {
+                    "AND" => Self::And(parsed),
+                    "OR" => Self::Or(parsed),
+                    _ if parsed.len() == 1 => Self::Not(Box::new(parsed.remove(0))),
+                    _ => bail!("NOT requires one predicate"),
+                }
+            }
+            _ => bail!("unsupported routing predicate"),
+        })
+    }
+
+    fn matches(&self, host: &str, port: u16, ip: Option<IpAddr>, resolved: &[IpAddr]) -> bool {
+        match self {
+            Self::All => true,
+            Self::Domain(value) => host == value,
+            Self::Suffix(value) => {
+                host == value
+                    || host
+                        .strip_suffix(value)
+                        .is_some_and(|prefix| prefix.ends_with('.'))
+            }
+            Self::Keyword(value) => host.contains(value),
+            Self::Ip(cidr, no_resolve) => {
+                ip.is_some_and(|ip| cidr.contains(&ip))
+                    || (!no_resolve && resolved.iter().any(|ip| cidr.contains(ip)))
+            }
+            Self::Tcp(tcp) => *tcp,
+            Self::Port(value) => port == *value,
+            Self::And(values) => values.iter().all(|p| p.matches(host, port, ip, resolved)),
+            Self::Or(values) => values.iter().any(|p| p.matches(host, port, ip, resolved)),
+            Self::Not(value) => !value.matches(host, port, ip, resolved),
+        }
+    }
+
+    fn needs_resolution(&self) -> bool {
+        match self {
+            Self::Ip(_, no_resolve) => !no_resolve,
+            Self::And(values) | Self::Or(values) => values.iter().any(Self::needs_resolution),
+            Self::Not(value) => value.needs_resolution(),
+            _ => false,
+        }
+    }
+}
+
+fn unparenthesize(value: &str) -> Result<&str> {
+    value
+        .strip_prefix('(')
+        .and_then(|v| v.strip_suffix(')'))
+        .context("unbalanced rule")
+}
+
+fn split_fields(value: &str) -> Result<Vec<&str>> {
+    let mut depth = 0usize;
+    let mut start = 0;
+    let mut fields = Vec::new();
+    for (index, byte) in value.bytes().enumerate() {
+        match byte {
+            b'(' => depth += 1,
+            b')' => depth = depth.checked_sub(1).context("unbalanced rule")?,
+            b',' if depth == 0 => {
+                fields.push(value[start..index].trim());
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    ensure!(depth == 0, "unbalanced rule");
+    fields.push(value[start..].trim());
+    Ok(fields)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile(options: &str) -> CompiledProfile {
+        let source = format!("proxy-providers: {{p: {{type: file, path: nodes.yml}}}}\n{options}");
+        CompiledProfile::parse(source.as_bytes()).unwrap()
+    }
+
+    fn target<'a>(config: &'a CompiledProfile, host: &str) -> &'a str {
+        &config
+            .rules
+            .iter()
+            .find(|r| r.matches(host, 443, None, &[]))
+            .unwrap()
+            .target
+    }
+
+    #[test]
+    fn optimized_rules_respect_explicit_routes_and_domain_boundaries() {
+        let config = profile(
+            "x-fastway-optimized: true\nrules: ['DOMAIN,blocked.cn,REJECT', 'DOMAIN,proxy.baidu.com,AUTO', 'MATCH, AUTO']",
+        );
+        assert_eq!(target(&config, "blocked.cn"), "REJECT");
+        assert_eq!(target(&config, "proxy.baidu.com"), "AUTO");
+        for host in [
+            "apple.com.cn",
+            "baidu.com",
+            "www.baidu.com",
+            "cdn.alicdn.com",
+        ] {
+            assert_eq!(target(&config, host), "DIRECT");
+        }
+        for host in [
+            "notbaidu.com",
+            "mycn",
+            "baidu.com.example",
+            "example.cn.net",
+        ] {
+            assert_eq!(target(&config, host), "AUTO");
+        }
+        assert_eq!(config.profile.rules.last().unwrap(), "MATCH, AUTO");
+        assert_eq!(config.profile.rules.len(), config.rules.len());
+    }
+
+    #[test]
+    fn only_optimized_profiles_with_auto_fallback_expand_direct_rules() {
+        for options in [
+            "",
+            "x-fastway-optimized: false",
+            "x-fastway-optimized: true\nrules: ['MATCH,REJECT']",
+            "x-fastway-optimized: true\nrules: ['MATCH,DIRECT']",
+            "x-fastway-optimized: true\nproxy-groups: [{name: custom, type: select, use: [p]}]",
+        ] {
+            let config = profile(options);
+            assert_eq!(config.groups.len(), 1);
+            assert_eq!(config.rules.len(), 1);
+        }
+    }
+
+    #[test]
+    fn service_probe_and_direct_rules_are_independent() {
+        let config = profile(
+            "x-fastway-optimized: true\nproxy-groups: [{name: 域名策略 · OpenAI / Codex, type: url-test, use: [p]}]\nrules: ['DOMAIN-SUFFIX,chatgpt.com,域名策略 · OpenAI / Codex', 'MATCH,REJECT']",
+        );
+        assert_eq!(
+            config.groups[0].config.url.as_deref(),
+            Some("https://chatgpt.com/robots.txt")
+        );
+        assert_eq!(target(&config, "www.baidu.com"), "REJECT");
+    }
+
+    #[test]
+    fn optimized_subscription_routes_openai_through_its_own_provider_probe() {
+        let config = profile(
+            "x-fastway-optimized: true\nproxy-groups: [{name: AUTO, type: url-test, use: [p]}]",
+        );
+        let group = &config.groups[1].config;
+        assert_eq!(group.providers, ["p"]);
+        assert_eq!(group.url.as_deref(), Some("https://chatgpt.com/robots.txt"));
+        assert_eq!(group.expected_status, Some(200));
+        assert!(group.service_checks);
+        assert!(!config.groups[0].config.service_checks);
+        for host in [
+            "chatgpt.com",
+            "api.openai.com",
+            "cdn.oaistatic.com",
+            "oaiusercontent.com",
+            "oaistatsig.com",
+            "cdn.openaimerge.com",
+        ] {
+            assert_eq!(target(&config, host), "域名策略 · OpenAI / Codex");
+        }
+        for host in ["notopenai.com", "openaimerge.com", "example.org"] {
+            assert_eq!(target(&config, host), "AUTO");
+        }
+    }
+
+    #[test]
+    fn optimized_existing_group_keeps_filters_order_and_custom_probe() {
+        for (url, original, expected, status) in [
+            (
+                "https://www.gstatic.com/generate_204",
+                204,
+                "https://chatgpt.com/robots.txt",
+                200,
+            ),
+            (
+                "https://www.gstatic.com/generate_204",
+                302,
+                "https://www.gstatic.com/generate_204",
+                302,
+            ),
+            (
+                "https://custom.invalid/generate_204",
+                204,
+                "https://custom.invalid/generate_204",
+                204,
+            ),
+        ] {
+            let config = profile(&format!(
+                r#"x-fastway-optimized: true
+proxy-groups:
+  - {{name: 域名策略 · OpenAI / Codex, type: url-test, use: [p], exclude-filter: blocked, url: '{url}', expected-status: {original}}}
+  - {{name: AUTO, type: select, use: [p]}}
+rules: ['DOMAIN,chatgpt.com,REJECT', 'MATCH,AUTO']"#
+            ));
+            assert_eq!(config.groups.len(), 2);
+            let group = &config.groups[0];
+            assert_eq!(group.config.name, OPENAI_GROUP);
+            assert!(!group.includes("blocked"));
+            assert_eq!(group.config.url.as_deref(), Some(expected));
+            assert_eq!(group.config.expected_status, Some(status));
+            assert_eq!(group.config.service_checks, status == 200);
+            assert_eq!(target(&config, "chatgpt.com"), "REJECT");
+        }
+    }
+
+    #[test]
+    fn composite_rule_preserves_domain_boundary_and_tcp() {
+        let rule = Rule::parse("AND,((DOMAIN-SUFFIX,example.com),(NETWORK,tcp)),AUTO").unwrap();
+        assert!(rule.matches("sub.example.com", 443, None, &[]));
+        assert!(!rule.matches("notexample.com", 443, None, &[]));
+        assert_eq!(rule.target, "AUTO");
+        let reject = Rule::parse("AND,((DOMAIN-SUFFIX,example.com),(NETWORK,udp)),REJECT").unwrap();
+        assert!(!reject.matches("sub.example.com", 443, None, &[]));
+    }
+
+    #[test]
+    fn ip_rules_honor_no_resolve() {
+        let ip = "10.1.2.3".parse().unwrap();
+        let rule = Rule::parse("IP-CIDR,10.0.0.0/8,DIRECT,no-resolve").unwrap();
+        assert!(!rule.needs_resolution());
+        assert!(rule.matches("10.1.2.3", 80, Some(ip), &[]));
+        assert!(!rule.matches("host", 80, None, &[ip]));
+    }
+
+    #[test]
+    fn reject_invalid_route_names_and_cycles_before_loading_providers() {
+        let source = "proxy-providers:\n  p: {type: http, url: 'https://example.invalid/sub'}\nproxy-groups:\n";
+        for groups in [
+            "  - {name: GLOBAL, type: select, use: [p]}",
+            "  - {name: DIRECT, type: select, use: [p]}",
+            "  - {name: ' ', type: select, use: [p]}",
+            "  - {name: a, type: select, proxies: [b]}\n  - {name: b, type: select, empty-fallback: a}",
+            "  - {name: a, type: select, use: [missing]}",
+        ] {
+            assert!(CompiledProfile::parse(format!("{source}{groups}").as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn group_depth_is_bounded_even_for_previously_visited_children() {
+        let mut source = String::from(
+            "proxies: [{name: n, type: http, server: localhost, port: 1}]\nproxy-groups:\n",
+        );
+        let mut child = "n".to_owned();
+        for i in 0..13 {
+            source.push_str(&format!(
+                "  - {{name: g{i}, type: select, proxies: [{child}]}}\n"
+            ));
+            child = format!("g{i}");
+            assert_eq!(CompiledProfile::parse(source.as_bytes()).is_ok(), i < 12);
+        }
+    }
+}

@@ -1,0 +1,85 @@
+name: Verify Fastway
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Rust sources and unit tests
+        run: |
+          for crate in Core Tunnel Server; do
+            (
+              cd "$crate"
+              cargo fmt --check
+              cargo clippy --locked --all-targets -- -D warnings
+              cargo test --locked
+            )
+          done
+      - name: Build and verify the signed app bundle
+        run: SIGNING_IDENTITY=- ./scripts/build-app.sh release
+      - name: Exercise the app and the recovery model without changing network settings
+        run: |
+          export FASTWAY_CORE_EXECUTABLE="$PWD/Core/target/release/fastway-core"
+          swift test -c release --scratch-path .build/ReleaseTests
+          swift test
+          bash Tests/Recovery/test.sh
+      - name: Check the local proxy and subscription timer
+        run: |
+          python3 -B Tests/Integration/test_core.py -v
+          python3 -B Tests/Integration/test_failover.py -v
+          python3 -B scripts/verify-core.py Core/target/release/fastway-core --verify-refresh
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Exercise both ends of the private proxy on loopback
+        run: |
+          export OPENSSL="$(brew --prefix openssl@3)/bin/openssl"
+          (cd Server && cargo build --locked --release)
+          python3 -B Tests/Integration/test_private_proxy.py -v
+          python3 -B Tests/Integration/test_private_standby.py -v
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Pi migration with simulated services
+        run: |
+          for script in scripts/*.sh Tests/Recovery/test.sh; do bash -n "$script"; done
+          python3 -B Tests/Integration/test_pi.py -v
+      - name: Exercise Linux relays and control API on loopback
+        run: |
+          (cd Core && cargo build --locked --release)
+          (cd Server && cargo test --locked && cargo build --locked --release)
+          python3 -B scripts/verify-core.py Core/target/release/fastway-core
+          python3 -B Tests/Integration/test_core.py -v
+          python3 -B Tests/Integration/test_failover.py -v
+          python3 -B Tests/Integration/test_private_proxy.py -v
+          python3 -B Tests/Integration/test_private_standby.py -v
+
+  arm64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: Core
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare Zig and Rust cross compilation
+        run: |
+          rustup target add aarch64-unknown-linux-gnu aarch64-unknown-linux-musl
+          cargo install cargo-zigbuild --locked --version 0.24.1
+          python3 -m pip install --target "$RUNNER_TEMP/zig" ziglang==0.15.2
+          echo "$RUNNER_TEMP/zig/ziglang" >> "$GITHUB_PATH"
+      - name: Build both Pi targets
+        run: |
+          for target in aarch64-unknown-linux-gnu aarch64-unknown-linux-musl; do
+            cargo zigbuild --release --locked --target "$target"
+            file "target/$target/release/fastway-core" | grep 'ARM aarch64'
+          done

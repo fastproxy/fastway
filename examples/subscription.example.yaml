@@ -1,0 +1,19 @@
+mode: rule
+mixed-port: 7890
+x-fastway-optimized: false
+x-fastway-mux: false
+x-fastway-preconnect: false
+
+proxy-providers:
+  subscription:
+    type: http
+    url: https://provider.example/nodes.yaml
+    interval: 3600
+
+proxy-groups:
+  - name: Manual
+    type: select
+    use: [subscription]
+
+rules:
+  - MATCH,Manual

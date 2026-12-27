@@ -1,0 +1,39 @@
+# Local builds and tools
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+target/
+dist/
+.DS_Store
+__pycache__/
+*.py[cod]
+
+# Local environment and credentials
+.env
+.env.*
+!.env.example
+!.env.sample
+*.key
+*.pem
+*.crt
+*.csr
+*.p12
+*.pfx
+.fastway/
+identities/
+
+# Fastway profiles, cached subscriptions and recovery data
+/config.yaml
+/config.yml
+/config.json
+fastway.yaml
+profile.yaml
+profile.json
+import-*.yaml
+subscriptions/
+candidate-cache/
+profile-recovery.plist
+proxy-recovery.plist
+session.lock
+fastway-backup.*/

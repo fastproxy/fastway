@@ -1,0 +1,19 @@
+[Unit]
+Description=Fastway local proxy
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+ExecStart=%h/.local/bin/fastway-core --config %h/.config/legacy-proxy/config.yaml --state-dir %C/fastway --control-socket %t/fastway/control.sock
+RuntimeDirectory=fastway
+RuntimeDirectoryMode=0700
+CacheDirectory=fastway
+CacheDirectoryMode=0700
+UMask=0077
+LimitNOFILE=8192
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

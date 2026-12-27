@@ -1,0 +1,21 @@
+[package]
+name = "fastway-server"
+version = "0.1.0"
+license-file = "../LICENSE"
+edition = "2024"
+rust-version = "1.96"
+
+[dependencies]
+anyhow = "1"
+httparse = "1"
+nix = { version = "0.31", features = ["net", "user"] }
+rustls = { version = "=0.23.40", default-features = false, features = ["ring", "std"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+
+[profile.release]
+lto = "thin"
+strip = "symbols"

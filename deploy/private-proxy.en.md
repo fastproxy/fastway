@@ -1,0 +1,93 @@
+# Fastway private gateway
+
+[Back to the README](../README.md) · [简体中文](private-proxy.md) · [User guide](../docs/guide.md)
+
+This setup pairs one Mac with a Linux server that has a public IPv4 address. Fastway uses TLS 1.3 mutual authentication before sending HTTP CONNECT. The client verifies the IP in the server certificate. Each side trusts a separate issuer for its peer.
+
+## What the gateway covers
+
+- The generated profile has one private node, no subscription, and no direct fallback. In rule mode a failed connection returns an error. Direct mode, quitting Fastway, or leaving TUN can allow direct access. Some apps ignore system proxy settings.
+- The gateway resolves hostnames and accepts public IPv4 destinations on TCP ports 80 and 443. It rejects local, private, metadata, and other reserved addresses. IPv6-only destinations, SSH, general UDP, and QUIC are unsupported.
+- The server can see destinations and traffic patterns. Use HTTPS to the final site. The Fastway server does not log destination names, but the host, DNS provider, and cloud provider have separate logging policies.
+- The generated profile sets `x-fastway-preconnect: true`. After a real reply, Fastway can prepare one spare connection per host for `chatgpt.com`, `api.openai.com`, and `openai.com` on port 443. Each connection uses mutual TLS. The client sends no early page request. Unused spares expire after six seconds. Set this field to `false` to disable them.
+- Private keys are stored in restricted files. Processes running under your account and administrators may be able to read them. Other local processes can use the running loopback proxy. The YAML file alone cannot connect a new device. Keep identity directories out of repositories, reports, and subscription providers.
+
+## First deployment
+
+Use a dedicated Linux host with systemd, OpenSSL, iproute2, tar, coreutils, and TCP port 443 available. Verify its SSH host key against the provider console, then configure an SSH alias for noninteractive login. Deployment requires root or `--sudo` with noninteractive sudo. The script installs and enables a service. It does not configure SSH or your firewall.
+
+On the Mac, build the app from the repository root.
+
+```sh
+./scripts/build-app.sh release
+```
+
+In a Linux environment matching the server architecture, build the server from the repository root. A macOS binary will not run on Linux.
+
+```sh
+(cd Server && cargo build --release --locked)
+```
+
+Copy the Linux executable to a separate directory on the Mac. The example uses `$HOME/fastway-linux/`. Install Python 3.9 or later and OpenSSL 3. If `openssl` selects LibreSSL, set `OPENSSL` to the OpenSSL 3 executable.
+
+Replace both the SSH alias and documentation address below before running the [installer](../scripts/deploy-server.py).
+
+```sh
+host=your-ssh-alias
+ip=192.0.2.1
+binary="$HOME/fastway-linux/fastway-server"
+python3 -B scripts/deploy-server.py "$host" "$ip" "$binary"
+```
+
+The installer refuses to overwrite an existing service, binary, credentials directory, or local identity. The server keeps its own private key and returns a certificate request. The Mac uses two temporary issuer keys for signing. The installer verifies file digests and starts a [systemd service](fastway-server.service) with a dynamic user and restricted privileges.
+
+If SSH disconnects during activation, inspect `systemctl status fastway-server`, `ss -ltnp 'sport = :443'`, and `/etc/.fastway-*` on the host before retrying. Keep the local identity until you know the remote state.
+
+## Connect and verify
+
+1. Save your previous profile and its referenced files. Disconnect in Fastway and choose **导入配置**. Press ⇧⌘G in the file picker, enter `~/.fastway/identities/`, and choose `fastway.yaml` under the matching `IP-443` directory.
+2. Select **系统代理** or **TUN 代理**. The app should show the **Private** node.
+3. Run the matching command below. The [verifier](../scripts/verify-private.py) checks the public exit IP with Cloudflare, then requests a Google or Cloudflare 204 endpoint. For a server behind NAT, use the expected public exit IP. For the proxy check, replace 7890 with the port shown in the app.
+
+```sh
+python3 -B scripts/verify-private.py "$ip" --tun
+```
+
+```sh
+python3 -B scripts/verify-private.py "$ip" --port 7890
+```
+
+## Time-limited standby
+
+By default Fastway uses only the private node. Starting with 0.2.10 you can explicitly allow one or two nodes from an existing subscription cache. The old provider can see the destinations and traffic patterns of standby connections. Only choose nodes you trust. Availability and protection from blocks are never guaranteed.
+
+Add these fields to the top level of your private profile. Use your local cache under `~/Library/Application Support/Fastway/subscriptions/`. Replace all example values. Do not share the cache.
+
+```yaml
+x-fastway-standby:
+  cache: "<64 lowercase hexadecimal characters from the filename without .yaml>"
+  sha256: "<lowercase SHA-256 digest of the entire cache file>"
+  until: 1900000000
+  indices: [0, 1]
+```
+
+- Set `until` in Unix seconds. The earlier of this value and `Expire` in the cache's `Fastway-Usage` header wins. Indices are zero-based, distinct, and tried in order.
+- The cache must be a regular file owned by your account with mode `0400` or `0600`. Fastway checks the digest at connection time. It neither downloads a new subscription nor runs cached rules. A missing, modified, expired, or invalid cache disables standby.
+- Each new eligible connection tries the private node first. A transport failure before authentication or a three-second authentication timeout can trigger standby. Each standby dial has a 1.25-second limit. Certificate failures, CONNECT errors after authentication, and website responses never trigger standby.
+- Standby nodes do not participate in scheduled probes or preconnection. **连接** shows standby state and active connections. **备用待命** means local validation passed. It does not confirm remote reachability.
+- When the primary recovers, new connections prefer it. Existing requests are never replayed. The deadline closes active standby connections and prevents new ones. To disable standby early, disconnect and reimport the original private profile.
+- Standby profiles skip automatic direct rules and reject `DIRECT` as a group member or empty fallback. Explicit direct rules, direct mode, and quitting the app still affect routing.
+
+## Stop, renew, or recover
+
+On the server, `systemctl disable --now fastway-server` stops current sessions and disables startup. To return to an old profile, disconnect and import that profile. To restore the application files manually, quit Fastway and restore `profile.yaml` and `profile.json` from the same backup.
+
+Device certificates last 365 days. The second command returns a nonzero status when the client certificate expires within 30 days.
+
+```sh
+cert="$HOME/.fastway/identities/$ip-443/client.crt"
+openssl x509 -in "$cert" -noout -enddate
+openssl x509 -in "$cert" -noout -checkend 2592000
+```
+
+Renew both identities if a key is lost, a certificate expires, or the server IP changes. Stop the service first. Move the local `IP-443` directory, the remote `/etc/fastway-server`, the remote binary under `/usr/local/bin/`, and the systemd unit to restricted backups. Run `systemctl daemon-reload` on the host. Repeat deployment, import, and verification. Never restore a compromised identity.

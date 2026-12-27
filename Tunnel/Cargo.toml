@@ -1,0 +1,24 @@
+[package]
+name = "fastway-tunnel"
+version = "0.1.0"
+license-file = "../LICENSE"
+edition = "2024"
+rust-version = "1.96"
+
+[dependencies]
+tun2proxy = { version = "=0.8.7", default-features = false }
+tokio = { version = "1", features = ["io-util", "macros", "rt-multi-thread", "time"] }
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+
+[dependencies.tun]
+version = "=0.8.16"
+features = ["async"]
+
+[dependencies.system-configuration]
+version = "0.8"
+
+[dependencies.libc]
+version = "0.2"

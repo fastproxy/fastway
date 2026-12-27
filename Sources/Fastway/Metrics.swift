@@ -1,0 +1,130 @@
+import AppKit
+import FastwayCore
+
+extension EngineSnapshot {
+    var displayedNode: Node? {
+        guard mode != .direct, let group = defaultGroup else { return nil }
+        return group.nodes.first { $0.name == group.current }
+    }
+}
+
+@MainActor
+final class Metrics: NSView {
+    private let down = Metric("下载速率", icon: "arrow.down", tint: UIStyle.green, trend: true)
+    private let up = Metric("上传速率", icon: "arrow.up", tint: UIStyle.blue, trend: true)
+    private let active = Metric("活动连接", icon: "point.3.connected.trianglepath.dotted", tint: UIStyle.muted)
+    private let latency = Metric("线路延迟", icon: "waveform.path.ecg", tint: UIStyle.muted)
+    private let row = UIStyle.row([], spacing: 12)
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        row.distribution = .fillEqually
+        for metric in [down, up, active, latency] { row.addArrangedSubview(metric) }
+        UIStyle.pin(row, in: self)
+    }
+    required init?(coder: NSCoder) { nil }
+
+    func update(snapshot: EngineSnapshot?, speed: AppModel.Traffic, samples: [AppModel.Traffic]) {
+        down.update(snapshot == nil ? nil : UIStyle.rate(speed.down), values: samples.suffix(24).map(\.down))
+        up.update(snapshot == nil ? nil : UIStyle.rate(speed.up), values: samples.suffix(24).map(\.up))
+        active.update(snapshot.map { "\($0.activeCount)" })
+        let node = snapshot?.displayedNode
+        latency.update(node?.delay.map { "\($0) ms" } ?? (node?.tested == true ? "超时" : nil))
+        latency.toolTip = snapshot?.mode == .direct ? "直连模式不经过代理节点" : node?.name
+    }
+}
+
+@MainActor
+private final class Metric: NSView {
+    private let value = UIStyle.label(weight: .semibold)
+    private let spark: Sparkline?
+    private var previous: String?
+
+    init(_ title: String, icon: String, tint: NSColor, trend: Bool = false) {
+        spark = trend ? Sparkline(tint: tint) : nil
+        super.init(frame: .zero)
+        let heading = UIStyle.row([UIStyle.icon(icon, size: 13, color: tint),
+                                   UIStyle.label(title, size: 13, weight: .medium, color: UIStyle.muted)], spacing: 6)
+        if let spark { heading.addArrangedSubview(spark); heading.setCustomSpacing(12, after: heading.arrangedSubviews[1]) }
+        heading.addArrangedSubview(NSView())
+        let body = UIStyle.column([heading, value], spacing: 8)
+        value.heightAnchor.constraint(equalToConstant: 33).isActive = true
+        heading.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        UIStyle.pin(body, in: self)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func update(_ display: String?, values: [Double] = []) {
+        spark?.values = values
+        let text = display ?? "—"
+        guard text != previous else { return }
+        previous = text
+        let parts = text.split(separator: " ", maxSplits: 1)
+        let digits = NSMutableAttributedString(string: String(parts[0]), attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 26, weight: .semibold),
+            .foregroundColor: display == nil ? UIStyle.faint : UIStyle.ink
+        ])
+        if parts.count > 1 {
+            digits.append(NSAttributedString(string: "  " + parts[1], attributes: [
+                .font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: UIStyle.muted
+            ]))
+        }
+        value.attributedStringValue = digits
+        value.setAccessibilityLabel(text)
+    }
+}
+
+@MainActor
+private final class Sparkline: NSView {
+    let tint: NSColor
+    var values = [Double]() { didSet { if oldValue != values { needsDisplay = true } } }
+
+    init(tint: NSColor) {
+        self.tint = tint
+        super.init(frame: .zero)
+        widthAnchor.constraint(equalToConstant: 54).isActive = true
+        heightAnchor.constraint(equalToConstant: 18).isActive = true
+        setAccessibilityElement(false)
+    }
+    required init?(coder: NSCoder) { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard values.count > 1 else { return }
+        let h = (bounds.height - 3) / max(1024, values.max() ?? 0)
+        let w = (bounds.width - 2) / 23
+        let line = NSBezierPath()
+        for (index, value) in values.reversed().enumerated() {
+            let point = NSPoint(x: bounds.maxX - 1 - w * CGFloat(index), y: 1.5 + value * h)
+            if index == 0 { line.move(to: point) } else { line.line(to: point) }
+        }
+        line.lineJoinStyle = .round
+        line.lineWidth = 1.4
+        tint.withAlphaComponent(0.85).setStroke()
+        line.stroke()
+    }
+}
+
+/// Use a compact region code for a leading flag. A regional indicator pair can
+/// render as a missing glyph depending on the system locale. Never send this
+/// display string back to the engine as a node identifier.
+struct NodeLabel {
+    let region: String?
+    let name: String
+
+    init(_ raw: String) {
+        guard let first = raw.first, first.unicodeScalars.count == 2,
+              first.unicodeScalars.allSatisfy({ (0x1F1E6...0x1F1FF).contains($0.value) }) else {
+            region = nil
+            name = raw
+            return
+        }
+        let code = first.unicodeScalars.map { UInt8($0.value - 0x1F1E6 + 65) }
+        let rest = raw.dropFirst().trimmingCharacters(in: .whitespaces)
+        let letters = String(decoding: code, as: UTF8.self)
+        region = rest.isEmpty ? nil : letters
+        name = rest.isEmpty ? letters : rest
+    }
+
+    var title: String { region.map { "\($0)  ·  \(name)" } ?? name }
+}

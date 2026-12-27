@@ -1,0 +1,56 @@
+# Working on Fastway
+
+Fastway is a native macOS proxy client, a Rust forwarding core, and an optional private CONNECT server. Treat network security and performance as release criteria. A faster path must preserve the user's routing choices, authentication, and recovery behavior.
+
+## Find the owner
+
+| Area | Start here |
+| --- | --- |
+| AppKit windows, menu bar, and settings | `Sources/Fastway/` |
+| Profiles, the core process, proxy settings, and TUN sessions | `Sources/FastwayCore/` |
+| Recovery after the app exits | `Sources/FastwayRecovery/`, `Tests/Recovery/` |
+| Profile parsing, subscriptions, routing, and probes | `Core/src/config.rs`, `Core/src/subscription.rs`, `Core/src/state/` |
+| TCP relay, outbound protocols, and control API | `Core/src/proxy.rs`, `Core/src/outbound.rs`, `Core/src/control.rs` |
+| Privileged macOS helper, routes, and DNS | `Tunnel/src/` |
+| Private gateway and device identities | `Server/src/`, `scripts/issue-identity.sh`, `scripts/deploy-server.py`, `deploy/` |
+
+The Swift package and the three Rust crates build separately. Run Cargo inside the relevant crate so rustup reads its toolchain file. Keep all three lockfiles. Change vendored sources only for a specific compatibility need. Preserve their notices and record local changes.
+
+## Protect the network path
+
+- Keep the mixed proxy on loopback. Protect TCP control with its session token and Unix control with restrictive file permissions. These controls protect different endpoints.
+- Preserve TLS 1.3 mutual authentication and server IP verification for `fastway-mtls`. Keep keys out of profiles. Never load a device identity from a subscription.
+- Preserve the server's destination checks after DNS resolution. A certificate error or an authenticated CONNECT denial must not trigger standby. Test expiry on both new and active connections.
+- Respect explicit rules, pinned nodes, and ordered fallback. Do not silently switch to `DIRECT`. A second dial can disclose the destination. Send application bytes only to the winning path and never replay a request.
+- Bound concurrent work, retries, probes, connection pools, and idle time. Document changes to which hosts receive traffic and how to opt out. Do not promise anonymity, uninterrupted access, or protection from bans.
+- Keep profile writes locked and recoverable. Restore only settings owned by the session. Verify TUN routes before publishing DNS and clean up on failure.
+- Use synthetic profiles and loopback peers. Never put a real subscription URL, key, control token, cache, or unredacted network trace in tests, logs, issues, or commits.
+
+## Verify the change
+
+Run commands from the repository root. Start with the affected tests. For a full macOS check, use Swift 6, rustup, OpenSSL 3, and a Python build with TLS 1.3 support.
+
+```sh
+for crate in Core Tunnel Server; do
+    (cd "$crate" && cargo fmt --check &&
+        cargo clippy --locked --all-targets -- -D warnings &&
+        cargo test --locked) || exit 1
+done
+SIGNING_IDENTITY=- ./scripts/build-app.sh release
+(cd Server && cargo build --release --locked)
+export FASTWAY_CORE_EXECUTABLE="$PWD/Core/target/release/fastway-core"
+swift test
+swift test -c release --scratch-path .build/ReleaseTests
+bash Tests/Recovery/test.sh
+python3 -B -c 'import ssl; assert ssl.HAS_TLSv1_3'
+python3 -B -m unittest discover -s Tests/Integration -v
+python3 -B scripts/verify-core.py "$FASTWAY_CORE_EXECUTABLE" --verify-refresh
+```
+
+Set `OPENSSL` to the OpenSSL 3 executable when needed. If the TLS 1.3 check fails, switch to a Python build with TLS 1.3 support. The `OPENSSL` variable does not change Python's SSL library.
+
+Check the test output for skips. The live tests in `SessionTests.swift` and `TunnelIntegrationTests.swift` can change system settings or install a privileged service. Leave their flags unset unless the user requests a live run on an isolated Mac. Server deployment and Pi migration also change real systems.
+
+For a performance change, run the [matching benchmark](docs/benchmarks.md) on release builds with the same workload and network. Record both revisions, successful requests, errors, sample count, median, and spread. Check the actual route and transferred data. Separate local control overhead, loopback forwarding, and real network latency.
+
+Keep [the English README](README.md) and [the Chinese README](README.zh-CN.md) in sync. Update the relevant guides and tests when defaults, supported protocols, traffic destinations, or setup commands change. Match [CI](.github/workflows/verify.yml) and report any checks you could not run.
