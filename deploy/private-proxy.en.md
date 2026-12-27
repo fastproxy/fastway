@@ -46,7 +46,8 @@ sudo install -m 0755 ./fastway-server /usr/local/bin/fastway-hysteria2
 sudo install -m 0644 ./deploy/fastway-hysteria2.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl start fastway-hysteria2.service
-sudo systemctl is-active fastway-server.service fastway-hysteria2.service
+sudo systemctl is-active fastway-server.service
+sudo systemctl is-active fastway-hysteria2.service
 ```
 
 On the Mac, save a separate local file with the same IP and port as your identity. Replace the example address. Keep a single private node and omit standby, providers, passwords and certificate options. Copy your direct routing and preconnection settings if needed.
@@ -55,11 +56,13 @@ On the Mac, save a separate local file with the same IP and port as your identit
 mode: rule
 proxies:
   - {name: Trial, type: fastway-mtls, server: 192.0.2.10, port: 443, network: hysteria2}
+proxy-groups:
+  - {name: AUTO, type: select, proxies: [Trial]}
 rules:
-  - MATCH,Trial
+  - MATCH,AUTO
 ```
 
-Keep the system profile unchanged. Start an isolated core with `fastway-core --config trial.yaml --proxy-port 0` and use the printed loopback port only for test requests. If TUN is already active, bind the test core to its physical uplink and DNS servers with `FASTWAY_TUN_EGRESS` and `FASTWAY_TUN_DNS` to avoid measuring a nested path. Verify the test port with the [exit check](#connect-and-verify). The private trial never retries over TCP or another node. A regular subscription node of type `hysteria2` cannot read the device identity.
+Keep the system profile unchanged. Start an isolated core with `fastway-core --config trial.yaml --proxy-port 0` and use the printed loopback port only for test requests. If TUN is already active, bind the test core to its physical uplink and DNS servers with `FASTWAY_TUN_EGRESS` and `FASTWAY_TUN_DNS` to avoid measuring a nested path. Set `ip` to the expected public exit and `trial_port` to the printed port. Run `python3 -B scripts/verify-private.py "$ip" --port "$trial_port"` from the project root. This checks Cloudflare and a Google or Cloudflare 204 endpoint over HTTP CONNECT and SOCKS5. The private trial creates a manual group if none is present, so it schedules no group probes by default. The private trial never retries over TCP or another node. A regular subscription node of type `hysteria2` cannot read the device identity.
 
 After testing, stop the test core. To start the service at boot, run `sudo systemctl enable fastway-hysteria2.service`. To turn off only the UDP service, run `sudo systemctl disable --now fastway-hysteria2.service`. If you renew certificates later, restart each enabled service to load them. Both transports depend on the same IP. A successful request does not establish long-term availability.
 
@@ -131,7 +134,7 @@ x-fastway-standby:
 
 ## Stop, renew, or recover
 
-On the server, `systemctl disable --now fastway-server` stops current sessions and disables startup. To return to an old profile, disconnect and import that profile. To restore the application files manually, quit Fastway and restore `profile.yaml` and `profile.json` from the same backup.
+On the server, `systemctl disable --now fastway-server` stops TCP sessions and disables TCP startup. If you installed the UDP service, run `systemctl disable --now fastway-hysteria2.service` as well before retiring an identity. Each process holds its own copy of the credentials. To return to an old profile, disconnect and import that profile. To restore the application files manually, quit Fastway and restore `profile.yaml` and `profile.json` from the same backup.
 
 Device certificates last 365 days. The second command returns a nonzero status when the client certificate expires within 30 days.
 

@@ -595,7 +595,8 @@ impl CompiledProfile {
             !profile.proxies.is_empty() || !profile.proxy_providers.is_empty(),
             "profile has no nodes or providers"
         );
-        if profile.proxies.iter().any(Node::private_hysteria2) {
+        let private_hysteria2 = profile.proxies.iter().any(Node::private_hysteria2);
+        if private_hysteria2 {
             ensure!(
                 profile.proxies.len() == 1
                     && profile.proxy_providers.is_empty()
@@ -643,7 +644,12 @@ impl CompiledProfile {
         if profile.proxy_groups.is_empty() {
             profile.proxy_groups.push(GroupConfig {
                 name: "AUTO".into(),
-                kind: "url-test".into(),
+                kind: if private_hysteria2 {
+                    "select"
+                } else {
+                    "url-test"
+                }
+                .into(),
                 proxies: profile.proxies.iter().map(|n| n.name.clone()).collect(),
                 providers: profile.proxy_providers.keys().cloned().collect(),
                 filter: None,
@@ -995,6 +1001,8 @@ mod tests {
     #[test]
     fn private_hysteria2_preserves_rules_but_rejects_alternate_dials() -> Result<()> {
         let private = PRIVATE.replace("port: 443", "port: 443, network: hysteria2");
+        let implicit = CompiledProfile::parse(private.as_bytes())?;
+        assert_eq!(implicit.profile.proxy_groups[0].kind, "select");
         let digest = "1a".repeat(32);
         for source in [
             private.replace(

@@ -77,10 +77,12 @@ fn peer(ip: &str, require_client: bool) -> Result<(Endpoint, Client)> {
     let key = PrivatePkcs8KeyDer::from(gateway.signing_key.serialize_der());
     let mut server = builder.with_single_cert(vec![identity.ca.clone()], key.into())?;
     server.alpn_protocols = vec![b"h3".to_vec()];
-    let endpoint = Endpoint::server(
-        quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(server)?)),
-        "127.0.0.1:0".parse()?,
-    )?;
+    let mut transport = quinn::TransportConfig::default();
+    transport.max_idle_timeout(Some(Duration::from_secs(300).try_into()?));
+    let mut config =
+        quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(server)?));
+    config.transport_config(Arc::new(transport));
+    let endpoint = Endpoint::server(config, "127.0.0.1:0".parse()?)?;
     let remote = SocketAddrV4::new(Ipv4Addr::LOCALHOST, endpoint.local_addr()?.port());
     Ok((endpoint, Client::new(remote, identity)?))
 }
@@ -266,5 +268,41 @@ async fn requires_client_certificate_request_and_positive_tcp_only_auth() -> Res
         assert!(matches!(first, Err(Failure::Quic)));
         assert!(matches!(second, Err(Failure::Quic)));
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_quiet_stream_can_still_receive_the_next_reply() -> Result<()> {
+    let (endpoint, client) = peer("127.0.0.1", true)?;
+    let gateway = async {
+        let (connection, _h3) = authenticate(&endpoint, 233, false).await?;
+        let (mut send, mut recv) = request(&connection, "waiting.test:443").await?;
+        send.write_all(&[0, 0, 0]).await?;
+        assert_eq!(recv.read_to_end(8).await?, b"wait");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(45)).await;
+        tokio::time::resume();
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        send.write_all(b"reply").await?;
+        send.finish()?;
+        connection.closed().await;
+        Ok::<_, anyhow::Error>(())
+    };
+    let device = async move {
+        let dialer = Arc::new(TransportDialer::system()?);
+        let target = Destination::new("waiting.test", 443)?;
+        let mut stream = client.connect(&target, &dialer, &mut false).await?;
+        stream.write_all(b"wait").await?;
+        stream.shutdown().await?;
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await?;
+        assert_eq!(response, b"reply");
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(Duration::from_secs(52), async {
+        tokio::try_join!(gateway, device)
+    })
+    .await??;
     Ok(())
 }

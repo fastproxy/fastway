@@ -126,6 +126,7 @@ impl Client {
             fingerprint: None,
         };
         let mut config = HysteriaConfig::new(self.remote.into(), tls, "fastway-mtls".into());
+        config.quic.max_idle_timeout = Duration::from_secs(300);
         config.limits.max_tcp_streams = 64;
         config.limits.operation_timeout = CONNECT;
         let client = HysteriaClient::connect(config, &connector)

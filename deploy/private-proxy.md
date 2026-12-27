@@ -46,7 +46,8 @@ sudo install -m 0755 ./fastway-server /usr/local/bin/fastway-hysteria2
 sudo install -m 0644 ./deploy/fastway-hysteria2.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl start fastway-hysteria2.service
-sudo systemctl is-active fastway-server.service fastway-hysteria2.service
+sudo systemctl is-active fastway-server.service
+sudo systemctl is-active fastway-hysteria2.service
 ```
 
 在 Mac 上另存一份本地配置，示例地址和端口改成现有设备身份对应的值。只留一个私人节点，省略备用、订阅源、密码和证书选项。可复制原来的直连和预连接开关。
@@ -55,11 +56,13 @@ sudo systemctl is-active fastway-server.service fastway-hysteria2.service
 mode: rule
 proxies:
   - {name: Trial, type: fastway-mtls, server: 192.0.2.10, port: 443, network: hysteria2}
+proxy-groups:
+  - {name: AUTO, type: select, proxies: [Trial]}
 rules:
-  - MATCH,Trial
+  - MATCH,AUTO
 ```
 
-保持系统配置不变。用 `fastway-core --config trial.yaml --proxy-port 0` 启动独立内核，只让测试请求使用它打印的本机端口。若已启用 TUN，用 `FASTWAY_TUN_EGRESS` 和 `FASTWAY_TUN_DNS` 指定物理网卡和该网卡的 DNS 服务器，避免测试流量嵌套经过另一条线路。对测试端口做[出口验证](#连接和验证)。私人测试节点失败后不会重试 TCP 或切到其他节点。订阅里的普通 `type: hysteria2` 节点无法读取设备身份。
+保持系统配置不变。用 `fastway-core --config trial.yaml --proxy-port 0` 启动独立内核，只让测试请求使用它打印的本机端口。若已启用 TUN，用 `FASTWAY_TUN_EGRESS` 和 `FASTWAY_TUN_DNS` 指定物理网卡和该网卡的 DNS 服务器，避免测试流量嵌套经过另一条线路。把 `ip` 设为预期出口地址，`trial_port` 设为刚打印的端口。在项目根目录运行 `python3 -B scripts/verify-private.py "$ip" --port "$trial_port"`。它使用 HTTP CONNECT 和 SOCKS5 访问 Cloudflare，再向 Google 或 Cloudflare 请求 204 响应。私人测试配置省略策略组时默认使用手动选择，不安排定时测速。私人测试节点失败后不会重试 TCP 或切到其他节点。订阅里的普通 `type: hysteria2` 节点无法读取设备身份。
 
 测试后退出独立内核。要让服务随服务器启动，执行 `sudo systemctl enable fastway-hysteria2.service`。若只想停用 UDP 服务，执行 `sudo systemctl disable --now fastway-hysteria2.service`。将来换证后，分别重启已启用的服务才能加载新证书。两种传输共用一个 IP，一次请求成功无法证明长期可用。
 
@@ -127,7 +130,7 @@ python3 -B scripts/verify-private.py "$ip" --port 7890
 
 ## 停用、换证和恢复
 
-在服务器执行 `systemctl disable --now fastway-server` 可立即断开现有会话并停止开机启动。需要恢复旧网络时，先断开 Fastway，再导入原配置。使用备份恢复时，`profile.yaml` 与 `profile.json` 必须来自同一份备份，完全退出应用后才可还原。
+在服务器执行 `systemctl disable --now fastway-server` 可立即断开 TCP 会话并停止 TCP 服务的开机启动。若装过 UDP 服务，停用旧身份前还要执行 `systemctl disable --now fastway-hysteria2.service`。两个进程各自持有已加载的凭据。需要恢复旧网络时，先断开 Fastway，再导入原配置。使用备份恢复时，`profile.yaml` 与 `profile.json` 必须来自同一份备份，完全退出应用后才可还原。
 
 证书有效期为 365 天。可用以下命令检查到期时间，第二条在到期前 30 天内返回非零退出码。
 
