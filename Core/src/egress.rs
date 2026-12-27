@@ -40,7 +40,7 @@ pub struct PhysicalNetwork {
 }
 
 pub struct Egress {
-    pub dialer: TransportDialer,
+    pub dialer: Arc<TransportDialer>,
     pub resolver: Arc<CachingDnsResolver>,
     pub client: reqwest::Client,
 }
@@ -100,7 +100,7 @@ pub fn configure(network: Option<PhysicalNetwork>) -> Result<Egress> {
         http = http.dns_resolver(Arc::new(HttpDns(cache.clone())));
     }
     Ok(Egress {
-        dialer,
+        dialer: Arc::new(dialer),
         resolver: cache,
         client: http
             .no_proxy()

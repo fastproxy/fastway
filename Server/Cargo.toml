@@ -7,6 +7,9 @@ rust-version = "1.96"
 
 [dependencies]
 anyhow = "1"
+bytes = "1"
+h2 = "0.4"
+http = "1"
 httparse = "1"
 nix = { version = "0.31", features = ["net", "user"] }
 rustls = { version = "=0.23.40", default-features = false, features = ["ring", "std"] }

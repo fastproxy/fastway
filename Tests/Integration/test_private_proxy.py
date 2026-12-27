@@ -60,7 +60,7 @@ class Peer(socketserver.BaseRequestHandler):
 
 
 @unittest.skipUnless(ssl.HAS_TLSv1_3, "Python linked with TLS 1.3 is required")
-class PrivateProxy(unittest.TestCase):
+class GatewayTestCase(unittest.TestCase):
     def setUp(self):
         self.ctx = contextlib.ExitStack()
         self.addCleanup(self.ctx.close)
@@ -68,6 +68,33 @@ class PrivateProxy(unittest.TestCase):
         self.pair = issue(self.root / "primary")
         self.ctx.enter_context(patch.dict(os.environ, HOME=str(self.root)))
 
+    def start_server(self):
+        with socket.socket() as probe:
+            probe.bind((LOCAL, 0))
+            port = probe.getsockname()[1]
+        command = [SERVER, "--listen", f"{LOCAL}:{port}",
+                   "--credentials-dir", self.pair / "server"]
+        key = self.pair / "server/server.key"
+        key.chmod(0o644)
+        bad = subprocess.run(command, timeout=3, capture_output=True)
+        self.assertNotEqual(bad.returncode, 0)
+        key.chmod(0o400)
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        def stop():
+            process.terminate()
+            self.assertEqual(process.communicate(timeout=5), (b"", b""))
+        self.ctx.callback(stop)
+        for _ in range(100):
+            self.assertIsNone(process.poll())
+            try:
+                with verify.dial(port):
+                    return port
+            except ConnectionRefusedError:
+                time.sleep(0.02)
+        self.fail("server never accepted a local connection")
+
+
+class PrivateProxy(GatewayTestCase):
     def engine(self, port, preconnect=False):
         endpoint = self.root / ".fastway/identities" / f"{LOCAL}-{port}"
         shutil.copytree(self.pair / "client", endpoint)
@@ -183,31 +210,6 @@ class PrivateProxy(unittest.TestCase):
         provider = Engine(self.root, {"proxy-providers": {"feed": by_file("feed")}},
                           {"feed": [node]})
         self.assertNotEqual(provider.check(), 0)
-
-    def start_server(self):
-        with socket.socket() as probe:
-            probe.bind((LOCAL, 0))
-            port = probe.getsockname()[1]
-        command = [SERVER, "--listen", f"{LOCAL}:{port}",
-                   "--credentials-dir", self.pair / "server"]
-        key = self.pair / "server/server.key"
-        key.chmod(0o644)
-        bad = subprocess.run(command, timeout=3, capture_output=True)
-        self.assertNotEqual(bad.returncode, 0)
-        key.chmod(0o400)
-        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        def stop():
-            process.terminate()
-            self.assertEqual(process.communicate(timeout=5), (b"", b""))
-        self.ctx.callback(stop)
-        for _ in range(100):
-            self.assertIsNone(process.poll())
-            try:
-                with verify.dial(port):
-                    return port
-            except ConnectionRefusedError:
-                time.sleep(0.02)
-        self.fail("server never accepted a local connection")
 
     def test_real_server_authentication_and_destination_policy(self):
         port = self.start_server()

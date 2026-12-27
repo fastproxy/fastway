@@ -107,6 +107,16 @@ class PrivateStandby(unittest.TestCase):
         conn.close()
         self.assertNotIn("200 OK", header)
 
+    def test_h2_pre_auth_outage_still_prefers_recovered_gateway_for_new_requests(self):
+        self.profile["proxies"][0]["network"] = "h2"
+        self.profile["x-fastway-domestic-direct"] = True
+        self.start()
+        self.open(b"A").close()
+        self.restore_primary()
+        self.open(b"P").close()
+        self.assertEqual(len(self.first.hits), 1)
+        self.assertFalse(self.second.hits)
+
     def test_recovers_primary_for_new_requests_while_old_connection_stays_on_backup(self):
         engine = self.start()
         before = engine.status()

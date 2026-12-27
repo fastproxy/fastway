@@ -11,6 +11,8 @@ use tokio::{
 
 use crate::target::Target;
 
+pub mod multiplex;
+
 const HEADER: Duration = Duration::from_secs(5);
 const DIAL: Duration = Duration::from_secs(5);
 const IDLE: Duration = Duration::from_secs(300);
@@ -119,6 +121,13 @@ async fn relay(
         tokio::try_join!(forward(ar, bw, &progress), forward(br, aw, &progress))?;
         Ok(())
     };
+    with_idle(copy, &progress).await
+}
+
+async fn with_idle(
+    copy: impl Future<Output = io::Result<()>>,
+    progress: &Notify,
+) -> io::Result<()> {
     tokio::pin!(copy);
     loop {
         tokio::select! {

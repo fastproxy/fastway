@@ -41,7 +41,9 @@ jobs:
         run: |
           export OPENSSL="$(brew --prefix openssl@3)/bin/openssl"
           (cd Server && cargo build --locked --release)
+          python3 -m pip install 'h2==4.3.0'
           python3 -B Tests/Integration/test_private_proxy.py -v
+          python3 -B Tests/Integration/test_private_h2.py -v
           python3 -B Tests/Integration/test_private_standby.py -v
 
   linux:
@@ -53,6 +55,9 @@ jobs:
         run: |
           for script in scripts/*.sh Tests/Recovery/test.sh; do bash -n "$script"; done
           python3 -B Tests/Integration/test_pi.py -v
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Exercise Linux relays and control API on loopback
         run: |
           (cd Core && cargo build --locked --release)
@@ -60,7 +65,9 @@ jobs:
           python3 -B scripts/verify-core.py Core/target/release/fastway-core
           python3 -B Tests/Integration/test_core.py -v
           python3 -B Tests/Integration/test_failover.py -v
+          python3 -m pip install 'h2==4.3.0'
           python3 -B Tests/Integration/test_private_proxy.py -v
+          python3 -B Tests/Integration/test_private_h2.py -v
           python3 -B Tests/Integration/test_private_standby.py -v
 
   arm64:

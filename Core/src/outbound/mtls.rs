@@ -1,3 +1,5 @@
+pub(super) mod multiplex;
+
 use std::{
     fs::{self, File},
     io::ErrorKind,
@@ -23,7 +25,7 @@ use xray_transport::{DnsResolver, TransportDialer, TransportError};
 
 use super::{BoxStream, Destination, Node, dial_direct};
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, thiserror::Error, PartialEq, Eq)]
 pub(crate) enum Failure {
     #[error("private transport unreachable")]
     Unreachable,
@@ -50,10 +52,16 @@ pub(crate) struct Client {
     address: Destination,
     server_name: ServerName<'static>,
     tls: TlsConnector,
+    pool: Option<Box<multiplex::Pool>>,
 }
 
 impl Client {
     pub(super) fn load(node: &Node) -> Result<Self> {
+        let multiplex = match node.network.as_deref() {
+            None | Some("tcp" | "raw") => false,
+            Some("h2") => true,
+            Some(_) => anyhow::bail!("unsupported private transport"),
+        };
         let ip: Ipv4Addr = node.server.parse()?;
         let address = Destination::new(&node.server, node.port)?;
         ensure!(
@@ -77,7 +85,11 @@ impl Client {
             .with_root_certificates(roots)
             .with_client_auth_cert(vec![cert], key.into())?;
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        if multiplex {
+            config.alpn_protocols.insert(0, b"h2".to_vec());
+        }
         Ok(Self {
+            pool: multiplex.then(Box::default),
             address,
             server_name: ServerName::IpAddress(ip.into()),
             tls: TlsConnector::from(Arc::new(config)),
@@ -87,13 +99,32 @@ impl Client {
     pub(crate) async fn connect(
         &self,
         target: &Destination,
-        dialer: &TransportDialer,
+        dialer: &Arc<TransportDialer>,
         resolver: &dyn DnsResolver,
         auth_budget: Option<Duration>,
     ) -> Result<BoxStream, Failure> {
         if !matches!(target.port, 80 | 443) || target.ip.is_some_and(|ip| ip.is_ipv6()) {
             return Err(Failure::Rejected);
         }
+        if let Some(pool) = &self.pool {
+            return pool.open(self, target, dialer, resolver, auth_budget).await;
+        }
+        let (tls, deadline) = self.authenticate(dialer, resolver, auth_budget).await?;
+        http1(tls, target, deadline).await
+    }
+
+    async fn authenticate(
+        &self,
+        dialer: &TransportDialer,
+        resolver: &dyn DnsResolver,
+        auth_budget: Option<Duration>,
+    ) -> Result<
+        (
+            tokio_rustls::client::TlsStream<tokio::net::TcpStream>,
+            Instant,
+        ),
+        Failure,
+    > {
         let authenticate = async {
             let socket = dial_direct(&self.address, dialer, resolver)
                 .await
@@ -109,16 +140,23 @@ impl Client {
                 .map_err(|e| Failure::transport(e.kind()))?;
             Ok((tls, deadline))
         };
-        let (tls, deadline) = match auth_budget {
+        match auth_budget {
             Some(budget) => tokio::time::timeout(budget, authenticate)
                 .await
-                .map_err(|_| Failure::Unreachable)??,
-            None => authenticate.await?,
-        };
-        match timeout_at(deadline, establish(tls, target)).await {
-            Ok(Ok(stream)) => Ok(Box::new(stream)),
-            _ => Err(Failure::Rejected),
+                .map_err(|_| Failure::Unreachable)?,
+            None => authenticate.await,
         }
+    }
+}
+
+async fn http1(
+    tls: tokio_rustls::client::TlsStream<tokio::net::TcpStream>,
+    target: &Destination,
+    deadline: Instant,
+) -> Result<BoxStream, Failure> {
+    match timeout_at(deadline, establish(tls, target)).await {
+        Ok(Ok(stream)) => Ok(Box::new(stream)),
+        _ => Err(Failure::Rejected),
     }
 }
 
@@ -207,6 +245,7 @@ mod tests {
                 .with_root_certificates(RootCertStore::empty())
                 .with_no_client_auth();
             Ok(Self::FastwayMtls(Client {
+                pool: None,
                 address: Destination::new("127.0.0.1", port)?,
                 server_name: ServerName::IpAddress(Ipv4Addr::LOCALHOST.into()),
                 tls: TlsConnector::from(Arc::new(config)),

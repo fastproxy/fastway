@@ -81,7 +81,7 @@ fn acceptor(dir: &Path) -> Result<TlsAcceptor> {
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_client_cert_verifier(verifier)
         .with_single_cert(vec![cert], key.into())?;
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     config.send_tls13_tickets = 0;
     Ok(TlsAcceptor::from(Arc::new(config)))
 }
@@ -112,6 +112,7 @@ async fn run() -> Result<()> {
             continue;
         };
         let tls = tls.clone();
+        let sessions = sessions.clone();
         tokio::spawn(async move {
             let _session = session;
             let _ = stream.set_nodelay(true);
@@ -119,7 +120,15 @@ async fn run() -> Result<()> {
                 return;
             };
             drop(handshake);
-            let _ = tunnel::serve(client).await;
+            match client.get_ref().1.alpn_protocol() {
+                Some(b"h2") => {
+                    let _ = tunnel::multiplex::serve(client, sessions).await;
+                }
+                Some(b"http/1.1") | None => {
+                    let _ = tunnel::serve(client).await;
+                }
+                Some(_) => (),
+            }
         });
     }
 }

@@ -30,16 +30,20 @@ use xray_transport::{BoxedTransportStream, DnsResolver, TransportDialer};
 
 use crate::config::Node;
 
-pub trait Stream: AsyncRead + AsyncWrite + Send + Unpin {
+pub trait Stream: AsyncRead + AsyncWrite + Send + Unpin + std::any::Any {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin + 'static> Stream for T {}
+
+impl dyn Stream {
+    pub fn private_h2(&self) -> bool {
+        (self as &dyn std::any::Any).is::<mtls::multiplex::Tunnel>()
+    }
+
     #[cfg(target_os = "linux")]
-    fn raw_tcp(&self) -> Option<&TcpStream>;
-}
-impl<T: AsyncRead + AsyncWrite + Send + Unpin + 'static> Stream for T {
-    #[cfg(target_os = "linux")]
-    fn raw_tcp(&self) -> Option<&TcpStream> {
+    pub fn raw_tcp(&self) -> Option<&TcpStream> {
         (self as &dyn std::any::Any).downcast_ref()
     }
 }
+
 pub type BoxStream = Box<dyn Stream>;
 
 #[derive(Clone)]
@@ -163,7 +167,7 @@ impl Connector {
     pub async fn connect(
         &self,
         destination: &Destination,
-        dialer: &TransportDialer,
+        dialer: &Arc<TransportDialer>,
         resolver: &dyn DnsResolver,
     ) -> Result<BoxStream> {
         let stream: BoxStream = match self {

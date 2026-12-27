@@ -298,7 +298,7 @@ impl State {
 
         let trace = trace.map(|mut trace| {
             let picked = picked.map_or("DIRECT", |node| node.key.name.as_ref());
-            trace.multiplexed = multiplexed;
+            trace.multiplexed = multiplexed || stream.private_h2();
             trace.preconnected = preconnected;
             if standby.is_some() {
                 trace.chain[0] = picked.to_owned();

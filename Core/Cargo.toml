@@ -12,6 +12,7 @@ axum = "0.8"
 bytes = "1"
 fancy-regex = "0.18"
 futures-util = "0.3"
+h2 = "0.4"
 http = "1"
 httparse = "1"
 http-body-util = "0.1"
@@ -42,6 +43,9 @@ xray-core-rs = { git = "https://github.com/aimalygin/xray-rust", rev = "5696d020
 xray-proxy = { git = "https://github.com/aimalygin/xray-rust", rev = "5696d0200062797924f8c469d39d656a34c3bbbf" }
 xray-routing = { git = "https://github.com/aimalygin/xray-rust", rev = "5696d0200062797924f8c469d39d656a34c3bbbf" }
 xray-transport = { git = "https://github.com/aimalygin/xray-rust", rev = "5696d0200062797924f8c469d39d656a34c3bbbf" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 
 [profile.release]
 lto = "thin"
