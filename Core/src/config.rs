@@ -1002,7 +1002,7 @@ mod tests {
     fn private_hysteria2_preserves_rules_but_rejects_alternate_dials() -> Result<()> {
         let private = PRIVATE.replace("port: 443", "port: 443, network: hysteria2");
         let implicit = CompiledProfile::parse(private.as_bytes())?;
-        assert_eq!(implicit.profile.proxy_groups[0].kind, "select");
+        assert_eq!(implicit.groups[0].config.kind, "select");
         let digest = "1a".repeat(32);
         for source in [
             private.replace(
