@@ -7,6 +7,7 @@ use std::{
 };
 
 use bytes::Bytes;
+use futures_util::FutureExt;
 use h2::{RecvStream, SendStream, client};
 use http::{Request, StatusCode, Version};
 use tokio::{
@@ -84,8 +85,7 @@ impl Cache {
                 ..Self::default()
             };
         }
-        self.parents
-            .retain(|s| !s.driver.is_finished() && !s.slots.is_closed());
+        self.parents.retain(|session| session.accepting());
         if let Some(parent) = self.least_busy() {
             let free = parent.slots.available_permits();
             if self.parents.is_full() || STREAMS - free < GROW_AT || (!can_start && free > 0) {
@@ -193,6 +193,13 @@ struct Session {
 }
 
 impl Session {
+    fn accepting(&self) -> bool {
+        // GOAWAY stops new streams even while the driver drains existing ones.
+        !self.driver.is_finished()
+            && !self.slots.is_closed()
+            && !matches!(self.sender.clone().ready().now_or_never(), Some(Err(_)))
+    }
+
     async fn start(
         socket: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
     ) -> Result<Arc<Self>, h2::Error> {
@@ -247,8 +254,6 @@ impl Session {
     }
 }
 
-// Every opening or active child owns the driver, even after the pool
-// retires this network or the profile is replaced.
 struct Lease {
     _permit: OwnedSemaphorePermit,
     session: Arc<Session>,

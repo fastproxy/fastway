@@ -13,6 +13,7 @@ try:
     import h2.config
     import h2.connection
     import h2.events
+    from hyperframe.frame import GoAwayFrame
     import h2.exceptions
 except ImportError:
     h2 = None
@@ -56,6 +57,10 @@ class MultiplexPeer(socketserver.BaseRequestHandler):
                     self.server.hits.append(authority)
                     status = self.server.responses.get(authority, "200")
                     conn.send_headers(event.stream_id, [(":status", status)], end_stream=status != "200")
+                    if authority == "drain.example.com:443":
+                        frame = GoAwayFrame(0, last_stream_id=event.stream_id, error_code=0)
+                        sock.sendall(conn.data_to_send() + frame.serialize())
+                        conn.send_data(event.stream_id, b"drain")
                 elif isinstance(event, h2.events.DataReceived):
                     conn.acknowledge_received_data(event.flow_controlled_length, event.stream_id)
                     if targets[event.stream_id] == "reset.example.com:443":
@@ -182,6 +187,18 @@ class PrivateH2(GatewayTestCase):
     def test_server_certificate_failure_never_reaches_standby(self):
         self.peer(wrong_cert=True)
         self.refused("origin.example.com:443")
+
+    def test_goaway_retires_a_parent_while_existing_streams_finish(self):
+        peer = self.peer()
+        old = self.open("drain.example.com:443")
+        self.assertEqual(verify.receive(old, 5), b"drain")
+        fresh = self.open("next.example.com:443")
+        for sock in (old, fresh):
+            sock.sendall(b"after")
+            self.assertEqual(verify.receive(sock, 5), b"after")
+        self.assertEqual(peer.protocols, ["h2", "h2"])
+        self.assertEqual(peer.hits, ["drain.example.com:443", "next.example.com:443"])
+        self.assertFalse(self.backup.hits)
 
     def test_reset_does_not_replay_or_end_another_stream(self):
         peer = self.peer()
