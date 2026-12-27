@@ -29,6 +29,8 @@ pub struct Profile {
     pub mode: Mode,
     #[serde(default)]
     x_fastway_optimized: bool,
+    #[serde(default)]
+    x_fastway_domestic_direct: bool,
     pub x_fastway_mux: Option<bool>,
     pub x_fastway_preconnect: Option<bool>,
     pub x_fastway_standby: Option<StandbyPolicy>,
@@ -201,7 +203,78 @@ const DIRECT_DOMAINS: &[&str] = &[
     "zhimg.com",
 ];
 
+const PRIVATE_DIRECT_DOMAINS: &[&str] = &[
+    "中国",
+    "xn--fiqs8s",
+    "1688.com",
+    "36kr.com",
+    "amap.com",
+    "b23.tv",
+    "chat.deepseek.com",
+    "ctrip.com",
+    "dianping.com",
+    "dingtalk.com",
+    "doubao.com",
+    "douyu.com",
+    "eastmoney.com",
+    "ele.me",
+    "huya.com",
+    "jianshu.com",
+    "kugou.com",
+    "kuaishou.com",
+    "maoyan.com",
+    "mgtv.com",
+    "pinduoduo.com",
+    "qunar.com",
+    "smzdm.com",
+    "so.com",
+    "sogou.com",
+    "sspai.com",
+    "tongyi.aliyun.com",
+    "vip.com",
+    "ximalaya.com",
+    "youdao.com",
+    "yuque.com",
+    "zhipin.com",
+];
+
 impl Profile {
+    fn add_domestic_routes(&mut self) -> Result<()> {
+        let primary = match self.proxies.as_slice() {
+            [node] if node.uses_local_identity() && self.proxy_providers.is_empty() => &node.name,
+            _ => bail!("domestic direct requires one private proxy"),
+        };
+        let index = self.rules.len() - 1;
+        let fields = split_fields(&self.rules[index])?;
+        let ["MATCH", target] = fields.as_slice() else {
+            bail!("domestic direct requires a final MATCH");
+        };
+        ensure!(
+            *target == primary
+                || self.proxy_groups.iter().any(|group| {
+                    group.name == *target
+                        && group.proxies == [primary.as_str()]
+                        && group.empty_fallback.is_none()
+                }),
+            "domestic direct requires a final MATCH to the private proxy"
+        );
+        let mut suffixes = HashSet::new();
+        for source in &self.rules[..index] {
+            if let ["DOMAIN-SUFFIX", domain, ..] = split_fields(source)?.as_slice() {
+                suffixes.insert(domain.trim_end_matches('.').to_ascii_lowercase());
+            }
+        }
+        self.rules.splice(
+            index..index,
+            DIRECT_DOMAINS
+                .iter()
+                .chain(PRIVATE_DIRECT_DOMAINS)
+                .filter(|&&domain| suffixes.insert(domain.to_owned()))
+                .map(|domain| format!("DOMAIN-SUFFIX,{domain},DIRECT")),
+        );
+        Ok(())
+    }
+
     fn optimize_routes(&mut self, implicit_rules: bool) {
         let index = self.rules.len() - 1;
         if implicit_rules
@@ -243,10 +316,12 @@ impl Profile {
             group.service_checks = true;
         }
         let index = self.rules.len() - 1;
-        if matches!(
-            split_fields(&self.rules[index]).as_deref(),
-            Ok(["MATCH", "AUTO"])
-        ) && self.proxy_groups.iter().any(|g| g.name == "AUTO")
+        if !self.x_fastway_domestic_direct
+            && matches!(
+                split_fields(&self.rules[index]).as_deref(),
+                Ok(["MATCH", "AUTO"])
+            )
+            && self.proxy_groups.iter().any(|g| g.name == "AUTO")
         {
             self.rules.splice(
                 index..index,
@@ -376,6 +451,9 @@ impl CompiledProfile {
         }
         if profile.x_fastway_optimized && profile.x_fastway_standby.is_none() {
             profile.optimize_routes(implicit_rules);
+        }
+        if profile.x_fastway_domestic_direct {
+            profile.add_domestic_routes()?;
         }
         let mut groups = Vec::new();
         for group in std::mem::take(&mut profile.proxy_groups) {
@@ -696,6 +774,111 @@ mod tests {
             .find(|r| r.matches(host, 443, None, &[]))
             .unwrap()
             .target
+    }
+
+    const PRIVATE: &str =
+        "proxies: [{name: Private, type: fastway-mtls, server: 127.0.0.1, port: 443}]";
+
+    #[test]
+    fn domestic_direct_is_opt_in_with_or_without_standby() {
+        let key = "1a".repeat(32);
+        let standby =
+            format!("x-fastway-standby: {{cache: {key}, sha256: {key}, until: 123, indices: [0]}}");
+        for policy in ["", standby.as_str()] {
+            let parse = |options: &str| {
+                CompiledProfile::parse(format!("{PRIVATE}\n{policy}\n{options}").as_bytes())
+                    .unwrap()
+            };
+            for options in ["", "x-fastway-domestic-direct: false"] {
+                assert_eq!(target(&parse(options), "www.baidu.com"), "AUTO");
+            }
+            let config = parse("x-fastway-domestic-direct: true");
+            assert_eq!(
+                config.profile.x_fastway_standby.is_some(),
+                !policy.is_empty()
+            );
+            assert!(!config.rules.iter().any(Rule::needs_resolution));
+            for host in [
+                "example.cn",
+                "example.中国",
+                "example.xn--fiqs8s",
+                "baidu.com",
+                "www.sogou.com",
+                "bilibili.com",
+                "pinduoduo.com",
+                "dingtalk.com",
+                "doubao.com",
+            ] {
+                assert_eq!(target(&config, host), "DIRECT", "{host}");
+            }
+            for host in [
+                "notdoubao.com",
+                "doubao.com.example",
+                "mycn",
+                "example.cn.net",
+                "example.hk",
+                "example.tw",
+                "chatgpt.com",
+                "api.openai.com",
+                "other.aliyun.com",
+                "192.0.2.1",
+            ] {
+                assert_eq!(target(&config, host), "AUTO", "{host}");
+            }
+        }
+    }
+
+    #[test]
+    fn domestic_direct_preserves_earlier_rules_and_deduplicates_suffixes() {
+        for fallback in ["AUTO", "Private", "Custom"] {
+            let source = format!(
+                "{PRIVATE}
+x-fastway-optimized: true
+x-fastway-domestic-direct: true
+proxy-groups:
+  - {{name: AUTO, type: select, proxies: [Private]}}
+  - {{name: Custom, type: select, proxies: [Private]}}
+rules: ['DOMAIN,blocked.cn,REJECT', 'DOMAIN-SUFFIX, BAIDU.COM.,Private', 'MATCH, {fallback}']"
+            );
+            let config = CompiledProfile::parse(source.as_bytes()).unwrap();
+            assert_eq!(target(&config, "blocked.cn"), "REJECT");
+            assert_eq!(target(&config, "www.baidu.com"), "Private");
+            assert_eq!(target(&config, "jd.com"), "DIRECT");
+            assert_eq!(target(&config, "example.org"), fallback);
+            assert_eq!(config.profile.rules.len(), config.rules.len());
+            assert_eq!(
+                config.rules.len(),
+                DIRECT_DOMAINS.len() + PRIVATE_DIRECT_DOMAINS.len() + 2
+            );
+        }
+    }
+
+    #[test]
+    fn domestic_direct_rejects_invalid_options_and_nonprivate_fallbacks() {
+        let enabled = format!("{PRIVATE}\nx-fastway-domestic-direct: true");
+        for source in [
+            enabled.replace("true", "'true'"),
+            enabled.replace("fastway-mtls", "http"),
+            enabled.replace(
+                "}]",
+                "}, {name: Other, type: http, server: localhost, port: 80}]",
+            ),
+            format!("{enabled}\nproxy-providers: {{p: {{type: file, path: nodes.yml}}}}"),
+            format!("{enabled}\nrules: ['MATCH,REJECT']"),
+            format!("{enabled}\nrules: ['MATCH,DIRECT']"),
+            format!("{enabled}\nrules: ['DOMAIN,example.org,Private']"),
+            format!(
+                "{enabled}\nproxy-groups: [{{name: AUTO, type: select, proxies: [Private, DIRECT]}}]"
+            ),
+            format!(
+                "{enabled}\nproxy-groups: [{{name: AUTO, type: select, proxies: [Private], empty-fallback: DIRECT}}]"
+            ),
+        ] {
+            assert!(
+                CompiledProfile::parse(source.as_bytes()).is_err(),
+                "{source}"
+            );
+        }
     }
 
     #[test]
