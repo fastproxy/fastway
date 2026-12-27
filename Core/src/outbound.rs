@@ -287,7 +287,9 @@ impl Connector {
     ) -> Result<BoxStream> {
         let stream: BoxStream = match self {
             Self::FastwayMtls(client) => {
-                return Ok(client.connect(destination, dialer, resolver, None).await?);
+                return Ok(client
+                    .connect(destination, dialer, resolver, None, &mut false)
+                    .await?);
             }
             Self::Mux(pool) => return pool.connect(destination, dialer, resolver).await,
             Self::AnyTls(client) => return client.connect(destination, dialer, resolver).await,

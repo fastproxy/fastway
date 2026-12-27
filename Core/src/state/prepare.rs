@@ -34,6 +34,7 @@ struct State {
     ready: Option<(BoxStream, Instant)>,
     last_reply: Option<Instant>,
     sparse_gap: Option<Duration>,
+    private_expiries: u8,
     wake: Option<oneshot::Sender<()>>,
     sparse_checkout: Option<Instant>,
 }
@@ -54,6 +55,17 @@ impl State {
                 (combined_gap - idle) / 2
             }
             _ => Duration::ZERO,
+        }
+    }
+
+    fn plan_refill(&mut self, now: Instant, idle: Duration) -> Option<Duration> {
+        let burst = self.last_reply.is_some_and(|last| now - last <= idle);
+        let delay = self.refill_delay(now, idle);
+        match self.private_expiries {
+            0 | 1 => Some(delay),
+            2 if !delay.is_zero() => Some(delay),
+            _ if burst => Some(Duration::ZERO),
+            _ => None,
         }
     }
 
@@ -121,13 +133,19 @@ impl Slot {
         })
     }
 
+    fn record_expiry(&self, state: &mut State) {
+        if self.node.kind == "fastway-mtls" {
+            state.private_expiries = state.private_expiries.saturating_add(1);
+        }
+    }
+
     fn take(
         &self,
         sparse_checkout: Option<Instant>,
         mux: Option<&Arc<MuxConnector>>,
     ) -> Option<BoxStream> {
+        let mut state = self.state.lock().unwrap();
         let (mut stream, deadline) = {
-            let mut state = self.state.lock().unwrap();
             if state.mux.as_ref().map(Weak::as_ptr) != mux.map(Arc::as_ptr)
                 || mux.is_some_and(|pool| !pool.healthy())
             {
@@ -152,11 +170,16 @@ impl Slot {
             }
             ready?
         };
-        // Before client TLS, even a single unsolicited byte, EOF or error
-        // makes the stream unusable. Never wait on a speculative socket.
-        if Instant::now() >= deadline || stream.read(&mut [0]).now_or_never().is_some() {
+        if Instant::now() >= deadline {
+            self.record_expiry(&mut state);
             return None;
         }
+        // Before client TLS, even a single unsolicited byte, EOF or error
+        // makes the stream unusable. Never wait on a speculative socket.
+        if stream.read(&mut [0]).now_or_never().is_some() {
+            return None;
+        }
+        state.private_expiries = 0;
         Some(stream)
     }
 }
@@ -196,7 +219,9 @@ impl Refill {
         let sparse_only = self.sparse_checkout.is_some();
         let idle = slot.idle();
         let now = Instant::now();
-        let delay = state.refill_delay(now, idle);
+        let Some(delay) = state.plan_refill(now, idle) else {
+            return;
+        };
         if sparse_only && delay.is_zero() {
             state.cancel_refill();
             return;
@@ -235,8 +260,8 @@ impl Refill {
             sleep_until(deadline).await;
             if let Some(slot) = self.slot.upgrade() {
                 let mut state = slot.state.lock().unwrap();
-                if state.owns_refill() {
-                    state.ready = None;
+                if state.owns_refill() && state.ready.take().is_some() {
+                    slot.record_expiry(&mut state);
                 }
             }
         })));
@@ -246,7 +271,7 @@ impl Refill {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncWriteExt, duplex};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex};
 
     #[test]
     fn only_repeated_similar_sparse_gaps_defer_a_refill() {
@@ -278,6 +303,114 @@ mod tests {
             egress: Arc::new(crate::egress::configure(None)?),
             state: Mutex::default(),
         }))
+    }
+
+    fn http_slot_with_private_scheduling(port: u16) -> anyhow::Result<Arc<Slot>> {
+        let mut private = slot(port)?;
+        let node = &mut Arc::get_mut(&mut private).unwrap().node;
+        Arc::get_mut(node).unwrap().kind = "fastway-mtls".into();
+        Ok(private)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn private_spares_allow_one_predictable_retry_before_waiting_for_a_burst()
+    -> anyhow::Result<()> {
+        for (slot, expected) in [
+            (http_slot_with_private_scheduling(1)?, None),
+            (slot(1)?, Some(Duration::from_millis(10_500))),
+        ] {
+            let reply = || {
+                slot.state
+                    .lock()
+                    .unwrap()
+                    .plan_refill(Instant::now(), slot.idle())
+            };
+            let mut delay = reply();
+            for _ in 0..2 {
+                assert_eq!(delay, Some(Duration::ZERO));
+                let (stream, _peer) = duplex(1);
+                slot.state.lock().unwrap().ready =
+                    Some((Box::new(stream), Instant::now() + slot.idle()));
+                tokio::time::advance(Duration::from_secs(12)).await;
+                assert!(slot.take(None, None).is_none());
+                delay = reply();
+            }
+            assert_eq!(delay, Some(Duration::from_secs(9)));
+            tokio::time::advance(delay.unwrap()).await;
+            let (stream, _peer) = duplex(1);
+            slot.state.lock().unwrap().ready =
+                Some((Box::new(stream), Instant::now() + slot.idle()));
+            tokio::time::advance(Duration::from_secs(6)).await;
+            assert!(slot.take(None, None).is_none());
+            assert_eq!(reply(), expected);
+        }
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn private_spares_pause_after_expiry_and_recover_on_demand() -> anyhow::Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let private = http_slot_with_private_scheduling(listener.local_addr()?.port())?;
+        let reply = || {
+            Refill {
+                slot: Arc::downgrade(&private),
+                sparse_checkout: None,
+            }
+            .start()
+        };
+        let accept = || async {
+            tokio::time::resume();
+            let peer = tokio::time::timeout(Duration::from_secs(2), async {
+                let mut peer = BufReader::new(listener.accept().await?.0);
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(peer.read_line(&mut line).await?, 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                peer.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await?;
+                while private.state.lock().unwrap().ready.is_none() {
+                    tokio::task::yield_now().await;
+                }
+                Ok::<_, anyhow::Error>(peer)
+            })
+            .await??;
+            tokio::time::pause();
+            Ok::<_, anyhow::Error>(peer)
+        };
+        let gap = Duration::from_secs(30);
+        for _ in 0..2 {
+            reply();
+            let mut spare = accept().await?;
+            tokio::time::advance(gap).await;
+            tokio::time::resume();
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(2), spare.read(&mut [0])).await??,
+                0
+            );
+            tokio::time::pause();
+        }
+        for _ in 0..2 {
+            reply();
+            assert!(tokio::time::timeout(gap, listener.accept()).await.is_err());
+        }
+        reply();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        reply();
+        let mut peer = accept().await?;
+        let mut hit = private.take(None, None).unwrap();
+        hit.write_all(b"x").await?;
+        assert!(private.take(None, None).is_none());
+        tokio::time::advance(gap).await;
+        reply();
+        let _next = accept().await?;
+        tokio::time::resume();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), peer.read_u8()).await??,
+            b'x'
+        );
+        Ok(())
     }
 
     #[tokio::test]

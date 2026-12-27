@@ -1,11 +1,12 @@
 use super::{
     DialError, Entry, dial,
     providers::{USAGE_HEADER, Usage},
+    quality::Attempt,
 };
 use crate::{
     config::{MAX_PROFILE, NodeList, StandbyPolicy},
     egress::Egress,
-    outbound::{BoxStream, Connector, Destination, MtlsFailure},
+    outbound::{BoxStream, Connector, Destination},
 };
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -155,35 +156,43 @@ impl Standby {
     }
 
     pub(super) async fn connect_for_user_request<'a>(
-        self: &'a Arc<Self>,
+        policy: Option<&'a Arc<Self>>,
         primary: &'a Entry,
         destination: &Destination,
         egress: &Egress,
+        attempt: &mut Attempt,
     ) -> Result<(&'a Entry, BoxStream, Option<Lease>), DialError> {
         let Some(Connector::FastwayMtls(client)) = &primary.connector else {
             return Err(DialError::Unavailable);
         };
-        let ready = !self.nodes.is_empty() && !self.remaining().is_zero() && eligible(destination);
-        let open = client.connect(
-            destination,
-            &egress.dialer,
-            egress.resolver.as_ref(),
-            ready.then_some(Duration::from_secs(3)),
-        );
-        match timeout(Duration::from_secs(6), open).await {
-            Ok(Ok(stream)) => return Ok((primary, stream, None)),
-            Ok(Err(MtlsFailure::Unreachable)) if ready => (),
-            _ => return Err(DialError::Unavailable),
-        }
-        for node in &self.nodes {
+        let ready = policy
+            .filter(|p| !p.nodes.is_empty() && !p.remaining().is_zero() && eligible(destination));
+        let result = client
+            .connect(
+                destination,
+                &egress.dialer,
+                egress.resolver.as_ref(),
+                ready.map(|_| Duration::from_secs(3)),
+                &mut attempt.waited,
+            )
+            .await;
+        let reason = match result {
+            Ok(stream) => return Ok((primary, stream, None)),
+            Err(reason) => reason,
+        };
+        attempt.failure = Some(reason);
+        let standby = ready
+            .filter(|_| reason.unreachable())
+            .ok_or(DialError::Unavailable)?;
+        for node in &standby.nodes {
             let open = dial::dial_node(node, destination, egress);
             tokio::select! {
                 biased;
-                _ = self.expired() => break,
+                _ = standby.expired() => break,
                 result = timeout(Duration::from_millis(1250), open) => {
-                    if let Ok(Some(stream)) = result && !self.remaining().is_zero() {
-                        self.active.fetch_add(1, Ordering::Relaxed);
-                        return Ok((node, stream, Some(Lease(self.clone()))));
+                    if let Ok(Some(stream)) = result && !standby.remaining().is_zero() {
+                        standby.active.fetch_add(1, Ordering::Relaxed);
+                        return Ok((node, stream, Some(Lease(standby.clone()))));
                     }
                 }
             }

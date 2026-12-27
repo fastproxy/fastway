@@ -19,8 +19,7 @@ final class OverviewPage: NSViewController {
     private let routeDetail = UIStyle.caption()
     private let mode = NSSegmentedControl(labels: RoutingMode.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
     private let health = UIStyle.label(monospaced: true)
-    private let quality = UIStyle.label(monospaced: true)
-    private let qualityRow = UIStyle.row([])
+    private let quality = QualityRow()
     private let policy = ActionButton("选择节点", style: .link)
     private let policyRow = UIStyle.row([])
     private let endpoint = UIStyle.label(size: 12, color: UIStyle.muted, monospaced: true)
@@ -122,11 +121,8 @@ final class OverviewPage: NSViewController {
         ai.setContentCompressionResistancePriority(.required, for: .horizontal)
         for v in [ai, NSView(), policy] { policyRow.addArrangedSubview(v) }
         let availability = UIStyle.row([UIStyle.caption("节点状态", size: 13), NSView(), health])
-        let primary = UIStyle.caption("主线新建连接", size: 13)
-        primary.setContentCompressionResistancePriority(.required, for: .horizontal)
-        for v in [primary, NSView(), quality] { qualityRow.addArrangedSubview(v) }
         let node = UIStyle.column([route, routeDetail], spacing: 5)
-        let rows = UIStyle.column([routing, availability, qualityRow, policyRow], spacing: 3)
+        let rows = UIStyle.column([routing, availability, quality.view, policyRow], spacing: 3)
         for row in rows.arrangedSubviews { row.heightAnchor.constraint(equalToConstant: 34).isActive = true }
         return UIStyle.column([header, node, rows], spacing: 16)
     }
@@ -241,7 +237,7 @@ final class OverviewPage: NSViewController {
             } ?? "连接后显示当前线路和节点状态"
         }
         route.toolTip = route.stringValue
-        updateQuality(snapshot?.mode == .direct ? nil : snapshot?.quality)
+        quality.update(snapshot?.mode == .direct ? nil : snapshot?.quality)
 
         if model.catalogVersion != healthRevision {
             healthRevision = model.catalogVersion
@@ -282,25 +278,56 @@ final class OverviewPage: NSViewController {
         subscription.update(model)
     }
 
-    private func updateQuality(_ recent: EngineSnapshot.Quality?) {
-        qualityRow.isHidden = recent == nil
+    @objc private func toggle() { model.toggleConnection() }
+    @objc private func selectMode() {
+        guard RoutingMode.allCases.indices.contains(mode.selectedSegment) else { return }
+        model.setMode(RoutingMode.allCases[mode.selectedSegment])
+    }
+}
+
+@MainActor
+final class QualityRow {
+    let view: NSStackView
+    let summary = UIStyle.label(monospaced: true)
+    let detail = UIStyle.label(size: 12, color: UIStyle.muted, monospaced: true)
+
+    init() {
+        let primary = UIStyle.caption("主线新建连接", size: 13)
+        primary.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let row = UIStyle.row([primary, NSView(), summary])
+        detail.alignment = .right
+        view = UIStyle.column([row, detail], spacing: 1)
+    }
+
+    func update(_ recent: EngineSnapshot.Quality?) {
+        view.isHidden = recent == nil
         guard let recent else { return }
 
         let attempts = recent.successes + recent.failures + recent.standbyRecoveries
         let median = recent.medianDialMs.map { "\($0) ms" } ?? "—"
-        quality.stringValue = attempts == 0 ? "暂无样本" : "成功 \(recent.successes)/\(attempts) · \(median)"
-        quality.toolTip = """
+        summary.stringValue = attempts == 0 ? "暂无样本" : "成功 \(recent.successes)/\(attempts) · \(median)"
+        var help = """
         最近 \(attempts + recent.preconnectHits) 次实际连接（最多 64 次）
         主线新建成功 \(recent.successes) 次，备用接替 \(recent.standbyRecoveries) 次，最终失败 \(recent.failures) 次
         命中预连接 \(recent.preconnectHits) 次，不计入新建连接
         主线新建成功耗时中位数 \(median)（含目标连接，不含网页加载）
         """
-        quality.setAccessibilityHelp(quality.toolTip)
-    }
-
-    @objc private func toggle() { model.toggleConnection() }
-    @objc private func selectMode() {
-        guard RoutingMode.allCases.indices.contains(mode.selectedSegment) else { return }
-        model.setMode(RoutingMode.allCases[mode.selectedSegment])
+        var parts = [String]()
+        if let tcp = recent.tcpFailures, let tls = recent.tlsFailures, let connect = recent.connectFailures {
+            let stages = "TCP \(tcp) · TLS \(tls) · CONNECT \(connect)"
+            if tcp > 0 || tls > 0 || connect > 0 { parts.append("主线失败  " + stages) }
+            help += "\n主线失败阶段（含备用接替成功的连接）  " + stages
+            help += "\nCONNECT 指认证后的请求阶段，包含网关连接目标的过程。"
+        }
+        if let waits = recent.backoffWaits {
+            if waits > 0 { parts.append("退避等待 \(waits) 次") }
+            help += "\n新请求因退避而等待 \(waits) 次，等待本身不计为失败。"
+        }
+        detail.stringValue = parts.joined(separator: "  ·  ")
+        detail.isHidden = parts.isEmpty
+        for label in [summary, detail] {
+            label.toolTip = help
+            label.setAccessibilityHelp(help)
+        }
     }
 }

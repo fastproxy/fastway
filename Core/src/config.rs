@@ -392,29 +392,44 @@ const PRIVATE_DIRECT_DOMAINS: &[&str] = &[
     "36kr.com",
     "amap.com",
     "b23.tv",
+    "c-ctrip.com",
+    "cctv.com",
     "chat.deepseek.com",
     "ctrip.com",
     "dianping.com",
     "dingtalk.com",
+    "doubanio.com",
     "doubao.com",
     "douyu.com",
+    "dpfile.com",
     "eastmoney.com",
     "ele.me",
+    "fliggy.com",
+    "goofish.com",
+    "hupu.com",
     "huya.com",
+    "iqiyipic.com",
     "jianshu.com",
-    "kugou.com",
     "kuaishou.com",
+    "kugou.com",
     "maoyan.com",
+    "meituan.net",
     "mgtv.com",
+    "pddpic.com",
     "pinduoduo.com",
     "qunar.com",
+    "qunarzz.com",
     "smzdm.com",
     "so.com",
     "sogou.com",
     "sspai.com",
+    "suning.com",
     "tongyi.aliyun.com",
     "vip.com",
+    "xiachufang.com",
     "ximalaya.com",
+    "xinhuanet.com",
+    "ykimg.com",
     "youdao.com",
     "yuque.com",
     "zhipin.com",
@@ -972,7 +987,10 @@ mod tests {
                     .unwrap()
             };
             for options in ["", "x-fastway-domestic-direct: false"] {
-                assert_eq!(target(&parse(options), "www.baidu.com"), "AUTO");
+                let config = parse(options);
+                for host in ["www.baidu.com", "www.hupu.com", "img.pddpic.com"] {
+                    assert_eq!(target(&config, host), "AUTO", "{host}");
+                }
             }
             let config = parse("x-fastway-domestic-direct: true");
             assert_eq!(
@@ -990,10 +1008,30 @@ mod tests {
                 "pinduoduo.com",
                 "dingtalk.com",
                 "doubao.com",
+                "images.c-ctrip.com",
+                "tv.cctv.com",
+                "img.doubanio.com",
+                "img.dpfile.com",
+                "fliggy.com",
+                "www.goofish.com",
+                "bbs.hupu.com",
+                "img.iqiyipic.com",
+                "p0.meituan.net",
+                "img.pddpic.com",
+                "img.qunarzz.com",
+                "www.suning.com",
+                "www.xiachufang.com",
+                "www.xinhuanet.com",
+                "img.ykimg.com",
             ] {
                 assert_eq!(target(&config, host), "DIRECT", "{host}");
             }
             for host in [
+                "nothupu.com",
+                "img.pddpic.com.example",
+                "tenant.aliyuncs.com",
+                "tenant.myqcloud.com",
+                "api.anthropic.com",
                 "notdoubao.com",
                 "doubao.com.example",
                 "mycn",
@@ -1020,17 +1058,23 @@ x-fastway-domestic-direct: true
 proxy-groups:
   - {{name: AUTO, type: select, proxies: [Private]}}
   - {{name: Custom, type: select, proxies: [Private]}}
-rules: ['DOMAIN,blocked.cn,REJECT', 'DOMAIN-SUFFIX, BAIDU.COM.,Private', 'MATCH, {fallback}']"
+rules:
+  - DOMAIN,blocked.cn,REJECT
+  - DOMAIN-SUFFIX, BAIDU.COM.,Private
+  - DOMAIN,bbs.hupu.com,Private
+  - MATCH, {fallback}"
             );
             let config = CompiledProfile::parse(source.as_bytes()).unwrap();
             assert_eq!(target(&config, "blocked.cn"), "REJECT");
             assert_eq!(target(&config, "www.baidu.com"), "Private");
+            assert_eq!(target(&config, "bbs.hupu.com"), "Private");
+            assert_eq!(target(&config, "www.hupu.com"), "DIRECT");
             assert_eq!(target(&config, "jd.com"), "DIRECT");
             assert_eq!(target(&config, "example.org"), fallback);
             assert_eq!(config.profile.rules.len(), config.rules.len());
             assert_eq!(
                 config.rules.len(),
-                DIRECT_DOMAINS.len() + PRIVATE_DIRECT_DOMAINS.len() + 2
+                DIRECT_DOMAINS.len() + PRIVATE_DIRECT_DOMAINS.len() + 3
             );
         }
     }
@@ -1079,6 +1123,8 @@ rules: ['DOMAIN,blocked.cn,REJECT', 'DOMAIN-SUFFIX, BAIDU.COM.,Private', 'MATCH,
             assert_eq!(target(&config, host), "DIRECT");
         }
         for host in [
+            "www.hupu.com",
+            "img.pddpic.com",
             "notbaidu.com",
             "mycn",
             "baidu.com.example",

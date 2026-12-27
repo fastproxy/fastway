@@ -151,8 +151,35 @@ async fn refused_primary_uses_ordered_backups_and_lease_tracks_live_streams() ->
         active: AtomicUsize::new(0),
     });
     let egress = crate::egress::configure(None)?;
+    for target in [
+        Destination::new("example.com", 22)?,
+        Destination::new("::1", 443)?,
+    ] {
+        let mut attempt = Attempt::default();
+        let result = Standby::connect_for_user_request(
+            Some(&standby),
+            &primary,
+            &target,
+            &egress,
+            &mut attempt,
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(
+            attempt.failure,
+            Some(crate::outbound::MtlsFailure::Unavailable)
+        );
+        assert!(!attempt.waited);
+    }
     let destination = Destination::new("example.com", 443)?;
-    let open = standby.connect_for_user_request(&primary, &destination, &egress);
+    let mut attempt = Attempt::default();
+    let open = Standby::connect_for_user_request(
+        Some(&standby),
+        &primary,
+        &destination,
+        &egress,
+        &mut attempt,
+    );
     let accept = async {
         let (mut socket, _) = listener.accept().await?;
         let expected = b"CONNECT example.com:443 ";
@@ -167,6 +194,11 @@ async fn refused_primary_uses_ordered_backups_and_lease_tracks_live_streams() ->
     let _peer = peer?;
     let (picked, stream, lease) = opened?;
     let lease = lease.unwrap();
+    assert!(matches!(
+        attempt.failure,
+        Some(crate::outbound::MtlsFailure::Tcp(_))
+    ));
+    assert!(!attempt.waited);
     assert_eq!(picked.id, standby.nodes[1].id);
     assert_eq!(standby.status().state, "active");
     assert_eq!(standby.status().active_count, 1);
@@ -177,10 +209,15 @@ async fn refused_primary_uses_ordered_backups_and_lease_tracks_live_streams() ->
     assert_eq!(standby.status().state, "expired");
     assert_eq!(standby.status().active_count, 0);
     assert!(
-        standby
-            .connect_for_user_request(&primary, &destination, &egress)
-            .await
-            .is_err()
+        Standby::connect_for_user_request(
+            Some(&standby),
+            &primary,
+            &destination,
+            &egress,
+            &mut Attempt::default()
+        )
+        .await
+        .is_err()
     );
     Ok(())
 }

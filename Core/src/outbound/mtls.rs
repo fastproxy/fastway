@@ -1,4 +1,5 @@
 pub(super) mod multiplex;
+mod pacing;
 
 use std::{
     fs::{self, File},
@@ -27,13 +28,33 @@ use super::{BoxStream, Destination, Node, dial_direct};
 
 #[derive(Debug, Clone, Copy, thiserror::Error, PartialEq, Eq)]
 pub(crate) enum Failure {
-    #[error("private transport unreachable")]
-    Unreachable,
-    #[error("private connection rejected")]
-    Rejected,
+    #[error("private TCP connection failed")]
+    Tcp(Kind),
+    #[error("private TLS handshake failed")]
+    Tls(Kind),
+    #[error("private CONNECT failed")]
+    Connect,
+    #[error("private connection unavailable")]
+    Unavailable,
 }
 
 impl Failure {
+    pub(crate) fn unreachable(self) -> bool {
+        matches!(
+            self,
+            Self::Tcp(Kind::Unreachable) | Self::Tls(Kind::Unreachable)
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Unreachable,
+    Deadline,
+    Rejected,
+}
+
+impl Kind {
     fn transport(kind: ErrorKind) -> Self {
         match kind {
             ErrorKind::ConnectionRefused
@@ -53,6 +74,7 @@ pub(crate) struct Client {
     server_name: ServerName<'static>,
     tls: TlsConnector,
     pool: Option<Box<multiplex::Pool>>,
+    pacing: pacing::Pacing,
 }
 
 impl Client {
@@ -90,6 +112,7 @@ impl Client {
         }
         Ok(Self {
             pool: multiplex.then(Box::default),
+            pacing: Default::default(),
             address,
             server_name: ServerName::IpAddress(ip.into()),
             tls: TlsConnector::from(Arc::new(config)),
@@ -102,50 +125,73 @@ impl Client {
         dialer: &Arc<TransportDialer>,
         resolver: &dyn DnsResolver,
         auth_budget: Option<Duration>,
+        waited: &mut bool,
     ) -> Result<BoxStream, Failure> {
         if !matches!(target.port, 80 | 443) || target.ip.is_some_and(|ip| ip.is_ipv6()) {
-            return Err(Failure::Rejected);
+            return Err(Failure::Unavailable);
         }
         if let Some(pool) = &self.pool {
-            return pool.open(self, target, dialer, resolver, auth_budget).await;
+            return pool
+                .open(self, target, dialer, resolver, auth_budget, waited)
+                .await;
         }
-        let (tls, deadline) = self.authenticate(dialer, resolver, auth_budget).await?;
+        let deadline = Instant::now() + Duration::from_secs(6);
+        let tls = self
+            .authenticate(dialer, resolver, auth_budget, deadline, waited)
+            .await?;
         http1(tls, target, deadline).await
     }
 
     async fn authenticate(
         &self,
-        dialer: &TransportDialer,
+        dialer: &Arc<TransportDialer>,
         resolver: &dyn DnsResolver,
         auth_budget: Option<Duration>,
-    ) -> Result<
-        (
-            tokio_rustls::client::TlsStream<tokio::net::TcpStream>,
-            Instant,
-        ),
-        Failure,
-    > {
-        let authenticate = async {
-            let socket = dial_direct(&self.address, dialer, resolver)
-                .await
-                .map_err(|error| match error.downcast_ref::<TransportError>() {
-                    Some(TransportError::Tcp(e)) => Failure::transport(e.kind()),
-                    _ => Failure::Rejected,
-                })?;
-            let deadline = Instant::now() + Duration::from_secs(10);
-            let tls = self.tls.connect(self.server_name.clone(), socket);
-            let tls = timeout_at(deadline, tls)
-                .await
-                .map_err(|_| Failure::Unreachable)?
-                .map_err(|e| Failure::transport(e.kind()))?;
-            Ok((tls, deadline))
-        };
-        match auth_budget {
-            Some(budget) => tokio::time::timeout(budget, authenticate)
-                .await
-                .map_err(|_| Failure::Unreachable)?,
-            None => authenticate.await,
+        deadline: Instant,
+        waited: &mut bool,
+    ) -> Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>, Failure> {
+        let network = Arc::downgrade(dialer);
+        let _retry = timeout_at(deadline, self.pacing.enter(&network, waited))
+            .await
+            .map_err(|_| Failure::Unavailable)?;
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(Failure::Unavailable);
         }
+
+        let auth_end = auth_budget
+            .map(|budget| now + budget)
+            .filter(|end| *end < deadline);
+        let end = auth_end.unwrap_or(deadline);
+        let elapsed = if auth_end.is_some() {
+            Kind::Unreachable
+        } else {
+            Kind::Deadline
+        };
+        let result = async {
+            let socket = timeout_at(end, dial_direct(&self.address, dialer, resolver))
+                .await
+                .map_err(|_| Failure::Tcp(elapsed))?
+                .map_err(|error| {
+                    Failure::Tcp(match error.downcast_ref::<TransportError>() {
+                        Some(TransportError::Tcp(e)) => Kind::transport(e.kind()),
+                        _ => Kind::Rejected,
+                    })
+                })?;
+            let tls = self.tls.connect(self.server_name.clone(), socket);
+            timeout_at(end, tls)
+                .await
+                .map_err(|_| Failure::Tls(elapsed))?
+                .map_err(|e| Failure::Tls(Kind::transport(e.kind())))
+        }
+        .await;
+        let unreachable = matches!(
+            result,
+            Err(Failure::Tcp(Kind::Unreachable | Kind::Deadline)
+                | Failure::Tls(Kind::Unreachable | Kind::Deadline))
+        );
+        self.pacing.finish(&network, unreachable);
+        result
     }
 }
 
@@ -156,7 +202,7 @@ async fn http1(
 ) -> Result<BoxStream, Failure> {
     match timeout_at(deadline, establish(tls, target)).await {
         Ok(Ok(stream)) => Ok(Box::new(stream)),
-        _ => Err(Failure::Rejected),
+        _ => Err(Failure::Connect),
     }
 }
 
@@ -246,11 +292,56 @@ mod tests {
                 .with_no_client_auth();
             Ok(Self::FastwayMtls(Client {
                 pool: None,
+                pacing: Default::default(),
                 address: Destination::new("127.0.0.1", port)?,
                 server_name: ServerName::IpAddress(Ipv4Addr::LOCALHOST.into()),
                 tls: TlsConnector::from(Arc::new(config)),
             }))
         }
+    }
+
+    #[tokio::test]
+    async fn h2_waiters_share_one_failure_and_only_real_handshakes_advance_pacing() -> Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let super::super::Connector::FastwayMtls(mut client) =
+            super::super::Connector::refused_primary(listener.local_addr()?.port())?
+        else {
+            unreachable!()
+        };
+        client.pool = Some(Box::default());
+        let egress = crate::egress::configure(None)?;
+        let target = Destination::new("site.example", 443)?;
+        let dial = || async {
+            let mut waited = false;
+            let result = client
+                .connect(
+                    &target,
+                    &egress.dialer,
+                    egress.resolver.as_ref(),
+                    Some(Duration::from_millis(100)),
+                    &mut waited,
+                )
+                .await;
+            assert!(matches!(result, Err(Failure::Tls(Kind::Unreachable))));
+            waited
+        };
+        let (a, b) = tokio::join!(dial(), dial());
+        assert!(!a && !b);
+        assert!(!dial().await);
+        let start = Instant::now();
+        let expired = client
+            .authenticate(
+                &egress.dialer,
+                egress.resolver.as_ref(),
+                Some(Duration::from_millis(100)),
+                start + Duration::from_millis(30),
+                &mut false,
+            )
+            .await;
+        assert!(matches!(expired, Err(Failure::Unavailable)));
+        assert!(dial().await);
+        assert!(start.elapsed() >= Duration::from_millis(340));
+        Ok(())
     }
 
     #[test]
