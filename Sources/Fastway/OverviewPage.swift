@@ -254,7 +254,13 @@ final class OverviewPage: NSViewController {
                     if node.delay != nil { healthy.insert(id) }
                 }
             }
-            health.stringValue = snapshot == nil ? "—" : "\(healthy.count) / \(unique.count) 可用"
+            if snapshot == nil || unique.isEmpty {
+                health.stringValue = "—"
+            } else if tested.isEmpty {
+                health.stringValue = "尚未测速"
+            } else {
+                health.stringValue = "\(healthy.count) / \(tested.count) 测速成功"
+            }
             health.toolTip = "已测速 \(tested.count) 个，成功 \(healthy.count) 个"
             let ai = snapshot?.groups.first { $0.name.localizedCaseInsensitiveContains("OpenAI") }
             openAIGroup = ai?.name
