@@ -64,6 +64,8 @@ rules:
 
 保持系统配置不变。用 `fastway-core --config trial.yaml --proxy-port 0` 启动独立内核，只让测试请求使用它打印的本机端口。若已启用 TUN，用 `FASTWAY_TUN_EGRESS` 和 `FASTWAY_TUN_DNS` 指定物理网卡和该网卡的 DNS 服务器，避免测试流量嵌套经过另一条线路。把 `ip` 设为预期出口地址，`trial_port` 设为刚打印的端口。在项目根目录运行 `python3 -B scripts/verify-private.py "$ip" --port "$trial_port"`。它使用 HTTP CONNECT 和 SOCKS5 访问 Cloudflare，再向 Google 或 Cloudflare 请求 204 响应。私人测试配置省略策略组时默认使用手动选择，不安排定时测速。私人测试节点失败后不会重试 TCP 或切到其他节点。订阅里的普通 `type: hysteria2` 节点无法读取设备身份。
 
+私人测试节点会复用同一网卡上的已认证会话。如果距离上次申请新流已超过 60 秒，下一次请求会重新认证。已有流可以继续收发数据，连续 5 分钟没有进度的流会被网关关闭。一次请求失败后不会重放。
+
 测试后退出独立内核。要让服务随服务器启动，执行 `sudo systemctl enable fastway-hysteria2.service`。若只想停用 UDP 服务，执行 `sudo systemctl disable --now fastway-hysteria2.service`。将来换证后，分别重启已启用的服务才能加载新证书。两种传输共用一个 IP，一次请求成功无法证明长期可用。
 
 ## 临时使用旧订阅作备用

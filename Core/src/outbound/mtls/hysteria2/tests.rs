@@ -203,12 +203,23 @@ async fn concurrent_streams_share_mtls_and_survive_egress_replacement() -> Resul
 }
 
 #[tokio::test]
-async fn a_closed_session_reauthenticates_only_for_the_next_request() -> Result<()> {
+async fn a_transport_error_reauthenticates_only_for_the_next_request() -> Result<()> {
+    for reset_stream in [true, false] {
+        interrupted_request(reset_stream).await?;
+    }
+    Ok(())
+}
+
+async fn interrupted_request(reset_stream: bool) -> Result<()> {
     let (endpoint, client) = peer("127.0.0.1", true)?;
     let gateway = async {
         let (connection, _h3) = authenticate(&endpoint, 233, false).await?;
-        let (_send, _recv) = request(&connection, "interrupted.test:443").await?;
-        connection.close(1u32.into(), b"");
+        let (mut response, _recv) = request(&connection, "interrupted.test:443").await?;
+        if reset_stream {
+            response.reset(1u32.into())?;
+        } else {
+            connection.close(1u32.into(), b"");
+        }
         let (next, _h3) = authenticate(&endpoint, 233, false).await?;
         let (mut send, mut recv) = request(&next, "next.test:80").await?;
         send.write_all(&[0, 0, 0]).await?;
@@ -301,6 +312,55 @@ async fn a_quiet_stream_can_still_receive_the_next_reply() -> Result<()> {
         Ok::<_, anyhow::Error>(())
     };
     timeout(Duration::from_secs(52), async {
+        tokio::try_join!(gateway, device)
+    })
+    .await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn long_gap_uses_a_fresh_session_without_interrupting_an_older_stream() -> Result<()> {
+    let (endpoint, client) = peer("127.0.0.1", true)?;
+    let gateway = async {
+        let (first, _first_h3) = authenticate(&endpoint, 233, false).await?;
+        let (mut one, mut old_request) = request(&first, "waiting.test:443").await?;
+        one.write_all(&[0, 0, 0]).await?;
+        assert_eq!(old_request.read_to_end(8).await?, b"wait");
+        let (second, _second_h3) = tokio::select! {
+            result = authenticate(&endpoint, 233, false) => result?,
+            _ = first.accept_bi() => anyhow::bail!("new target used the old session"),
+        };
+        let (mut two, mut new_request) = request(&second, "new.test:443").await?;
+        two.write_all(&[0, 0, 0]).await?;
+        assert_eq!(new_request.read_to_end(8).await?, b"fresh");
+        two.write_all(b"new").await?;
+        two.finish()?;
+        one.write_all(b"old").await?;
+        one.finish()?;
+        second.closed().await;
+        Ok::<_, anyhow::Error>(())
+    };
+    let device = async move {
+        let dialer = Arc::new(TransportDialer::system()?);
+        let first = Destination::new("waiting.test", 443)?;
+        let mut old = client.connect(&first, &dialer, &mut false).await?;
+        old.write_all(b"wait").await?;
+        old.shutdown().await?;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(100)).await;
+        tokio::time::resume();
+        let next = Destination::new("new.test", 443)?;
+        let mut new = client.connect(&next, &dialer, &mut false).await?;
+        new.write_all(b"fresh").await?;
+        new.shutdown().await?;
+        for (mut stream, expected) in [(new, b"new"), (old, b"old")] {
+            let mut data = Vec::new();
+            stream.read_to_end(&mut data).await?;
+            assert_eq!(&data, expected);
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(Duration::from_secs(110), async {
         tokio::try_join!(gateway, device)
     })
     .await??;

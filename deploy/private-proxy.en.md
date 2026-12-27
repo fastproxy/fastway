@@ -64,6 +64,8 @@ rules:
 
 Keep the system profile unchanged. Start an isolated core with `fastway-core --config trial.yaml --proxy-port 0` and use the printed loopback port only for test requests. If TUN is already active, bind the test core to its physical uplink and DNS servers with `FASTWAY_TUN_EGRESS` and `FASTWAY_TUN_DNS` to avoid measuring a nested path. Set `ip` to the expected public exit and `trial_port` to the printed port. Run `python3 -B scripts/verify-private.py "$ip" --port "$trial_port"` from the project root. This checks Cloudflare and a Google or Cloudflare 204 endpoint over HTTP CONNECT and SOCKS5. The private trial creates a manual group if none is present, so it schedules no group probes by default. The private trial never retries over TCP or another node. A regular subscription node of type `hysteria2` cannot read the device identity.
 
+The private trial shares an authenticated session on the same uplink. After a gap of 60 seconds between stream requests, the next request authenticates a new session. Existing streams keep running. The gateway closes a stream after five minutes without progress. Fastway never replays a failed request.
+
 After testing, stop the test core. To start the service at boot, run `sudo systemctl enable fastway-hysteria2.service`. To turn off only the UDP service, run `sudo systemctl disable --now fastway-hysteria2.service`. If you renew certificates later, restart each enabled service to load them. Both transports depend on the same IP. A successful request does not establish long-term availability.
 
 ## First deployment

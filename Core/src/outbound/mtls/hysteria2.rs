@@ -28,6 +28,7 @@ use super::{
 };
 
 const CONNECT: Duration = Duration::from_secs(6);
+const REUSE_GAP: Duration = Duration::from_secs(60);
 
 #[cfg(test)]
 mod tests;
@@ -45,8 +46,16 @@ struct Session {
 }
 
 enum State {
-    Ready(HysteriaClient),
+    Ready {
+        parent: Arc<Parent>,
+        last_open: Instant,
+    },
     Failed(Instant),
+}
+
+struct Parent {
+    client: HysteriaClient,
+    retired: AtomicBool,
 }
 
 // A configured client certificate alone doesn't require a TLS peer to request it.
@@ -143,17 +152,24 @@ impl Client {
         dialer: &Arc<TransportDialer>,
         started: Instant,
         waited: &mut bool,
-    ) -> Result<HysteriaClient, Failure> {
+    ) -> Result<Arc<Parent>, Failure> {
         let deadline = started + CONNECT;
         let network = Arc::downgrade(dialer);
         let mut current = timeout_at(deadline, self.current.lock())
             .await
             .map_err(|_| Failure::Unavailable)?;
-        if let Some(session) = &*current
+        if let Some(session) = &mut *current
             && session.network.ptr_eq(&network)
         {
-            match &session.state {
-                State::Ready(client) if client.is_live() => return Ok(client.clone()),
+            match &mut session.state {
+                State::Ready { parent, last_open }
+                    if last_open.elapsed() < REUSE_GAP
+                        && !parent.retired.load(Ordering::Acquire)
+                        && parent.client.is_live() =>
+                {
+                    *last_open = Instant::now();
+                    return Ok(parent.clone());
+                }
                 State::Failed(at) if started <= *at => return Err(Failure::Quic),
                 _ => {}
             }
@@ -163,12 +179,21 @@ impl Client {
             .map_err(|_| Failure::Unavailable)?;
         let result = timeout_at(deadline, self.authenticate(dialer))
             .await
-            .unwrap_or(Err(Failure::Quic));
+            .unwrap_or(Err(Failure::Quic))
+            .map(|client| {
+                Arc::new(Parent {
+                    client,
+                    retired: AtomicBool::new(false),
+                })
+            });
         self.pacing.finish(&network, result.is_err());
         *current = Some(Session {
             network,
             state: match &result {
-                Ok(client) => State::Ready(client.clone()),
+                Ok(parent) => State::Ready {
+                    parent: parent.clone(),
+                    last_open: Instant::now(),
+                },
                 Err(_) => State::Failed(Instant::now()),
             },
         });
@@ -183,14 +208,22 @@ impl Client {
     ) -> Result<BoxStream, Failure> {
         validate_target(target)?;
         let started = Instant::now();
-        let client = self.session(dialer, started, waited).await?;
-        let stream = timeout_at(started + CONNECT, client.open_tcp(&target.xray_target()))
-            .await
-            .map_err(|_| Failure::Connect)?
-            .map_err(|error| match error {
-                HysteriaError::SessionLimit | HysteriaError::Target => Failure::Unavailable,
-                _ => Failure::Connect,
-            })?;
-        Ok(Box::new(stream))
+        let parent = self.session(dialer, started, waited).await?;
+        match timeout_at(
+            started + CONNECT,
+            parent.client.open_tcp(&target.xray_target()),
+        )
+        .await
+        {
+            Ok(Ok(stream)) => Ok(Box::new(stream)),
+            Ok(Err(HysteriaError::SessionLimit | HysteriaError::Target)) => {
+                Err(Failure::Unavailable)
+            }
+            Ok(Err(HysteriaError::TcpRejected)) => Err(Failure::Connect),
+            _ => {
+                parent.retired.store(true, Ordering::Release);
+                Err(Failure::Connect)
+            }
+        }
     }
 }
