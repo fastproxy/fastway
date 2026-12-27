@@ -42,7 +42,6 @@ class PrivateAdmission(GatewayTestCase):
             for _ in range(8):
                 pending = self.ctx.enter_context(verify.dial(port))
                 pending.settimeout(2)
-                # Keep each handshake pending after the server responds to ClientHello.
                 outgoing = ssl.MemoryBIO()
                 tls = trusted.wrap_bio(ssl.MemoryBIO(), outgoing, server_hostname=LOCAL)
                 with self.assertRaises(ssl.SSLWantReadError):

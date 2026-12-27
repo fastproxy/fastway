@@ -217,10 +217,15 @@ class PrivateH2(GatewayTestCase):
             peer.responses[addr] = code
             self.refused(addr)
         self.assertEqual(peer.hits, list(peer.responses))
+        quality = self.engine.status()["quality"]
+        self.assertEqual(quality["connectFailures"], 3)
+        self.assertEqual(quality["failures"], 3)
+        self.assertEqual(quality["backoffWaits"], 0)
 
     def test_server_certificate_failure_never_reaches_standby(self):
         self.peer(wrong_cert=True)
         self.refused("origin.example.com:443")
+        self.assertEqual(self.engine.status()["quality"]["tlsFailures"], 1)
 
     def test_goaway_retires_a_parent_while_existing_streams_finish(self):
         peer = self.peer()

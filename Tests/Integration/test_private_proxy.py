@@ -145,7 +145,8 @@ class PrivateProxy(GatewayTestCase):
         sock.close()
         self.assertNotIn("200 OK", head)
         self.assertEqual(engine.status()["quality"], {"successes": 0, "failures": 0,
-                         "standbyRecoveries": 0, "preconnectHits": 0, "medianDialMs": None})
+                         "standbyRecoveries": 0, "preconnectHits": 0, "medianDialMs": None,
+                         "tcpFailures": 0, "tlsFailures": 0, "connectFailures": 0, "backoffWaits": 0})
 
     def test_real_core_refuses_wrong_server_ip(self):
         self.pair = issue(self.root / "wrong-ip", "192.0.2.1")
@@ -153,6 +154,7 @@ class PrivateProxy(GatewayTestCase):
         sock, head = verify.connect(engine.proxy, "origin.test:443")
         sock.close()
         self.assertIn("502", head)
+        self.assertEqual(engine.status()["quality"]["tlsFailures"], 1)
         self.assertEqual(mock.hits, [])
 
     def test_core_rejects_a_different_issuer_for_the_same_ip(self):
@@ -160,6 +162,7 @@ class PrivateProxy(GatewayTestCase):
         sock, head = verify.connect(engine.proxy, "origin.test:443")
         sock.close()
         self.assertIn("502", head)
+        self.assertEqual(engine.status()["quality"]["tlsFailures"], 1)
         self.assertEqual(mock.hits, [])
 
     def test_private_preconnection_is_used_once_and_cleared_on_opt_out(self):

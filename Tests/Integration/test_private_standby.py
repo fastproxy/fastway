@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import socket
 import socketserver
@@ -12,9 +13,10 @@ import subprocess
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
-from test_core import Engine, group, node, server, verify
+from test_core import Engine, LocalServer, group, node, server, verify
 from test_private_proxy import LOCAL, issue
 
 
@@ -112,6 +114,7 @@ class PrivateStandby(unittest.TestCase):
         self.profile["x-fastway-domestic-direct"] = True
         self.start()
         self.open(b"A").close()
+        self.assertEqual(self.engine.status()["quality"]["tlsFailures"], 1)
         self.restore_primary()
         self.open(b"P").close()
         self.assertEqual(len(self.first.hits), 1)
@@ -128,7 +131,9 @@ class PrivateStandby(unittest.TestCase):
         state = json.loads(engine.api(query)[1])
         self.assertNotIn("groups", state)
         self.assertEqual(state["quality"], {"successes": 0, "failures": 0, "standbyRecoveries": 1,
-                                             "preconnectHits": 0, "medianDialMs": None})
+                                             "preconnectHits": 0, "medianDialMs": None,
+                                             "tcpFailures": 0, "tlsFailures": 1,
+                                             "connectFailures": 0, "backoffWaits": 0})
         self.assertEqual(state["standby"], {"state": "active", "activeCount": 1,
                                             "until": self.policy["until"]})
         trace = json.loads(engine.api("/connections")[1])["connections"][0]["chains"]
@@ -152,6 +157,38 @@ class PrivateStandby(unittest.TestCase):
         self.assertEqual(len(self.first.hits), 1)
         self.assertFalse(self.second.hits)
 
+    def test_tcp_refusals_pace_next_request_and_recovered_primary_wins(self):
+        self.profile["x-fastway-preconnect"] = False
+        self.restore_primary()
+        engine = self.start()
+        # On macOS a bound, non-listening port times out. Close it to get TCP refusals.
+        old = self.primary
+        old.shutdown()
+        old.server_close()
+        self.open(b"A").close()
+        before_second = time.monotonic()
+        self.open(b"A").close()
+        primary = self.ctx.enter_context(LocalServer(old.server_address, Peer))
+        primary.name, primary.status, primary.hits = "P", 200, []
+        primary.action, primary.tls = "accept", old.tls
+        primary.timeout = 4
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            request = pool.submit(self.open, b"P")
+            primary.handle_request()
+            self.assertGreaterEqual(time.monotonic() - before_second, 0.2)
+            request.result().close()
+        quality = engine.status()["quality"]
+        self.assertEqual(quality["tcpFailures"], 2)
+        self.assertEqual(quality["tlsFailures"], 0)
+        self.assertEqual(quality["connectFailures"], 0)
+        self.assertEqual(quality["standbyRecoveries"], 2)
+        self.assertEqual(quality["failures"], 0)
+        self.assertEqual(quality["backoffWaits"], 1)
+        self.assertEqual(len(self.first.hits), 2)
+        self.assertFalse(self.second.hits)
+        self.assertEqual(len(primary.hits), 1)
+        self.assertFalse(select.select([primary], [], [], 0.35)[0], "unexpected idle gateway dial")
+
     def test_refusals_and_destination_errors_do_not_reach_subscription(self):
         self.restore_primary()
         self.start()
@@ -159,6 +196,10 @@ class PrivateStandby(unittest.TestCase):
         for code in (400, 403, 502):
             self.primary.status = code
             self.denied()
+        quality = self.engine.status()["quality"]
+        self.assertEqual(quality["connectFailures"], 3)
+        self.assertEqual(quality["failures"], 3)
+        self.assertEqual(quality["backoffWaits"], 0)
         self.assertFalse(self.first.hits or self.second.hits)
 
     def test_wrong_certificate_never_switches(self):
@@ -166,6 +207,7 @@ class PrivateStandby(unittest.TestCase):
         self.start()
         self.denied()
         self.assertEqual(self.engine.status()["quality"]["failures"], 1)
+        self.assertEqual(self.engine.status()["quality"]["tlsFailures"], 1)
         self.assertFalse(self.first.hits or self.second.hits)
 
     def test_handshake_timeout_uses_secondary_if_first_backup_fails(self):
@@ -173,6 +215,10 @@ class PrivateStandby(unittest.TestCase):
         self.first.status = 503
         self.start()
         self.open(b"B").close()
+        quality = self.engine.status()["quality"]
+        self.assertEqual(quality["tlsFailures"], 1)
+        self.assertEqual(quality["connectFailures"], 0)
+        self.assertEqual(quality["standbyRecoveries"], 1)
         self.assertEqual(len(self.first.hits), 1)
         self.assertEqual(len(self.second.hits), 1)
 
