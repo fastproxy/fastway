@@ -24,6 +24,8 @@ Fastway reads [common subscription formats](docs/guide.md#subscription-formats-a
 | HTTP, HTTPS, SOCKS4, SOCKS4a, SOCKS5 | SOCKS4 requires an IPv4 address. SOCKS4a can send the hostname to the proxy for resolution. |
 | HTTP/2 CONNECT, MASQUE, TrustTunnel, NaiveProxy | MASQUE uses HTTP/3. TrustTunnel and NaiveProxy support HTTP/2 and HTTP/3. |
 
+See the node protocol and configured transport under **连接 → 当前线路** (Connection → Current route) or **节点** (Nodes). On private nodes, `mTLS` identifies mutual certificate authentication and `network: h2` requests HTTP/2 when the gateway supports it.
+
 Fastway forwards TCP traffic from apps. QUIC and HTTP/3 connections to upstream nodes require outbound UDP. Fastway does not forward general UDP or QUIC traffic from apps.
 
 ## Performance

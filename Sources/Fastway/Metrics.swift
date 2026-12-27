@@ -121,15 +121,40 @@ extension EngineSnapshot.Node {
         case "mieru": "Mieru"
         case "trust-tunnel": "TrustTunnel"
         case "h2-connect": "H2 CONNECT"
+        case "fastway-mtls":
+            switch network {
+            case "h2": "H2 · mTLS"
+            case "hysteria2": "Hysteria 2 · mTLS"
+            default: "Fastway mTLS"
+            }
         default: kind.uppercased()
         }
         return protocolVersion.map { "\(label) v\($0)" } ?? label
     }
 
+    var networkLabel: String? { network.map { "network: \($0)" } }
+
+    var protocolSummary: String {
+        kind == "fastway-mtls" && network == "h2" ? "H2 (HTTP/2) · mTLS" : protocolName
+    }
+
+    private var protocolFields: [String] {
+        guard kind != "内置" else { return [protocolName] }
+        return ["type: \(kind)", networkLabel].compactMap { $0 }
+    }
+
+    var configuredTransport: String? {
+        network == nil ? nil : protocolFields.joined(separator: "  ·  ")
+    }
+
+    var protocolHelp: String { protocolFields.joined(separator: "\n") }
+
     func matchesProtocol(_ query: String) -> Bool {
         kind.localizedCaseInsensitiveContains(query)
             || protocolName.localizedCaseInsensitiveContains(query)
-            || (kind == "hysteria2" && query.lowercased() == "hy2")
+            || networkLabel?.localizedCaseInsensitiveContains(query) == true
+            || (network == "h2" && query.lowercased() == "http/2")
+            || ((kind == "hysteria2" || network == "hysteria2") && query.lowercased() == "hy2")
     }
 }
 

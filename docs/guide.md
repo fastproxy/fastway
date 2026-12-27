@@ -86,6 +86,8 @@ dist/Fastway.app/Contents/MacOS/Fastway --connect
 | **规则** · Rules | Filter by type, target, or keyword. Both views preserve rule order. Copy the filtered results. |
 | **设置** · Settings | Manage subscriptions, appearance, and menu bar rates. Clearing the field does not delete a saved subscription. |
 
+Check the protocol and transport under **连接 → 当前线路** (Connection → Current route) or **节点** (Nodes). Hover over the protocol to see `type` and the configured `network`, when present. For example, `type: fastway-mtls` means the client and gateway authenticate each other with certificates. With `network: h2`, the client prefers HTTP/2 and can negotiate HTTP/1.1 with an older gateway. The value `network: hysteria2` selects Hysteria 2. The label describes the configuration. A connection may negotiate a different protocol.
+
 Press `⌘1` through `⌘5` to switch pages. Use `⌘F` on the nodes and rules pages. Disconnect before editing a subscription. Changing only the refresh interval preserves the URL. If a provider removes a pinned node or changes it to an unsupported protocol, Fastway rejects the refresh. Choose another node or release the pin, then refresh again.
 
 ## Read private connection statistics

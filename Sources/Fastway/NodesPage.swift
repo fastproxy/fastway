@@ -13,7 +13,7 @@ final class NodesPage: NSViewController, NSTableViewDataSource, NSTableViewDeleg
     private let automatic = ActionButton("恢复自动", symbol: "arrow.triangle.2.circlepath")
     private let probe = ActionButton("全部测速", symbol: "speedometer", style: .primary)
     private let list = ListPane(label: "代理节点", rowHeight: 52,
-                                header: ListPane.heading(["节点名称", "协议", "延迟", "操作"], widths: NodeCell.widths))
+                                header: ListPane.heading(["节点名称", "协议与传输", "延迟", "操作"], widths: NodeCell.widths))
     private var rows: [EngineSnapshot.Node] = []
     private var groupName: String?
     private var renderedGroup: String?
@@ -54,7 +54,7 @@ final class NodesPage: NSViewController, NSTableViewDataSource, NSTableViewDeleg
         UIStyle.popup(groups, label: "策略组", target: self, action: #selector(switchGroup))
         UIStyle.popup(order, label: "节点排序", target: self, action: #selector(update))
         order.addItems(withTitles: ["默认顺序", "延迟优先", "名称排序"])
-        UIStyle.search(search, label: "搜索节点", placeholder: "搜索名称或协议", delegate: self)
+        UIStyle.search(search, label: "搜索节点", placeholder: "名称、协议或传输", delegate: self)
         let filters = UIStyle.row([UIStyle.caption("策略组", size: 13), groups, mode, NSView(), search, order])
         groups.widthAnchor.constraint(equalTo: filters.widthAnchor, multiplier: 0.25).isActive = true
         search.widthAnchor.constraint(equalTo: filters.widthAnchor, multiplier: 0.28).isActive = true
@@ -112,7 +112,7 @@ final class NodesPage: NSViewController, NSTableViewDataSource, NSTableViewDeleg
             } else if nodes.isEmpty {
                 list.empty.show("server.rack", "此策略组没有节点", "切换其他策略组，或检查订阅源。", pressed: nil)
             } else if rows.isEmpty {
-                list.empty.show("magnifyingglass", "没有匹配的节点", "可使用节点名称或协议进行搜索。", button: "清空搜索") { [weak self] in
+                list.empty.show("magnifyingglass", "没有匹配的节点", "可搜索节点名称、协议或传输方式。", button: "清空搜索") { [weak self] in
                     self?.search.stringValue = ""
                     self?.update()
                 }
@@ -177,11 +177,12 @@ final class NodesPage: NSViewController, NSTableViewDataSource, NSTableViewDeleg
 @MainActor
 private final class NodeCell: ListCell {
     static let id = NSUserInterfaceItemIdentifier("node-row")
-    static let widths: [CGFloat?] = [nil, 115, 122, 150]
+    static let widths: [CGFloat?] = [nil, 126, 122, 150]
     private let region = UIStyle.label(size: 12, weight: .medium, color: UIStyle.muted)
     private let name = UIStyle.label(size: 14)
     private let badge = UIStyle.label(size: 11, weight: .semibold, color: UIStyle.green)
     private let kind = UIStyle.caption()
+    private let network = UIStyle.caption(size: 11)
     private let bars = UIStyle.icon("chart.bar.fill", size: 12)
     private let delay = UIStyle.label(weight: .medium, monospaced: true)
     let pin = ActionButton("固定", symbol: "pin", style: .link)
@@ -198,7 +199,8 @@ private final class NodeCell: ListCell {
         let time = UIStyle.row([bars, delay, NSView()], spacing: 7)
         for button in [probe, pin] { button.compact = true }
         let actions = UIStyle.row([probe, pin, NSView()], spacing: 4)
-        setContents(ListPane.columns([node, kind, time, actions], widths: Self.widths))
+        let transport = UIStyle.column([kind, network], spacing: 2)
+        setContents(ListPane.columns([node, transport, time, actions], widths: Self.widths))
     }
     required init?(coder: NSCoder) { nil }
 
@@ -216,7 +218,10 @@ private final class NodeCell: ListCell {
         badge.isHidden = !current && !website
         badge.stringValue = fixed ? "已固定" : website ? "官网" : group?.usesSeparateWebsite == true ? "主线" : "当前"
         kind.stringValue = node.protocolName
-        kind.toolTip = node.protocolName
+        network.stringValue = node.networkLabel ?? ""
+        network.isHidden = node.network == nil
+        kind.toolTip = node.protocolHelp
+        network.toolTip = kind.toolTip
         if let ms = node.delay {
             delay.stringValue = "\(ms) ms"
             delay.textColor = ms < 120 ? UIStyle.green : ms < 260 ? UIStyle.warning : UIStyle.danger

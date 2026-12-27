@@ -60,6 +60,7 @@ public struct EngineSnapshot: Decodable, Sendable {
     public struct Node: Decodable, Sendable, Equatable {
         public let nodeId: UInt64?
         public let protocolVersion: Int?
+        public let network: String?
         public let name: String
         public let kind: String
         public let delay: UInt64?

@@ -17,6 +17,7 @@ final class OverviewPage: NSViewController {
     private let metrics = Metrics()
     private let route = UIStyle.label(size: 19, weight: .semibold)
     private let routeDetail = UIStyle.caption()
+    private let routeFields = UIStyle.caption(size: 12)
     private let mode = NSSegmentedControl(labels: RoutingMode.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
     private let health = UIStyle.label(monospaced: true)
     private let quality = QualityRow()
@@ -121,7 +122,7 @@ final class OverviewPage: NSViewController {
         ai.setContentCompressionResistancePriority(.required, for: .horizontal)
         for v in [ai, NSView(), policy] { policyRow.addArrangedSubview(v) }
         let availability = UIStyle.row([UIStyle.caption("节点状态", size: 13), NSView(), health])
-        let node = UIStyle.column([route, routeDetail], spacing: 5)
+        let node = UIStyle.column([route, routeDetail, routeFields], spacing: 5)
         let rows = UIStyle.column([routing, availability, quality.view, policyRow], spacing: 3)
         for row in rows.arrangedSubviews { row.heightAnchor.constraint(equalToConstant: 34).isActive = true }
         return UIStyle.column([header, node, rows], spacing: 16)
@@ -223,6 +224,11 @@ final class OverviewPage: NSViewController {
         profile.stringValue = name ?? ""
         profile.toolTip = name
         let group = snapshot?.defaultGroup
+        let node = snapshot?.standby?.state == .active ? nil : snapshot?.displayedNode
+        routeDetail.toolTip = node?.protocolHelp
+        routeFields.stringValue = node?.configuredTransport ?? ""
+        routeFields.isHidden = routeFields.stringValue.isEmpty
+        routeFields.toolTip = routeDetail.toolTip
         if snapshot?.mode == .direct {
             route.stringValue = "直连模式"
             routeDetail.stringValue = "直接连接目标地址"
@@ -231,9 +237,9 @@ final class OverviewPage: NSViewController {
             routeDetail.stringValue = "新连接优先尝试 " + (group?.current ?? "主节点")
         } else {
             route.stringValue = group?.current.map { NodeLabel($0).title } ?? "等待连接"
-            routeDetail.stringValue = snapshot?.displayedNode.map {
+            routeDetail.stringValue = node.map {
                 let selection = group?.fixed != nil ? "手动固定" : group?.kind == "select" ? "按配置选择" : "自动选择"
-                return "\($0.protocolName)   ·   \(selection)"
+                return "\($0.protocolSummary)   ·   \(selection)"
             } ?? "连接后显示当前线路和节点状态"
         }
         route.toolTip = route.stringValue

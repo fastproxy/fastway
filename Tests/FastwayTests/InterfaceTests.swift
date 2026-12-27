@@ -27,6 +27,38 @@ struct InterfaceTests {
     }
 
     @Test @MainActor
+    func configuredNetworkAndProtocolRemainDistinct() throws {
+        let data = Data("""
+        [
+          {"name":"A","kind":"fastway-mtls","network":"h2","tested":false,"available":true},
+          {"name":"B","kind":"fastway-mtls","network":"hysteria2","tested":false,"available":true},
+          {"name":"C","kind":"fastway-mtls","tested":false,"available":true},
+          {"name":"D","kind":"vless","network":"grpc","tested":false,"available":true},
+          {"name":"E","kind":"h2-connect","tested":false,"available":true}
+        ]
+        """.utf8)
+        let nodes = try JSONDecoder().decode([EngineSnapshot.Node].self, from: data)
+        #expect(nodes[0].protocolName == "H2 · mTLS")
+        #expect(nodes[0].networkLabel == "network: h2")
+        #expect(nodes[0].protocolSummary.contains("HTTP/2"))
+        #expect(nodes[0].protocolHelp == "type: fastway-mtls\nnetwork: h2")
+        #expect(nodes[1].protocolName == "Hysteria 2 · mTLS")
+        #expect(nodes[1].networkLabel == "network: hysteria2")
+        #expect(nodes[2].networkLabel == nil)
+        #expect(nodes[2].protocolSummary == "Fastway mTLS")
+        #expect(nodes[0].configuredTransport == "type: fastway-mtls  ·  network: h2")
+        #expect(nodes[2].configuredTransport == nil)
+        #expect(nodes[3].protocolSummary == "VLESS")
+        #expect(nodes[3].configuredTransport == "type: vless  ·  network: grpc")
+        #expect(nodes[4].networkLabel == nil)
+        #expect(nodes[4].protocolName == "H2 CONNECT")
+        for (query, expected) in [("network: h2", ["A"]), ("HTTP/2", ["A"]), ("H2 · mTLS", ["A"]),
+                                  ("HY2", ["B"]), ("Hysteria 2", ["B"]), ("mtls", ["A", "B", "C"]), ("gRPC", ["D"])] {
+            #expect(NodesPage.filtered(nodes, query: query, order: 0).map(\.name) == expected)
+        }
+    }
+
+    @Test @MainActor
     func recentQualitySeparatesPrimaryStagesFromFinalOutcomes() throws {
         _ = NSApplication.shared
         let row = QualityRow()

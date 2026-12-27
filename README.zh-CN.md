@@ -24,6 +24,8 @@ Fastway 把**建连性能和网络安全**放在首位。你可以使用自己�
 | HTTP、HTTPS、SOCKS4、SOCKS4a、SOCKS5 | SOCKS4 要求目标是 IPv4 地址。SOCKS4a 可将域名交给代理解析。 |
 | HTTP/2 CONNECT、MASQUE、TrustTunnel、NaiveProxy | MASQUE 使用 HTTP/3。TrustTunnel 和 NaiveProxy 支持 HTTP/2 和 HTTP/3。 |
 
+在**连接 → 当前线路**或**节点**页查看节点协议和配置的传输方式。私人节点的 `mTLS` 表示双向证书认证，`network: h2` 表示优先使用 HTTP/2。
+
 Fastway 只转发应用的 TCP 流量。通过 QUIC 或 HTTP/3 连接上游需要允许 UDP 出站。应用发出的通用 UDP 和 QUIC 流量不在转发范围内。
 
 ## 性能优化
