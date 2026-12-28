@@ -4,6 +4,8 @@
 
 These measurements used local processes on a Mac with Apple silicon running macOS. The Rust binaries were release builds with their own lockfiles. The tests used synthetic profiles and loopback servers. They did not use a live subscription, TUN, or the public internet.
 
+The [private gateway study](private-browser-study.md) compares Safari and Chrome page loads, connection reuse, and traffic privacy. It reports public network results separately.
+
 ## When the first node stalls
 
 Fastway 0.2.10 reached the backup in about **405 ms** in this test. Version 0.2.3 took about **6 seconds**. With a healthy first node, the ranges overlap. There is no clear improvement on that path.
