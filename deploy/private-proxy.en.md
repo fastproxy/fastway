@@ -6,10 +6,10 @@ This setup pairs one Mac with a Linux server that has a public IPv4 address. Fas
 
 ## What the gateway covers
 
-- Each service admits up to 32 pending handshakes, with at most eight per source IP. Devices behind one public address share that limit. Authentication, failure, cancellation, or an eight-second timeout releases the slot. The TCP and UDP services enforce these limits independently.
+- Each service admits up to 32 pending handshakes, with at most eight per source IP. Devices behind one public address share that limit. Authentication, failure, cancellation, or an eight-second timeout releases the slot. The primary and Hysteria 2 services have independent limits. The multi-protocol service shares one budget across TCP and UDP.
 - The server requires a trusted client certificate and omits the list of client CA names in the TLS certificate request. A connecting peer can still read the server certificate and its issuer.
 - The generated profile has one private node, no subscription, and no direct fallback. In rule mode a failed connection returns an error. Direct mode, quitting Fastway, or leaving TUN can allow direct access. Some apps ignore system proxy settings.
-- The gateway resolves hostnames and accepts public IPv4 destinations on TCP ports 80 and 443. It rejects local, private, metadata, and other reserved addresses. IPv6-only destinations, SSH, and application UDP traffic (including QUIC) are unsupported.
+- The gateway resolves hostnames and accepts public IPv4 destinations on TCP ports 80 and 443. It rejects local, private, metadata, and other reserved addresses. IPv6-only destinations, destination port 22, and application UDP traffic (including QUIC) are unsupported.
 - The server can see destinations and traffic patterns. Use HTTPS to the final site. The Fastway server does not log destination names, but the host, DNS provider, and cloud provider have separate logging policies.
 - The generated profile sets `x-fastway-preconnect: true`. After a real reply, Fastway can prepare one spare connection per host for `chatgpt.com`, `api.openai.com`, and `openai.com` on port 443. Each connection uses mutual TLS. The client sends no early page request. Unused spares expire after six seconds. After two unused spares for one host, Fastway pauses refills for that host. A predictable request interval allows one delayed refill. Two replies within six seconds can restart refills. A usable spare resets the expiry count when a request takes it. Set this field to `false` to disable them.
 - Private keys are stored in restricted files. Processes running under your account and administrators may be able to read them. Other local processes can use the running loopback proxy. The YAML file alone cannot connect a new device. Keep identity directories out of repositories, reports, and subscription providers.
@@ -40,6 +40,33 @@ rules:
 If you already enabled `x-fastway-domestic-direct`, upgrading from 0.2.11 adds the following 15 suffixes and their subdomains to the direct rules. To keep a particular host on the private route, place an explicit rule such as `DOMAIN,bbs.hupu.com,Private` before the final `MATCH`. Replace `Private` with your node name.
 
 `c-ctrip.com`, `cctv.com`, `doubanio.com`, `dpfile.com`, `fliggy.com`, `goofish.com`, `hupu.com`, `iqiyipic.com`, `meituan.net`, `pddpic.com`, `qunarzz.com`, `suning.com`, `xiachufang.com`, `xinhuanet.com`, and `ykimg.com`.
+
+## Add the multi-protocol service
+
+Fastway 0.3.0 can [compare and select 21 options](../docs/guide.md#compare-private-transports) on one gateway. The original TCP service continues to handle H2 by default and HTTP/1.1 CONNECT. The table uses default ports. A selection fails if its service is absent.
+
+| Listener | Paired client options |
+| --- | --- |
+| TCP 443 | HTTP/2 CONNECT, HTTP/1.1 CONNECT |
+| UDP 443 | Hysteria 2 |
+| UDP 8443 | TUIC v4, TUIC v5, Hysteria, HTTP/3 CONNECT (MASQUE TCP) |
+| TCP 8443 | AnyTLS v2, VLESS, Trojan, Shadowsocks, ShadowsocksR, VMess, Snell v4, Mieru v3, SSH, SOCKS4, SOCKS4a, SOCKS5, NaiveProxy, TrustTunnel |
+
+`fastway-multi` selects a handler on 8443 by ALPN and requires mutual TLS 1.3. Some protocols add session credentials or upstream connection acknowledgements specific to the paired Fastway client. The gateway exposes no plaintext proxy. SSH accepts a single `direct-tcpip` web connection and offers no system login. NaiveProxy and TrustTunnel use one H2 stream per connection. MASQUE supports TCP only, without CONNECT-UDP. The same destination restrictions apply throughout. The new process coalesces concurrent lookups, caches successful DNS answers for five seconds, and rechecks addresses before connecting.
+
+Check that the [systemd unit](fastway-multi.service) points to the existing credentials, both TCP and UDP 8443 are free, and neither installation path is in use. Limit source addresses in your firewall where practical. On the server, use the 0.3.0 Linux build for its architecture. These commands preserve the other services and certificates.
+
+```sh
+sudo install -m 0755 ./fastway-server /usr/local/bin/fastway-multi
+sudo install -m 0644 ./deploy/fastway-multi.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl start fastway-multi.service
+sudo systemctl is-active fastway-server.service fastway-multi.service
+sudo ss -lntp 'sport = :8443'
+sudo ss -lnup 'sport = :8443'
+```
+
+For a different port, change the auxiliary service’s `--listen` and the local profile’s top-level `x-fastway-multi-port` together and restart the core. Keep the node’s original `port` for identity lookup. Test one TCP and one UDP option with **服务器 → 测速所选**, then run `sudo systemctl enable fastway-multi.service`. To roll back, restore default H2 in the client and run `sudo systemctl disable --now fastway-multi.service`. The services on 443 can stay running. All transports still depend on a single IP address.
 
 ## Test Hysteria 2 alongside TCP
 
@@ -156,7 +183,7 @@ x-fastway-standby:
 
 ## Stop, renew, or recover
 
-On the server, `systemctl disable --now fastway-server` stops TCP sessions and disables TCP startup. If you installed the UDP service, run `systemctl disable --now fastway-hysteria2.service` as well before retiring an identity. Each process holds its own copy of the credentials. To return to an old profile, disconnect and import that profile. To restore the application files manually, quit Fastway and restore `profile.yaml` and `profile.json` from the same backup.
+On the server, `systemctl disable --now fastway-server` stops TCP sessions and disables TCP startup. If you installed the UDP service, run `systemctl disable --now fastway-hysteria2.service` as well before retiring an identity. If installed, also run `systemctl disable --now fastway-multi.service`. Each process holds its own copy of the credentials. To return to an old profile, disconnect and import that profile. To restore the application files manually, quit Fastway and restore `profile.yaml` and `profile.json` from the same backup.
 
 Device certificates last 365 days. The second command returns a nonzero status when the client certificate expires within 30 days.
 

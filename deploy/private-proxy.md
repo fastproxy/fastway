@@ -6,11 +6,11 @@
 
 ## 使用范围
 
-- 每项服务最多同时处理 32 个未完成的握手，同一来源 IP 最多占 8 个名额。共用公网 IP 的设备共享这一上限。认证完成、失败、取消或 8 秒超时后释放名额。TCP 和 UDP 服务各自执行这些限制。
+- 每项服务最多同时处理 32 个未完成的握手，同一来源 IP 最多占 8 个名额。共用公网 IP 的设备共享这一上限。认证完成、失败、取消或 8 秒超时后释放名额。原 TCP 和 Hysteria 2 服务各自执行这些限制。多协议服务的 TCP 与 UDP 共用一组限额。
 - 服务端仍然要求可信的客户端证书。请求客户端证书时不再附带客户端 CA 名称列表。发起握手的一方仍能读取服务端证书和签发者信息。
 - 自动生成的配置只有一个节点，没有订阅和直连备用。选用规则模式时，连接失败会报错。手动切到直连、退出 Fastway 或关闭 TUN 后，系统可以直接联网。系统代理模式只覆盖遵守代理设置的应用。
 - 配置中的 `x-fastway-preconnect: true` 会在收到实际回包后为 `chatgpt.com`、`api.openai.com`、`openai.com` 的 443 端口各保留至多一个备用连接。预连接使用经过双向认证的通道，不会提前发送网页请求，闲置 6 秒后关闭。同一域名连续两次预连接过期后，暂停补充。若请求间隔有规律，允许再延后尝试一次。6 秒内收到两次实际回包也会恢复补充。命中可用的预连接后，过期计数清零。设为 `false` 可关闭。
-- 只转发公网 IPv4 的 TCP 80 和 443。域名传给服务器解析，私网、本地地址、元数据地址及其他保留地址会被拒绝。不支持纯 IPv6 目标、SSH 和应用发出的 UDP 流量（包括 QUIC）。应用需要能回退到 TCP。
+- 只转发公网 IPv4 的 TCP 80 和 443。域名传给服务器解析，私网、本地地址、元数据地址及其他保留地址会被拒绝。不支持纯 IPv6 目标、目标端口 22 和应用发出的 UDP 流量（包括 QUIC）。应用需要能回退到 TCP。
 - 服务器能看到目标域名、地址和流量特征。请使用 HTTPS 保护到网站的内容。Fastway 服务本身不记录访问目标，系统日志、DNS 服务商和云平台各有自己的记录策略。
 - 私钥以权限受限的文件保存。同一 Mac 账户下的其他进程和管理员可能读取它。本机其他进程也能使用正在运行的本地代理。YAML 不含私钥，单独复制 YAML 不能在新设备上连接。请勿把密钥目录交给订阅源或上传到代码库。
 
@@ -40,6 +40,33 @@ rules:
 如果已经启用 `x-fastway-domestic-direct`，从 0.2.11 升级后，以下 15 个域名及其子域名也会匹配直连规则。要让某个主机继续走私人节点，可在最后一条 `MATCH` 之前加入显式规则，例如 `DOMAIN,bbs.hupu.com,Private`。将 `Private` 换成实际节点名。
 
 `c-ctrip.com`、`cctv.com`、`doubanio.com`、`dpfile.com`、`fliggy.com`、`goofish.com`、`hupu.com`、`iqiyipic.com`、`meituan.net`、`pddpic.com`、`qunarzz.com`、`suning.com`、`xiachufang.com`、`xinhuanet.com`、`ykimg.com`。
+
+## 增设多协议服务
+
+Fastway 0.3.0 可在同一台网关上[切换和比较 21 个选项](../docs/guide.zh-CN.md#对比私人协议)。已有 TCP 服务继续处理默认 H2 和 HTTP/1.1 CONNECT。下表端口为默认值，未安装对应服务的选项会失败。
+
+| 监听地址 | 配对客户端可选的协议 |
+| --- | --- |
+| TCP 443 | HTTP/2 CONNECT、HTTP/1.1 CONNECT |
+| UDP 443 | Hysteria 2 |
+| UDP 8443 | TUIC v4、TUIC v5、Hysteria、HTTP/3 CONNECT（MASQUE TCP） |
+| TCP 8443 | AnyTLS v2、VLESS、Trojan、Shadowsocks、ShadowsocksR、VMess、Snell v4、Mieru v3、SSH、SOCKS4、SOCKS4a、SOCKS5、NaiveProxy 和 TrustTunnel |
+
+`fastway-multi` 在 8443 上按 ALPN 匹配处理程序，要求 TLS 1.3 双向证书认证。部分协议使用配对专用的会话凭据或上游连接确认，只供配套的 Fastway 客户端使用。网关没有明文代理入口。SSH 只接受一条 `direct-tcpip` 网页连接，不提供系统登录。NaiveProxy 和 TrustTunnel 每条连接使用一个 H2 流。MASQUE 只支持 TCP，不提供 CONNECT-UDP。所有模式都执行相同的目标限制。新进程会合并同时到达的相同 DNS 查询，缓存成功结果 5 秒，并在连接前复核地址。
+
+确认已有网关的证书路径与 [systemd 单元](fastway-multi.service) 一致，TCP、UDP 8443 都空闲，两个安装路径均未使用。按需限制防火墙的来源地址。在服务器上使用适配其架构的 0.3.0 Linux 构建。下列操作保留原有服务和证书。
+
+```sh
+sudo install -m 0755 ./fastway-server /usr/local/bin/fastway-multi
+sudo install -m 0644 ./deploy/fastway-multi.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl start fastway-multi.service
+sudo systemctl is-active fastway-server.service fastway-multi.service
+sudo ss -lntp 'sport = :8443'
+sudo ss -lnup 'sport = :8443'
+```
+
+改用其他端口时，同步修改新服务的 `--listen` 和本地配置顶层的 `x-fastway-multi-port`，然后重新启动内核。节点的 `port` 仍为原端口，决定加载哪套设备身份。用**服务器 → 测速所选**验证 TCP 和 UDP 各一项，再执行 `sudo systemctl enable fastway-multi.service`。要撤回，在客户端恢复默认 H2，再运行 `sudo systemctl disable --now fastway-multi.service`。原 443 服务不需要重启。所有服务共用一个 IP，无法隔离整个 IP 不可达的风险。
 
 ## 并行测试 Hysteria 2
 
@@ -152,7 +179,7 @@ python3 -B scripts/verify-private.py "$ip" --port 7890
 
 ## 停用、换证和恢复
 
-在服务器执行 `systemctl disable --now fastway-server` 可立即断开 TCP 会话并停止 TCP 服务的开机启动。若装过 UDP 服务，停用旧身份前还要执行 `systemctl disable --now fastway-hysteria2.service`。两个进程各自持有已加载的凭据。需要恢复旧网络时，先断开 Fastway，再导入原配置。使用备份恢复时，`profile.yaml` 与 `profile.json` 必须来自同一份备份，完全退出应用后才可还原。
+在服务器执行 `systemctl disable --now fastway-server` 可立即断开 TCP 会话并停止 TCP 服务的开机启动。若装过 UDP 服务，停用旧身份前还要执行 `systemctl disable --now fastway-hysteria2.service`。装有多协议服务时一并执行 `systemctl disable --now fastway-multi.service`。每个进程各自持有已加载的凭据。需要恢复旧网络时，先断开 Fastway，再导入原配置。使用备份恢复时，`profile.yaml` 与 `profile.json` 必须来自同一份备份，完全退出应用后才可还原。
 
 证书有效期为 365 天。可用以下命令检查到期时间，第二条在到期前 30 天内返回非零退出码。
 

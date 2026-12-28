@@ -63,6 +63,34 @@ Use `type: fastway-mtls` in a local profile for a [paired gateway](../deploy/pri
 
 Only the TCP options support [time-limited standby](../deploy/private-proxy.en.md#time-limited-standby). A private Hysteria 2 profile must contain one node and no providers, standby policy, or group fallback. Omit the group to get a manual `select` group with no scheduled probes. Fastway returns an error without retrying over TCP or another node. Explicit `DIRECT` and `REJECT` rules still apply.
 
+## Compare private transports
+
+Connect with one local `fastway-mtls` node, `network: h2`, and no providers. Open **服务器** (Server) or press **⌘6**. The page lists client capabilities. Check which [services the gateway runs](../deploy/private-proxy.en.md#add-the-multi-protocol-service) before selecting one. All choices use TLS 1.3 and the paired device identity.
+
+1. Under **性能对比**, hold ⌘ to select H2 and at least one other row. Click **测速所选** to compare them or **全部测速** to test all 21 rows. Cancel at any time.
+2. Compare download and upload rates, first byte latency, jitter, success rate, reuse, and the last failure. **测速历史** keeps the last eight samples per transport on the current network. The separate live counters describe real connections.
+3. Choose **手动指定** to pin a transport or choose an automatic mode. Click **应用设置**. Check **新连接** for the choice and **最近协商** after a new private connection succeeds. `network: h2` still describes the profile.
+4. Choose **默认 H2** and apply to restore the profile’s negotiation, preconnections, and time-limited standby. Restarting the core also restores this default.
+
+Only new private flows use the new choice. Existing streams can finish. Manual and automatic modes bypass old preconnections, standby, and protocol retries. Routing rules, including explicit direct and reject decisions, still apply. SOCKS4 accepts IPv4 literals only. Choose SOCKS4a for hostnames.
+
+### Automatic modes
+
+| Mode | Ranking |
+| --- | --- |
+| **智能选择** | 45% throughput, 35% latency, 20% stability |
+| **极速优先** | 80% download, 20% upload, relative to the best observed rates |
+| **低延迟优先** | Lowest median time to first byte |
+| **稳定优先** | Higher success rate and less variation between consecutive latency samples |
+
+The core starts with H2 and updates its choice using a completed comparison from the last 30 minutes. Include H2 and the current transport. An eligible result needs both transfers and at least two successful latency probes. SOCKS4 cannot win. A switch needs a score improvement over 5%. The core rechecks a pending result after the 60-second hold and returns to H2 when the evidence expires. A change of core egress or a detected change in the Mac’s primary IPv4 interface, service, address, or router clears samples, cancels the test, and returns automatic modes to H2. Retest if two networks have the same settings. A manual pin stays in place.
+
+### What a test sends
+
+A comparison runs only when you request one. It uses the chosen private transports in sequence to reach `https://speed.cloudflare.com`. Each row sends three single-byte GETs and one 1 MiB GET to `/__down`, plus a 256 KiB synthetic POST to `/__up`. A full run transfers about 26.25 MiB of payload plus protocol overhead. Only the SOCKS4 test resolves that fixed hostname through the local egress DNS resolver. No browsing data is uploaded.
+
+Each probe has a 15-second limit. First byte timing includes the private dial and HTTPS handshake. Transfer rates use the interval from sending the HTTP request to verifying the response. The test measures the path through the gateway to Cloudflare. It cannot predict access to another site or future network restrictions. To avoid this traffic, leave the speed tests unused. Profile group checks and connection checks have separate settings.
+
 ## Connect and disconnect
 
 - **系统代理** covers apps that respect macOS proxy settings. Fastway first checks HTTPS connectivity through the local proxy to `www.gstatic.com` and `cp.cloudflare.com`. At least one must return HTTP 204 before Fastway applies the proxy settings. Disconnecting restores the settings owned by this session. A separate process attempts recovery if the app crashes.
@@ -85,10 +113,11 @@ dist/Fastway.app/Contents/MacOS/Fastway --connect
 | **节点** · Nodes | Search the offline cache. Once connected, test latency, cancel tests, sort, or pin a node with a double-click or Return. |
 | **规则** · Rules | Filter by type, target, or keyword. Both views preserve rule order. Copy the filtered results. |
 | **设置** · Settings | Manage subscriptions, appearance, and menu bar rates. Clearing the field does not delete a saved subscription. |
+| **服务器** · Server | Compare private transports, review recent measurements, and select a mode for new connections. |
 
-Check the protocol and transport under **连接 → 当前线路** (Connection → Current route) or **节点** (Nodes). Hover over the protocol to see `type` and the configured `network`, when present. For example, `type: fastway-mtls` means the client and gateway authenticate each other with certificates. With `network: h2`, the client prefers HTTP/2 and can negotiate HTTP/1.1 with an older gateway. The value `network: hysteria2` selects Hysteria 2. The label describes the configuration. A connection may negotiate a different protocol.
+Check the protocol and transport under **连接 → 当前线路** (Connection → Current route) or **节点** (Nodes). Hover over the protocol to see `type` and the configured `network`, when present. For example, `type: fastway-mtls` means the client and gateway authenticate each other with certificates. With `network: h2`, the client prefers HTTP/2 and can negotiate HTTP/1.1 with an older gateway. The value `network: hysteria2` selects Hysteria 2. The label describes the configuration. To check what the most recent private connection negotiated, open **服务器** and look for **最近协商**.
 
-Press `⌘1` through `⌘5` to switch pages. Use `⌘F` on the nodes and rules pages. Disconnect before editing a subscription. Changing only the refresh interval preserves the URL. If a provider removes a pinned node or changes it to an unsupported protocol, Fastway rejects the refresh. Choose another node or release the pin, then refresh again.
+Press `⌘1` through `⌘6` to switch pages. Use `⌘F` on the nodes and rules pages. Disconnect before editing a subscription. Changing only the refresh interval preserves the URL. If a provider removes a pinned node or changes it to an unsupported protocol, Fastway rejects the refresh. Choose another node or release the pin, then refresh again.
 
 ## Read private connection statistics
 

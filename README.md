@@ -44,6 +44,8 @@ Linux can use `splice` for direct SOCKS5 TCP relays. Encrypted paths keep their 
 
 The default gateway uses HTTP/1.1 over TCP. Set `network: h2` to share authenticated connections. Starting with 0.2.13, you can also test [Hysteria 2 on UDP 443](deploy/private-proxy.en.md#test-hysteria-2-alongside-tcp) alongside the TCP service. Both services use the same certificates. The Hysteria 2 trial requires a separate single-node profile and never switches to TCP or standby. [Compare the three transports](docs/guide.md#choose-a-private-gateway-transport).
 
+In 0.3.0, open **服务器** (Server) or press **⌘6** on a paired, single-node H2 profile. [Compare transports and switch new connections](docs/guide.md#compare-private-transports) without reconnecting TUN. **默认 H2** keeps the profile’s routing and standby settings. The optional [multi-protocol service](deploy/private-proxy.en.md#add-the-multi-protocol-service) listens on TCP and UDP 8443 with the existing certificates.
+
 When spare connections repeatedly expire unused, Fastway pauses refills for that host. After repeated network failures, it delays the next handshake. On **连接**, [connection statistics](docs/guide.md#read-private-connection-statistics) show where attempts failed and how often requests waited. These figures come from real requests without extra probes.
 
 The optional `x-fastway-domestic-direct: true` setting sends [listed domains](deploy/private-proxy.en.md#reuse-connections-and-choose-direct-routes) through your local network and DNS in rule mode. The generated private profile leaves it off.

@@ -44,6 +44,8 @@ Linux 上的 SOCKS5 直连 TCP 可用 `splice` 在内核中转发。加密连接
 
 默认使用基于 TCP 的 HTTP/1.1。设置 `network: h2` 可复用已认证的连接。从 0.2.13 起，可以保留 TCP 服务，同时[通过 UDP 443 测试 Hysteria 2](deploy/private-proxy.md#并行测试-hysteria-2)。两项服务共用原有证书。Hysteria 2 测试使用独立的单节点配置，失败时不会切回 TCP 或启用备用订阅。[对比三种传输方式](docs/guide.zh-CN.md#选择私人网关传输方式)。
 
+从 0.3.0 起，在已配对的单节点 H2 配置下，打开**服务器**或按 **⌘6**，即可[对比传输性能和切换新连接](docs/guide.zh-CN.md#对比私人协议)，无需重连 TUN。**默认 H2** 保留配置中的分流和备用策略。可选的[多协议服务](deploy/private-proxy.md#增设多协议服务)使用原证书，监听 TCP 和 UDP 8443。
+
 同一域名的预连接反复闲置过期后，Fastway 会暂停补充。连续出现网络故障时，内核会延后下一次握手。**连接**页的[连接统计](docs/guide.zh-CN.md#读懂私人连接统计)显示各阶段的失败次数和因退避而等待的请求数，数据来自实际请求，无需额外测速。
 
 规则模式下，开启 `x-fastway-domestic-direct: true` 可让[清单内的域名](deploy/private-proxy.md#复用连接和选择直连域名)使用本地网络和 DNS 直连。自动生成的私人配置默认关闭此项。
