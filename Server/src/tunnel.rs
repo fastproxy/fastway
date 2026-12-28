@@ -11,14 +11,35 @@ use tokio::{
 
 use crate::target::Target;
 
+mod encrypted;
+mod extended_http;
 pub mod hysteria2;
+mod legacy;
+pub mod multi_quic;
+mod multi_tcp;
 pub mod multiplex;
+mod private_ssh;
 
 const HEADER: Duration = Duration::from_secs(5);
 const DIAL: Duration = Duration::from_secs(5);
 const IDLE: Duration = Duration::from_secs(300);
 const PARENT_IDLE: Duration = Duration::from_secs(90);
 const MAX_HEADER: u64 = 8192;
+
+pub(crate) async fn serve_private(
+    kind: crate::private_transport::Transport,
+    tls: tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
+) -> anyhow::Result<()> {
+    use crate::private_transport::Transport::*;
+    match kind {
+        AnyTls | Vless | Trojan | Socks5 | Socks4a | Socks4 => multi_tcp::serve(kind, tls).await,
+        Shadowsocks | Ssr | VMess => encrypted::serve(kind, tls).await,
+        Naive | TrustTunnel => extended_http::serve(kind, tls).await,
+        Snell | Mieru => legacy::serve(kind, tls).await,
+        Ssh => private_ssh::serve(tls).await,
+        H2 | H1 | Hy2 | H3 | Tuic | Tuic4 | Hysteria => anyhow::bail!("wrong listener"),
+    }
+}
 
 async fn read_request(stream: &mut BufReader<impl AsyncRead + Unpin>) -> io::Result<Vec<u8>> {
     let mut reader = stream.take(MAX_HEADER);
@@ -95,18 +116,38 @@ async fn reject(client: &mut (impl AsyncWrite + Unpin), status: &str) -> io::Res
     .await?
 }
 
+const FIRST_READ: usize = 8 * 1024;
+const MAX_READ: usize = 32 * 1024;
+
+#[derive(Default)]
+struct RelayBuffer {
+    bytes: Vec<u8>,
+    filled: bool,
+}
+
+impl RelayBuffer {
+    async fn read(&mut self, reader: &mut (impl AsyncRead + Unpin)) -> io::Result<&[u8]> {
+        if self.bytes.is_empty() || self.filled && self.bytes.len() < MAX_READ {
+            self.bytes.resize((self.bytes.len() * 2).max(FIRST_READ), 0);
+        }
+        let count = reader.read(&mut self.bytes).await?;
+        self.filled = count == self.bytes.len();
+        Ok(&self.bytes[..count])
+    }
+}
+
 async fn forward(
     mut reader: impl AsyncRead + Unpin,
     mut writer: impl AsyncWrite + Unpin,
     progress: &Notify,
 ) -> io::Result<()> {
-    let mut buffer = [0; 16 * 1024];
+    let mut buffer = RelayBuffer::default();
     loop {
-        let n = reader.read(&mut buffer).await?;
-        if n == 0 {
+        let data = buffer.read(&mut reader).await?;
+        if data.is_empty() {
             return writer.shutdown().await;
         }
-        writer.write_all(&buffer[..n]).await?;
+        writer.write_all(data).await?;
         writer.flush().await?;
         progress.notify_one();
     }
@@ -173,6 +214,26 @@ mod tests {
             client.read_to_string(&mut response).await.unwrap();
             assert!(response.starts_with(&format!("HTTP/1.1 {status} ")));
         }
+    }
+
+    #[tokio::test]
+    async fn relay_grows_for_full_reads_without_losing_a_partial_tail() -> io::Result<()> {
+        let data: Vec<_> = (0..128 * 1024 + 11).map(|i| i as u8).collect();
+        let mut reader = data.as_slice();
+        let mut buffer = RelayBuffer::default();
+        let mut output = Vec::new();
+        let mut sizes = Vec::new();
+        loop {
+            let chunk = buffer.read(&mut reader).await?;
+            if chunk.is_empty() {
+                break;
+            }
+            sizes.push(chunk.len());
+            output.extend_from_slice(chunk);
+        }
+        assert_eq!(sizes, [8192, 16384, 32768, 32768, 32768, 8203]);
+        assert_eq!(output, data);
+        Ok(())
     }
 
     #[tokio::test(start_paused = true)]

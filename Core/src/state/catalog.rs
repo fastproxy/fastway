@@ -173,6 +173,8 @@ pub(super) struct Catalog {
     pub history: HashMap<ProbeKey, ProbeHistory>,
     pub service: Option<ServicePlan>,
     pub private_spares: Slots,
+    pub private_epoch: u64,
+    private_pinned: bool,
     pub warning: Option<&'static str>,
     pub provider_errors: BTreeMap<String, &'static str>,
 }
@@ -268,6 +270,8 @@ impl Catalog {
             history: HashMap::new(),
             service: None,
             private_spares: Slots::default(),
+            private_epoch: previous.map_or(0, |old| old.private_epoch),
+            private_pinned: previous.is_some_and(|old| old.private_pinned),
             probes: ProbeIndex::default(),
             global: None,
             warning: None,
@@ -485,6 +489,20 @@ impl Catalog {
         Ok(())
     }
 
+    pub fn sync_private(&mut self, choice: super::private::Choice) {
+        if self.private_epoch == choice.epoch {
+            return;
+        }
+        self.private_epoch = choice.epoch;
+        self.private_pinned = !choice.default;
+        self.private_spares = Slots::default();
+        self.history.clear();
+        for idx in 0..self.profile.groups.len() {
+            self.update_ranking(idx);
+        }
+        self.revision += 1;
+    }
+
     pub fn update_ranking(&mut self, idx: usize) -> bool {
         let config = &self.profile.groups[idx].config;
         let group = self.groups.get_mut(&config.name).unwrap();
@@ -510,7 +528,7 @@ impl Catalog {
             .enumerate()
             .filter(|(_, m)| m.available)
         {
-            if config.kind == "select" {
+            if config.kind == "select" || self.private_pinned {
                 group.candidates.push(i);
                 return current != Some(i);
             }

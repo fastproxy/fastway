@@ -3,8 +3,8 @@
 //! The library still drives control streams, response decoding and all DATA.
 use futures_util::future::BoxFuture;
 use std::{
-    cell::Cell,
     pin::{Pin, pin},
+    sync::{Arc, Mutex},
     task::{Context, Poll, ready},
     time::Duration,
 };
@@ -17,14 +17,25 @@ use h3::{
 };
 use xray_proxy::outbound::Http2ConnectRequest;
 
+pub(super) type Pending = Arc<Mutex<Option<Stream>>>;
+
 pub(super) struct Connect<T> {
     inner: T,
-    request: Cell<Option<Stream>>,
+    request: Pending,
 }
 
 impl Connect<h3_quinn::Connection> {
+    pub(super) fn new(connection: quinn::Connection, request: Pending) -> Self {
+        Self {
+            inner: h3_quinn::Connection::new(connection),
+            request,
+        }
+    }
+}
+
+impl Stream {
     pub(super) async fn new(
-        connection: quinn::Connection,
+        connection: &quinn::Connection,
         request: &Http2ConnectRequest,
     ) -> Result<Self> {
         let mut headers = BytesMut::new();
@@ -39,14 +50,11 @@ impl Connect<h3_quinn::Connection> {
         headers[1..3].copy_from_slice(&(0x4000 | size as u16).to_be_bytes());
         let (send, recv) = connection.open_bi().await?;
         Ok(Self {
-            inner: h3_quinn::Connection::new(connection),
-            request: Cell::new(Some(Stream {
-                send,
-                recv: Some(Receive(recv)),
-                headers: headers.freeze(),
-                pending: None,
-                finishing: None,
-            })),
+            send,
+            recv: Some(Receive(recv)),
+            headers: headers.freeze(),
+            pending: None,
+            finishing: None,
         })
     }
 }
@@ -105,7 +113,7 @@ impl quic::Connection<Bytes> for Connect<h3_quinn::Connection> {
     fn opener(&self) -> Self::OpenStreams {
         Connect {
             inner: quic::Connection::<Bytes>::opener(&self.inner),
-            request: Cell::new(self.request.take()),
+            request: self.request.clone(),
         }
     }
 }
@@ -122,6 +130,8 @@ where
     ) -> Poll<Result<Stream, StreamErrorIncoming>> {
         Poll::Ready(
             self.request
+                .lock()
+                .unwrap()
                 .take()
                 .ok_or_else(|| stream_error("CONNECT already opened")),
         )

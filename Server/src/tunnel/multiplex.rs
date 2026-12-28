@@ -4,34 +4,43 @@ use std::{
     sync::Arc,
 };
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use h2::{
     RecvStream, SendStream,
     server::{self, SendResponse},
 };
 use http::{Method, Request, Response, StatusCode, Version, header};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, split},
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt, split},
     sync::{Notify, Semaphore},
     task::JoinSet,
     time::timeout,
 };
+use tokio_util::codec::{Decoder, Encoder};
 
 use super::{DIAL, HEADER, MAX_HEADER, PARENT_IDLE, Target, with_idle};
 
+#[path = "../../../Shared/naive.rs"]
+mod naive;
+
 const STREAMS: usize = 96;
+
+pub(super) fn builder(streams: u32) -> server::Builder {
+    let mut builder = server::Builder::new();
+    builder
+        .max_concurrent_streams(streams)
+        .max_header_list_size(MAX_HEADER as u32)
+        .initial_window_size(1024 * 1024)
+        .initial_connection_window_size(4 * 1024 * 1024)
+        .max_send_buffer_size(64 * 1024);
+    builder
+}
 
 pub async fn serve(
     client: impl AsyncRead + AsyncWrite + Unpin,
     sessions: Arc<Semaphore>,
 ) -> anyhow::Result<()> {
-    let handshake = server::Builder::new()
-        .max_concurrent_streams(STREAMS as u32)
-        .max_header_list_size(MAX_HEADER as u32)
-        .initial_window_size(1024 * 1024)
-        .initial_connection_window_size(4 * 1024 * 1024)
-        .max_send_buffer_size(64 * 1024)
-        .handshake(client);
+    let handshake = builder(STREAMS as u32).handshake(client);
     let mut connection = timeout(HEADER, handshake).await??;
     let mut children = JoinSet::new();
     let mut idle = HEADER;
@@ -57,14 +66,14 @@ pub async fn serve(
                 }
                 children.spawn(async move {
                     let _permit = permit;
-                    let _ = connect(request, reply).await;
+                    let _ = connect::<false>(request, reply).await;
                 });
             }
         }
     }
 }
 
-fn target<T>(request: &Request<T>) -> Option<Target<'_>> {
+pub(super) fn target<T>(request: &Request<T>) -> Option<Target<'_>> {
     let uri = request.uri();
     let authority = uri.authority()?.as_str();
     let headers = request.headers();
@@ -92,14 +101,17 @@ fn response(status: StatusCode) -> Response<()> {
     response
 }
 
-fn reject(reply: &mut SendResponse<Bytes>, status: StatusCode) -> io::Result<()> {
+pub(super) fn reject(reply: &mut SendResponse<Bytes>, status: StatusCode) -> io::Result<()> {
     reply
         .send_response(response(status), true)
         .map_err(io::Error::other)?;
     Ok(())
 }
 
-async fn connect(request: Request<RecvStream>, mut reply: SendResponse<Bytes>) -> io::Result<()> {
+pub(super) async fn connect<const PADDED: bool>(
+    request: Request<RecvStream>,
+    mut reply: SendResponse<Bytes>,
+) -> io::Result<()> {
     let Some(destination) = target(&request) else {
         return reject(&mut reply, StatusCode::BAD_REQUEST);
     };
@@ -116,13 +128,20 @@ async fn connect(request: Request<RecvStream>, mut reply: SendResponse<Bytes>) -
         _ => return reject(&mut reply, StatusCode::BAD_GATEWAY),
     };
     upstream.set_nodelay(true)?;
+    let mut accepted = response(StatusCode::OK);
+    if PADDED {
+        accepted.headers_mut().insert(
+            "padding",
+            naive::header().parse().map_err(io::Error::other)?,
+        );
+    }
     let send = reply
-        .send_response(response(StatusCode::OK), false)
+        .send_response(accepted, false)
         .map_err(io::Error::other)?;
-    relay(request.into_body(), send, upstream).await
+    relay::<PADDED>(request.into_body(), send, upstream).await
 }
 
-async fn relay(
+async fn relay<const PADDED: bool>(
     mut recv: RecvStream,
     mut send: SendStream<Bytes>,
     upstream: impl AsyncRead + AsyncWrite + Unpin,
@@ -130,29 +149,48 @@ async fn relay(
     let (mut reader, mut writer) = split(upstream);
     let progress = Notify::new();
     let upload = async {
+        let mut decoder = naive::Padding::default();
+        let mut pending = BytesMut::new();
         while let Some(frame) = recv.data().await {
             let frame = frame.map_err(io::Error::other)?;
             if !frame.is_empty() {
-                writer.write_all(&frame).await?;
+                if PADDED && decoder.active() {
+                    pending.extend_from_slice(&frame);
+                    while let Some(data) = decoder.decode(&mut pending)? {
+                        writer.write_all(&data).await?;
+                    }
+                } else {
+                    writer.write_all(&frame).await?;
+                }
                 recv.flow_control()
                     .release_capacity(frame.len())
                     .map_err(io::Error::other)?;
                 progress.notify_one();
             }
         }
+        if PADDED && !pending.is_empty() {
+            return Err(ErrorKind::UnexpectedEof.into());
+        }
         writer.shutdown().await
     };
     let download = async {
-        let mut buffer = [0; 16 * 1024];
+        let mut encoder = naive::Padding::default();
+        let mut buffer = super::RelayBuffer::default();
         loop {
-            let count = tokio::select! {
-                result = reader.read(&mut buffer) => result?,
+            let chunk = tokio::select! {
+                result = buffer.read(&mut reader) => result?,
                 _ = poll_fn(|cx| send.poll_reset(cx)) => return Err(ErrorKind::BrokenPipe.into()),
             };
-            if count == 0 {
+            if chunk.is_empty() {
                 return send.send_data(Bytes::new(), true).map_err(io::Error::other);
             }
-            let mut bytes = Bytes::copy_from_slice(&buffer[..count]);
+            let mut bytes = if PADDED && encoder.active() {
+                let mut frame = BytesMut::with_capacity(chunk.len() + 258);
+                encoder.encode(chunk, &mut frame)?;
+                frame.freeze()
+            } else {
+                Bytes::copy_from_slice(chunk)
+            };
             while !bytes.is_empty() {
                 send.reserve_capacity(bytes.len());
                 while send.capacity() == 0 {
@@ -179,7 +217,7 @@ async fn relay(
 mod tests {
     use super::*;
     use h2::client;
-    use tokio::io::duplex;
+    use tokio::io::{AsyncReadExt, duplex};
 
     #[tokio::test]
     async fn denial_and_resource_limits_are_per_stream() -> anyhow::Result<()> {
@@ -231,6 +269,16 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn relay_preserves_half_close_and_flow_control() -> anyhow::Result<()> {
+        exercise_relay::<false>().await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn naive_padding_crosses_data_frames_and_stops_after_eight_records() -> anyhow::Result<()>
+    {
+        exercise_relay::<true>().await
+    }
+
+    async fn exercise_relay<const PADDED: bool>() -> anyhow::Result<()> {
         let (client, socket) = duplex(8192);
         let (upstream, mut peer) = duplex(128);
         let (sender, driver) = client::Builder::new()
@@ -247,12 +295,23 @@ mod tests {
         let (req, mut reply) = connection.accept().await.unwrap()?;
         let server = tokio::spawn(async move { connection.accept().await });
         let out = reply.send_response(Response::new(()), false)?;
-        let relay = tokio::spawn(relay(req.into_body(), out, upstream));
+        let relay = tokio::spawn(relay::<PADDED>(req.into_body(), out, upstream));
         let mut recv = response.await?.into_body();
+        if PADDED {
+            for byte in b"abcdefgh" {
+                send.send_data(Bytes::from_static(&[0]), false)?;
+                send.send_data(Bytes::copy_from_slice(&[1, 2, *byte, 0, 0]), false)?;
+            }
+        }
         send.send_data(Bytes::from_static(b"request"), true)?;
         let mut request = Vec::new();
         peer.read_to_end(&mut request).await?;
-        assert_eq!(request, b"request");
+        let expected = if PADDED {
+            &b"abcdefghrequest"[..]
+        } else {
+            b"request"
+        };
+        assert_eq!(request, expected);
         let reader = async {
             let mut data = Vec::new();
             while let Some(frame) = recv.data().await {
@@ -269,7 +328,23 @@ mod tests {
         };
         let (bytes, sent) = tokio::join!(reader, writer);
         sent?;
-        assert_eq!(bytes?, payload);
+        let bytes = bytes?;
+        if PADDED {
+            let mut wire = bytes.as_slice();
+            let mut data = Vec::new();
+            for _ in 0..8 {
+                let count = usize::from(u16::from_be_bytes([wire[0], wire[1]]));
+                let padding = usize::from(wire[2]);
+                assert!(count > 0);
+                data.extend_from_slice(&wire[3..3 + count]);
+                wire = &wire[3 + count + padding..];
+            }
+            assert!(!wire.is_empty());
+            data.extend_from_slice(wire);
+            assert_eq!(data, payload);
+        } else {
+            assert_eq!(bytes, payload);
+        }
         relay.await??;
         driver.abort();
         server.abort();

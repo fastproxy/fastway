@@ -35,6 +35,7 @@ pub struct Profile {
     pub x_fastway_mux: Option<bool>,
     pub x_fastway_preconnect: Option<bool>,
     pub x_fastway_standby: Option<StandbyPolicy>,
+    pub x_fastway_multi_port: Option<u16>,
     #[serde(default = "default_port")]
     pub mixed_port: u16,
     #[serde(default)]
@@ -588,6 +589,21 @@ pub struct CompiledProfile {
     pub group_order: Vec<usize>,
 }
 
+impl Profile {
+    pub fn paired_h2(&self) -> Option<&Node> {
+        match self.proxies.as_slice() {
+            [node]
+                if self.proxy_providers.is_empty()
+                    && node.uses_local_identity()
+                    && node.network.as_deref() == Some("h2") =>
+            {
+                Some(node)
+            }
+            _ => None,
+        }
+    }
+}
+
 impl CompiledProfile {
     pub fn parse(data: &[u8]) -> Result<Self> {
         let mut profile: Profile = parse_yaml(data)?;
@@ -595,6 +611,12 @@ impl CompiledProfile {
             !profile.proxies.is_empty() || !profile.proxy_providers.is_empty(),
             "profile has no nodes or providers"
         );
+        if let Some(port) = profile.x_fastway_multi_port {
+            ensure!(
+                port != 0 && profile.paired_h2().is_some_and(|node| port != node.port),
+                "auxiliary listener requires a distinct port and a single local H2 gateway"
+            );
+        }
         let private_hysteria2 = profile.proxies.iter().any(Node::private_hysteria2);
         if private_hysteria2 {
             ensure!(

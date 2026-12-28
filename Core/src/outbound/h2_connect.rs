@@ -5,12 +5,17 @@ use bytes::Bytes;
 use http_body_util::Empty;
 use hyper::client::conn::http2;
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use tokio::time::timeout;
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    time::timeout,
+};
 use tokio_util::task::AbortOnDropHandle;
 use xray_proxy::outbound::{Http2ConnectRequest, HttpAccount, encode_http2_connect_request};
 use xray_transport::{
     ConnectorConfig, DnsResolver, TlsClientConfig, TransportDialer, validate_tls_server_name,
 };
+
+use crate::private_transport::Transport;
 
 use super::{BoxStream, Destination, Node, SessionStream, naive, raw_tcp};
 
@@ -23,6 +28,7 @@ enum Protocol {
 pub(super) struct ConnectRequest {
     account: Option<HttpAccount>,
     protocol: Protocol,
+    paired: bool,
 }
 
 impl ConnectRequest {
@@ -40,7 +46,47 @@ impl ConnectRequest {
             (None, None) if anonymous => None,
             _ => bail!("CONNECT requires both username and password"),
         };
-        Ok(Self { account, protocol })
+        Ok(Self {
+            account,
+            protocol,
+            paired: false,
+        })
+    }
+
+    pub(super) fn paired(kind: Transport, password: &str) -> Result<Self> {
+        let protocol = match kind {
+            Transport::Naive => Protocol::Naive,
+            Transport::TrustTunnel => Protocol::TrustTunnel,
+            _ => bail!("invalid paired HTTP transport"),
+        };
+        let account =
+            HttpAccount::new(kind.id(), password).context("invalid CONNECT credentials")?;
+        Ok(Self {
+            account: Some(account),
+            protocol,
+            paired: true,
+        })
+    }
+
+    pub(super) async fn open_h2(
+        &self,
+        tls: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        request: &Http2ConnectRequest,
+    ) -> Result<BoxStream> {
+        let (mut sender, driver) = http2::Builder::new(TokioExecutor::new())
+            .max_header_list_size(32 * 1024)
+            .max_concurrent_streams(0)
+            .handshake(TokioIo::new(tls))
+            .await?;
+        let driver = AbortOnDropHandle::new(tokio::spawn(driver));
+        let http = Self::http(request)?.body(Empty::<Bytes>::new())?;
+        let response = sender.send_request(http).await?;
+        self.check(&response)?;
+        let stream = hyper::upgrade::on(response).await?;
+        Ok(self.tunnel(Box::new(SessionStream {
+            inner: TokioIo::new(stream),
+            _session: (driver, sender),
+        })))
     }
 
     pub(super) fn encode(&self, destination: &Destination) -> Result<Http2ConnectRequest> {
@@ -82,7 +128,16 @@ impl ConnectRequest {
 
     pub(super) fn check<B>(&self, response: &http::Response<B>) -> Result<()> {
         ensure!(response.status() == http::StatusCode::OK, "CONNECT denied");
-        if matches!(self.protocol, Protocol::Naive) {
+        let padded = matches!(self.protocol, Protocol::Naive);
+        if self.paired {
+            let headers = response.headers();
+            ensure!(
+                headers.get_all("padding").iter().count() == usize::from(padded)
+                    && !headers.contains_key("padding-type-reply"),
+                "unexpected private CONNECT framing"
+            );
+        }
+        if padded {
             ensure!(
                 response
                     .headers()
@@ -170,20 +225,7 @@ impl Client {
                 "proxy did not negotiate HTTP/2"
             );
             tls.release_record_alignment();
-            let (mut sender, driver) = http2::Builder::new(TokioExecutor::new())
-                .max_header_list_size(32 * 1024)
-                .max_concurrent_streams(0)
-                .handshake(TokioIo::new(tls))
-                .await?;
-            let driver = AbortOnDropHandle::new(tokio::spawn(driver));
-            let http = ConnectRequest::http(&request)?.body(Empty::<Bytes>::new())?;
-            let response = sender.send_request(http).await?;
-            self.request.check(&response)?;
-            let stream = hyper::upgrade::on(response).await?;
-            Ok(self.request.tunnel(Box::new(SessionStream {
-                inner: TokioIo::new(stream),
-                _session: (driver, sender),
-            })))
+            self.request.open_h2(tls, &request).await
         })
         .await?
     }

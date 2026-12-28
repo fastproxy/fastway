@@ -945,6 +945,7 @@ dependencies = [
  "hyper-util",
  "ipnet",
  "libc",
+ "marmo-proto",
  "md-5 0.10.6",
  "percent-encoding",
  "rand 0.9.5",
@@ -974,6 +975,7 @@ dependencies = [
  "xray-quinn",
  "xray-routing",
  "xray-transport",
+ "zeroize",
 ]
 
 [[package]]
@@ -1584,6 +1586,15 @@ dependencies = [
 
 [[package]]
 name = "keccak"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb26cec98cce3a3d96cbb7bced3c4b16e3d13f27ec56dbd62cbc8f39cfb9d653"
+dependencies = [
+ "cpufeatures 0.2.17",
+]
+
+[[package]]
+name = "keccak"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8f198d1db720e4940b5a493201d199d9f24f568f8f746bd13706243a2f71598"
@@ -1636,6 +1647,38 @@ name = "managed"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ca88d725a0a943b096803bd34e73a4437208b6077654cc4ecb2947a5f91618d"
+
+[[package]]
+name = "marmo-net"
+version = "0.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af80d3f03605a40cdd6c1912f0013de945ce2a428826a2c2a5de8d1a3d9cf662"
+dependencies = [
+ "idna",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "marmo-proto"
+version = "0.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "30c6ab15b2a53a33897f8a65be8042a4de8b845090089ed66a3d594f1f6caa73"
+dependencies = [
+ "aes",
+ "aes-gcm",
+ "base64 0.22.1",
+ "blake3",
+ "chacha20poly1305 0.11.0",
+ "hmac 0.12.1",
+ "httparse",
+ "marmo-net",
+ "md-5 0.10.6",
+ "sha2 0.10.9",
+ "sha3 0.10.9",
+ "subtle",
+ "thiserror 2.0.21",
+ "zeroize",
+]
 
 [[package]]
 name = "matchit"
@@ -2568,12 +2611,22 @@ dependencies = [
 
 [[package]]
 name = "sha3"
+version = "0.10.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77fd7028345d415a4034cf8777cd4f8ab1851274233b45f84e3d955502d93874"
+dependencies = [
+ "digest 0.10.7",
+ "keccak 0.1.6",
+]
+
+[[package]]
+name = "sha3"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be176f1a57ce4e3d31c1a166222d9768de5954f811601fb7ca06fc8203905ce1"
 dependencies = [
  "digest 0.11.3",
- "keccak",
+ "keccak 0.2.2",
 ]
 
 [[package]]
@@ -2583,7 +2636,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09057cb2149ad4cbd2da1e26b351f9a4c354219421229c69c3063e6f61947c4a"
 dependencies = [
  "digest 0.11.3",
- "keccak",
+ "keccak 0.2.2",
  "sponge-cursor",
 ]
 
@@ -3680,7 +3733,7 @@ dependencies = [
  "prost",
  "rand 0.8.8",
  "sha2 0.11.1",
- "sha3",
+ "sha3 0.11.0",
  "thiserror 2.0.21",
  "tokio",
  "uuid",

@@ -7,15 +7,38 @@ use russh::{
 use std::{
     io,
     net::Shutdown,
+    os::fd::AsFd,
     pin::Pin,
     sync::Arc,
     task::{Context as TaskContext, Poll},
     time::Duration,
 };
 use tokio::{
-    io::{AsyncRead, AsyncWrite, ReadBuf},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf},
     net::TcpStream,
 };
+
+#[path = "../../../Shared/ssh_auth.rs"]
+mod auth;
+
+pub(super) async fn paired(
+    mut tls: tokio_rustls::client::TlsStream<TcpStream>,
+    target: &Destination,
+) -> Result<BoxStream> {
+    let password = auth::password(tls.get_ref().1)?;
+    let mut digest = [0; 32];
+    tls.read_exact(&mut digest).await?;
+    let guard = CloseSocket(tls.get_ref().0.as_fd().try_clone_to_owned()?.into());
+    connect_on(
+        tls,
+        guard,
+        target,
+        "fastway",
+        &password,
+        Arc::from([Fingerprint::Sha256(digest)]),
+    )
+    .await
+}
 
 pub struct Client {
     username: String,
@@ -117,31 +140,46 @@ impl Client {
     ) -> Result<BoxStream> {
         let socket = socket.into_std()?;
         let guard = CloseSocket(socket.try_clone()?);
-        let mut config = client::Config::default();
-        config.inactivity_timeout = Some(Duration::from_secs(180));
-        config.max_channels = 1;
-        config.window_size = 256 * 1024;
-        let mut session = client::connect_stream(
-            Arc::new(config),
+        connect_on(
             TcpStream::from_std(socket)?,
-            HostKeys(self.pins.clone()),
+            guard,
+            target,
+            &self.username,
+            &self.password,
+            self.pins.clone(),
         )
         .await
-        .map_err(|_| anyhow!("SSH handshake or host verification failed"))?;
-        let auth = session
-            .authenticate_password(self.username.as_str(), self.password.as_str())
-            .await
-            .map_err(|_| anyhow!("SSH authentication failed"))?;
-        ensure!(auth.success(), "SSH authentication rejected");
-        let channel = session
-            .channel_open_direct_tcpip(target.host.as_str(), u32::from(target.port), "127.0.0.1", 0)
-            .await
-            .map_err(|_| anyhow!("SSH forwarding denied"))?;
-        Ok(Box::new(Tunnel {
-            stream: channel.into_stream(),
-            _socket: guard,
-        }))
     }
+}
+
+async fn connect_on(
+    socket: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    guard: CloseSocket,
+    target: &Destination,
+    username: &str,
+    password: &str,
+    pins: Arc<[Fingerprint]>,
+) -> Result<BoxStream> {
+    let mut config = client::Config::default();
+    config.inactivity_timeout = Some(Duration::from_secs(180));
+    config.max_channels = 1;
+    config.window_size = 256 * 1024;
+    let mut session = client::connect_stream(Arc::new(config), socket, HostKeys(pins))
+        .await
+        .map_err(|_| anyhow!("SSH handshake or host verification failed"))?;
+    let auth = session
+        .authenticate_password(username, password)
+        .await
+        .map_err(|_| anyhow!("SSH authentication failed"))?;
+    ensure!(auth.success(), "SSH authentication rejected");
+    let channel = session
+        .channel_open_direct_tcpip(target.host.as_str(), u32::from(target.port), "127.0.0.1", 0)
+        .await
+        .map_err(|_| anyhow!("SSH forwarding denied"))?;
+    Ok(Box::new(Tunnel {
+        stream: channel.into_stream(),
+        _socket: guard,
+    }))
 }
 
 // russh spawns its transport task before key exchange finishes. Close both halves

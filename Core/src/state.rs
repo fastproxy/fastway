@@ -12,12 +12,14 @@ use xray_transport::DnsResolver;
 
 use crate::{
     config::{CompiledProfile, MAX_PROFILE, Mode},
-    outbound::{Connector, Destination},
+    outbound::{BoxStream, Connector, Destination, MtlsFailure, PrivatePeers},
+    private_transport::Transport,
 };
 
 mod catalog;
 mod dial;
 mod prepare;
+mod private;
 mod probes;
 mod providers;
 mod quality;
@@ -45,6 +47,8 @@ pub struct State {
     sources: Sources,
     standby: Option<Arc<standby::Standby>>,
     quality: Option<quality::Window>,
+    private: Option<private::Controller>,
+    private_peers: PrivatePeers,
     catalog: RwLock<Catalog>,
     probes: ProbePool,
     pub stats: Arc<Stats>,
@@ -88,6 +92,11 @@ impl State {
             }
             _ => None,
         };
+        let private = profile
+            .profile
+            .paired_h2()
+            .map(|_| private::Controller::new());
+        let private_peers = PrivatePeers::new(&profile.profile);
         let sources = Sources::new(profile_dir, state_dir, &profile);
         let (providers, staged) = sources.load(&profile, &egress).await;
         let catalog = Catalog::build(Arc::new(profile), providers, egress, None)?;
@@ -98,6 +107,8 @@ impl State {
             sources,
             standby,
             quality,
+            private,
+            private_peers,
             catalog: RwLock::new(catalog),
             probes: ProbePool::new()?,
             stats: Arc::new(Stats::new(monitor_connections)),
@@ -120,7 +131,9 @@ impl State {
         ensure!(
             profile.profile.proxy_providers == catalog.profile.profile.proxy_providers
                 && profile.profile.proxies == catalog.profile.profile.proxies
-                && profile.profile.x_fastway_standby == catalog.profile.profile.x_fastway_standby,
+                && profile.profile.x_fastway_standby == catalog.profile.profile.x_fastway_standby
+                && profile.profile.x_fastway_multi_port
+                    == catalog.profile.profile.x_fastway_multi_port,
             "live updates may change rules and groups only"
         );
         if profile.groups.iter().map(|g| &g.config).eq(catalog
@@ -168,6 +181,10 @@ impl State {
             next,
             Some(&catalog),
         )?;
+        if let Some(private) = &self.private {
+            private.network_changed();
+            catalog.sync_private(private.choice());
+        }
         self.probes.catalog_changed(&catalog);
         Ok(())
     }
@@ -184,8 +201,20 @@ impl State {
         self.catalog.write().unwrap().select(group, node.as_deref())
     }
 
+    async fn private_probe(
+        &self,
+        transport: Transport,
+        target: &Destination,
+    ) -> Result<(BoxStream, bool)> {
+        let egress = self.catalog.read().unwrap().egress.clone();
+        Ok(self
+            .private_peers
+            .open(transport, target, &egress, &mut false)
+            .await?)
+    }
+
     pub async fn connect(&self, destination: &Destination) -> Result<Dialed, DialError> {
-        let (egress, routes, race_nodes, mux, page_permit, spare, trace) = loop {
+        let (egress, routes, race_nodes, mux, page_permit, spare, trace, selection) = loop {
             let (profile, mode, egress) = {
                 let catalog = self.catalog.read().unwrap();
                 (
@@ -224,8 +253,21 @@ impl State {
             let mut routes = ArrayVec::<Route, ROUTE_ATTEMPTS>::new();
             let lane = catalog.routes_for(selected, destination, &mut routes);
             let transport = catalog.transport(lane, destination);
+            let selection = match (&self.private, routes.first()) {
+                (Some(controller), Some(Route::Node(node)))
+                    if matches!(node.connector, Some(Connector::FastwayMtls(_))) =>
+                {
+                    let choice = controller.choice();
+                    if !choice.default {
+                        routes.truncate(1);
+                    }
+                    (routes.len() == 1).then_some((controller, choice))
+                }
+                _ => None,
+            };
+            let allow_spare = selection.is_none_or(|(_, choice)| choice.default);
             let spare = match routes.first() {
-                Some(Route::Node(node)) => transport.spares.and_then(|slots| {
+                Some(Route::Node(node)) if allow_spare => transport.spares.and_then(|slots| {
                     slots.checkout(destination, node, &egress, transport.mux.as_ref())
                 }),
                 _ => None,
@@ -257,6 +299,7 @@ impl State {
                 transport.page_permit,
                 spare,
                 trace,
+                selection,
             );
         };
         let (refill, ready) = spare.unzip();
@@ -272,7 +315,28 @@ impl State {
             )
             .map(|window| (window, Instant::now()));
         let mut attempt = quality::Attempt::default();
-        let result = if let Some(stream) = ready
+        let mut reused = false;
+        let result = if let Some((_, choice)) = selection
+            && !choice.default
+            && let [Route::Node(node)] = routes.as_slice()
+        {
+            self.private_peers
+                .open(choice.transport, destination, &egress, &mut attempt.waited)
+                .await
+                .map(|(stream, hit)| {
+                    reused = hit;
+                    (
+                        Some(node.as_ref()),
+                        stream,
+                        choice.transport.multiplexed(),
+                        None,
+                    )
+                })
+                .map_err(|failure| {
+                    attempt.failure = Some(failure);
+                    DialError::Unavailable
+                })
+        } else if let Some(stream) = ready
             && let Some(Route::Node(node)) = routes.first()
         {
             Ok((Some(node.as_ref()), stream, mux.is_some(), None))
@@ -305,6 +369,21 @@ impl State {
                 .await
                 .map(|(picked, stream, multiplexed)| (picked, stream, multiplexed, None))
         };
+        if let Some((controller, choice)) = selection {
+            let observation = match &result {
+                Ok((_, stream, _, None)) if choice.default => {
+                    let protocol = if stream.private_multiplexed() {
+                        Transport::H2
+                    } else {
+                        Transport::H1
+                    };
+                    Ok((protocol, stream.h2_reused()))
+                }
+                Ok((_, _, _, None)) => Ok((choice.transport, reused)),
+                _ => Err(attempt.failure.unwrap_or(MtlsFailure::Unavailable)),
+            };
+            controller.observe(choice, observation);
+        }
         if let Some((window, start)) = measurement {
             window.record(
                 match &result {

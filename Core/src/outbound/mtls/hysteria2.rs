@@ -60,9 +60,9 @@ struct Parent {
 
 // A configured client certificate alone doesn't require a TLS peer to request it.
 #[derive(Debug)]
-struct ClientAuth {
-    identity: Arc<dyn ResolvesClientCert>,
-    selected: AtomicBool,
+pub(super) struct ClientAuth {
+    pub(super) identity: Arc<dyn ResolvesClientCert>,
+    pub(super) selected: AtomicBool,
 }
 
 impl ResolvesClientCert for ClientAuth {
@@ -152,7 +152,7 @@ impl Client {
         dialer: &Arc<TransportDialer>,
         started: Instant,
         waited: &mut bool,
-    ) -> Result<Arc<Parent>, Failure> {
+    ) -> Result<(Arc<Parent>, bool), Failure> {
         let deadline = started + CONNECT;
         let network = Arc::downgrade(dialer);
         let mut current = timeout_at(deadline, self.current.lock())
@@ -168,7 +168,7 @@ impl Client {
                         && parent.client.is_live() =>
                 {
                     *last_open = Instant::now();
-                    return Ok(parent.clone());
+                    return Ok((parent.clone(), true));
                 }
                 State::Failed(at) if started <= *at => return Err(Failure::Quic),
                 _ => {}
@@ -197,7 +197,7 @@ impl Client {
                 Err(_) => State::Failed(Instant::now()),
             },
         });
-        result
+        result.map(|parent| (parent, false))
     }
 
     pub(crate) async fn connect(
@@ -206,16 +206,27 @@ impl Client {
         dialer: &Arc<TransportDialer>,
         waited: &mut bool,
     ) -> Result<BoxStream, Failure> {
+        self.open(target, dialer, waited)
+            .await
+            .map(|(stream, _)| stream)
+    }
+
+    pub(super) async fn open(
+        &self,
+        target: &Destination,
+        dialer: &Arc<TransportDialer>,
+        waited: &mut bool,
+    ) -> Result<(BoxStream, bool), Failure> {
         validate_target(target)?;
         let started = Instant::now();
-        let parent = self.session(dialer, started, waited).await?;
+        let (parent, reused) = self.session(dialer, started, waited).await?;
         match timeout_at(
             started + CONNECT,
             parent.client.open_tcp(&target.xray_target()),
         )
         .await
         {
-            Ok(Ok(stream)) => Ok(Box::new(stream)),
+            Ok(Ok(stream)) => Ok((Box::new(stream), reused)),
             Ok(Err(HysteriaError::SessionLimit | HysteriaError::Target)) => {
                 Err(Failure::Unavailable)
             }

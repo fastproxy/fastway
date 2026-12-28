@@ -297,6 +297,7 @@ impl Lease {
         let response = response.await?;
         anyhow::ensure!(response.status() == StatusCode::OK, "CONNECT rejected");
         Ok(Tunnel {
+            reused: send.stream_id().as_u32() > 1,
             recv: response.into_body(),
             chunk: Bytes::new(),
             send: Some(send),
@@ -307,6 +308,7 @@ impl Lease {
 }
 
 pub(in crate::outbound) struct Tunnel {
+    pub(in crate::outbound) reused: bool,
     recv: RecvStream,
     chunk: Bytes,
     send: Option<SendStream<Bytes>>,

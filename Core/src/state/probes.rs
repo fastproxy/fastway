@@ -220,6 +220,7 @@ impl ProbeHistory {
 #[derive(Clone, Copy)]
 struct Measurement {
     id: u64,
+    private_epoch: u64,
     delay: Option<u64>,
 }
 
@@ -227,7 +228,7 @@ type SharedProbe = OnceCell<Measurement>;
 pub(super) struct ProbePool {
     tls: TlsConnector,
     permits: Semaphore,
-    flights: SyncMutex<HashMap<ProbeKey, Weak<SharedProbe>>>,
+    flights: SyncMutex<HashMap<(ProbeKey, u64), Weak<SharedProbe>>>,
     jobs: SyncMutex<HashMap<String, Arc<Job>>>,
     pub changed: Arc<Notify>,
 }
@@ -252,7 +253,7 @@ impl ProbePool {
         })
     }
 
-    fn shared(&self, key: &ProbeKey) -> Arc<SharedProbe> {
+    fn shared(&self, key: &(ProbeKey, u64)) -> Arc<SharedProbe> {
         let mut flights = self.flights.lock().unwrap();
         if let Some(cell) = flights.get(key).and_then(Weak::upgrade) {
             return cell;
@@ -347,7 +348,7 @@ impl Catalog {
         let mut affected = HashSet::new();
         let mut changed = false;
         for (key, result) in batch {
-            if !self.probes.contains(key) {
+            if result.private_epoch != self.private_epoch || !self.probes.contains(key) {
                 continue;
             }
             let history = self.history.entry(key.clone()).or_default();
@@ -657,6 +658,9 @@ impl State {
     async fn probe_one(&self, key: ProbeKey) -> Option<u64> {
         let result = self.shared_measure(&key).await;
         self.publish_probes(&[(key, result)]);
+        if result.private_epoch != self.probe_epoch() {
+            return None;
+        }
         result.delay
     }
 
@@ -687,24 +691,37 @@ impl State {
     }
 
     fn publish_probes(&self, batch: &[(ProbeKey, Measurement)]) {
-        self.catalog.write().unwrap().record_probes(batch);
+        let mut catalog = self.catalog.write().unwrap();
+        if let Some(controller) = &self.private {
+            catalog.sync_private(controller.choice());
+        }
+        catalog.record_probes(batch);
+    }
+
+    fn probe_epoch(&self) -> u64 {
+        self.private
+            .as_ref()
+            .map_or(0, |controller| controller.choice().epoch)
     }
 
     async fn shared_measure(&self, key: &ProbeKey) -> Measurement {
-        let cell = self.probes.shared(key);
+        let private_epoch = self.probe_epoch();
+        let flight = (key.clone(), private_epoch);
+        let cell = self.probes.shared(&flight);
         let result = *cell
             .get_or_init(|| async {
                 static NEXT: AtomicU64 = AtomicU64::new(1);
                 let delay = self.probe_delay(key, &key.spec).await;
                 Measurement {
                     id: NEXT.fetch_add(1, Ordering::Relaxed),
+                    private_epoch,
                     delay,
                 }
             })
             .await;
         let mut flights = self.probes.flights.lock().unwrap();
         if Arc::strong_count(&cell) == 1 {
-            flights.remove(key);
+            flights.remove(&flight);
         }
         result
     }
@@ -739,9 +756,20 @@ impl State {
                 .context("probe port is missing")?,
         )?;
         let started = Instant::now();
-        let mut socket = connector
-            .connect(&destination, &egress.dialer, egress.resolver.as_ref())
-            .await?;
+        let mut socket = if let Some(controller) = &self.private
+            && matches!(connector, Connector::FastwayMtls(_))
+            && let choice = controller.choice()
+            && !choice.default
+        {
+            self.private_peers
+                .open(choice.transport, &destination, egress, &mut false)
+                .await?
+                .0
+        } else {
+            connector
+                .connect(&destination, &egress.dialer, egress.resolver.as_ref())
+                .await?
+        };
         if url.scheme() == "https" {
             let name = rustls::pki_types::ServerName::try_from(destination.host.clone())?;
             socket = Box::new(self.probes.tls.connect(name, socket).await?);

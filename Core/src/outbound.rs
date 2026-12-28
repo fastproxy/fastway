@@ -34,6 +34,12 @@ pub trait Stream: AsyncRead + AsyncWrite + Send + Unpin + std::any::Any {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin + 'static> Stream for T {}
 
 impl dyn Stream {
+    pub fn h2_reused(&self) -> bool {
+        (self as &dyn std::any::Any)
+            .downcast_ref::<mtls::multiplex::Tunnel>()
+            .is_some_and(|t| t.reused)
+    }
+
     pub fn private_multiplexed(&self) -> bool {
         let stream = self as &dyn std::any::Any;
         stream.is::<mtls::multiplex::Tunnel>()
@@ -117,7 +123,7 @@ mod socks4;
 mod ssh;
 mod tuic;
 mod verified_tls;
-pub(crate) use mtls::Failure as MtlsFailure;
+pub(crate) use mtls::{Failure as MtlsFailure, PrivatePeers};
 
 pub enum Connector {
     AnyTls(anytls::Client),

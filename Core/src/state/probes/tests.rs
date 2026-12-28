@@ -28,7 +28,14 @@ async fn fixture() -> (State, ProbeKey, ProbeKey) {
 }
 
 fn sample(key: &ProbeKey, id: u64, delay: Option<u64>) -> (ProbeKey, Measurement) {
-    (key.clone(), Measurement { id, delay })
+    (
+        key.clone(),
+        Measurement {
+            id,
+            delay,
+            private_epoch: 0,
+        },
+    )
 }
 
 fn status(state: &State) -> Value {

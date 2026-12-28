@@ -145,7 +145,7 @@ async fn heartbeats(connection: Connection, version: u8) {
     }
 }
 
-fn connect_header(version: u8, target: &Destination) -> Vec<u8> {
+pub(super) fn connect_header(version: u8, target: &Destination) -> Vec<u8> {
     let mut header = vec![version, 1];
     match target.ip {
         Some(IpAddr::V4(ip)) => {

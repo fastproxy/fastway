@@ -2,6 +2,8 @@ mod config;
 mod control;
 mod egress;
 mod outbound;
+#[path = "../../Shared/private_transport.rs"]
+pub mod private_transport;
 mod proxy;
 #[cfg(target_os = "linux")]
 mod splice;

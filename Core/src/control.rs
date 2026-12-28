@@ -2,17 +2,18 @@ use std::sync::Arc;
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, Query, Request, State as Extract},
+    extract::{DefaultBodyLimit, Path, Query, Request, State as Extract, rejection::JsonRejection},
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, patch, put},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
     config::Mode,
+    private_transport::Transport,
     state::{State, Versions},
 };
 
@@ -23,6 +24,18 @@ pub fn router(state: Arc<State>, secret: Option<String>) -> Router {
         .route("/updates", get(updates))
         .route("/version", get(version))
         .route("/mode", patch(mode))
+        .route(
+            "/private/transports",
+            get(private_status).put(select_private),
+        )
+        .route(
+            "/private/transports/compare",
+            axum::routing::post(compare_private).delete(cancel_private),
+        )
+        .route(
+            "/private/transports/history",
+            axum::routing::delete(reset_private),
+        )
         .route("/groups/{group}/selection", put(select).delete(automatic))
         .route("/groups/{group}/probe", put(probe_group).post(start_job))
         .route("/probes/{id}", get(job).delete(cancel_job))
@@ -72,6 +85,85 @@ async fn authorize(
 
 async fn status(Extract(state): Extract<Arc<State>>) -> Json<crate::state::Snapshot> {
     Json(state.snapshot(Versions::default()))
+}
+
+async fn private_status(Extract(state): Extract<Arc<State>>) -> Response {
+    optional(state.private_status())
+}
+
+fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PrivateSelection {
+    mode: String,
+    #[serde(default, deserialize_with = "present")]
+    protocol: Option<String>,
+}
+
+async fn select_private(
+    Extract(state): Extract<Arc<State>>,
+    input: Result<Json<PrivateSelection>, JsonRejection>,
+) -> Response {
+    let Ok(Json(selection)) = input else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    match state.select_private(&selection.mode, selection.protocol.as_deref()) {
+        Ok(status) => optional(status),
+        Err(_) => StatusCode::BAD_REQUEST.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PrivateComparison {
+    #[serde(default, deserialize_with = "present")]
+    protocols: Option<Vec<String>>,
+}
+
+impl PrivateComparison {
+    fn transports(self) -> Option<Vec<Transport>> {
+        let Some(ids) = self.protocols else {
+            return Some(Transport::ALL.to_vec());
+        };
+        if ids.is_empty() || ids.len() > Transport::ALL.len() {
+            return None;
+        }
+        let mut transports = Vec::with_capacity(ids.len());
+        for id in ids {
+            let transport = Transport::parse(&id)?;
+            if transports.contains(&transport) {
+                return None;
+            }
+            transports.push(transport);
+        }
+        Some(transports)
+    }
+}
+
+async fn compare_private(
+    Extract(state): Extract<Arc<State>>,
+    input: Result<Json<PrivateComparison>, JsonRejection>,
+) -> Response {
+    let Some(transports) = input.ok().and_then(|Json(data)| data.transports()) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    match state.compare_private(transports) {
+        Ok(status) => optional(status),
+        Err(_) => StatusCode::CONFLICT.into_response(),
+    }
+}
+
+async fn reset_private(Extract(state): Extract<Arc<State>>) -> Response {
+    optional(state.reset_private_history())
+}
+
+async fn cancel_private(Extract(state): Extract<Arc<State>>) -> Response {
+    optional(state.cancel_private())
 }
 
 async fn updates(
@@ -224,7 +316,7 @@ async fn provider(Extract(runtime): Extract<Arc<State>>, Path(name): Path<String
     optional(runtime.provider_info(&name))
 }
 
-fn optional(value: Option<Value>) -> Response {
+fn optional(value: Option<impl Serialize>) -> Response {
     value.map_or_else(
         || StatusCode::NOT_FOUND.into_response(),
         |value| Json(value).into_response(),
@@ -271,5 +363,34 @@ async fn close_connection(
         StatusCode::NO_CONTENT
     } else {
         StatusCode::NOT_FOUND
+    }
+}
+
+#[cfg(test)]
+mod private_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_invalid_filters_never_expand_to_an_all_transport_comparison() {
+        let parse = |value: Value| {
+            serde_json::from_value::<PrivateComparison>(value)
+                .ok()
+                .and_then(PrivateComparison::transports)
+        };
+        assert_eq!(parse(json!({})).unwrap(), Transport::ALL);
+        assert_eq!(
+            parse(json!({"protocols":["http1","h2"]})).unwrap(),
+            [Transport::H1, Transport::H2]
+        );
+        for invalid in [
+            json!({"protocols":[]}),
+            json!({"protocols":null}),
+            json!({"protocols":["unknown"]}),
+            json!({"protocols":["h2","h2"]}),
+            json!({"protocol":"h2"}),
+            json!({"host":"untrusted.test"}),
+        ] {
+            assert!(parse(invalid).is_none());
+        }
     }
 }

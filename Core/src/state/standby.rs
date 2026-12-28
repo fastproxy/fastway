@@ -265,7 +265,7 @@ fn eligible(target: &Destination) -> bool {
         )
 }
 
-fn public_ipv4(ip: Ipv4Addr) -> bool {
+pub(super) fn public_ipv4(ip: Ipv4Addr) -> bool {
     !(ip.is_private()
         || ip.is_loopback()
         || ip.is_link_local()

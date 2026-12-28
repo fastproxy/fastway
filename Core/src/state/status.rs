@@ -123,9 +123,19 @@ impl State {
 
     pub fn snapshot(&self, versions: Versions) -> Snapshot {
         let mut catalog = self.catalog.read().unwrap();
-        if catalog.mux_retired() {
+        if catalog.mux_retired()
+            || self
+                .private
+                .as_ref()
+                .is_some_and(|c| c.choice().epoch != catalog.private_epoch)
+        {
             drop(catalog);
-            self.catalog.write().unwrap().remove_retired_mux();
+            let mut next = self.catalog.write().unwrap();
+            next.remove_retired_mux();
+            if let Some(controller) = &self.private {
+                next.sync_private(controller.choice());
+            }
+            drop(next);
             catalog = self.catalog.read().unwrap();
         }
         let (upload_total, download_total, active_count) = self.stats.totals();

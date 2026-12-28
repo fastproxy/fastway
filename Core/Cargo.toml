@@ -45,6 +45,7 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 url = { version = "2", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
 webpki-roots = "1"
+zeroize = "1"
 # Keep the adapters on the same upstream revision. The 0.11 series
 # uses its own transport packages and includes the Linux musl ABI fix.
 xray-config = { git = "https://github.com/aimalygin/xray-rust", rev = "5696d0200062797924f8c469d39d656a34c3bbbf" }
@@ -57,6 +58,7 @@ xray-routing = { git = "https://github.com/aimalygin/xray-rust", rev = "5696d020
 xray-transport = { git = "https://github.com/aimalygin/xray-rust", rev = "5696d0200062797924f8c469d39d656a34c3bbbf" }
 
 [dev-dependencies]
+marmo-proto = "=0.0.4"
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 tokio = { version = "1", features = ["test-util"] }
 

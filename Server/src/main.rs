@@ -1,4 +1,6 @@
 mod admission;
+#[path = "../../Shared/private_transport.rs"]
+pub mod private_transport;
 mod target;
 mod tunnel;
 
@@ -15,6 +17,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use nix::{libc, unistd::Uid};
+use private_transport::{Listener, Transport};
 use rustls::{
     RootCertStore, ServerConfig,
     crypto::ring,
@@ -25,18 +28,26 @@ use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
 use tokio_rustls::TlsAcceptor;
 
 const HANDSHAKE: Duration = Duration::from_secs(8);
-const USAGE: &str = "fastway-server [--hysteria2] --listen 0.0.0.0:443 --credentials-dir PATH";
+const USAGE: &str =
+    "fastway-server [--hysteria2 | --multi] --listen 0.0.0.0:443 --credentials-dir PATH";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Primary,
+    Hy2,
+    Multi,
+}
 
 struct Options {
     address: SocketAddrV4,
     dir: PathBuf,
-    hysteria2: bool,
+    mode: Mode,
 }
 
 fn options(mut args: impl Iterator<Item = OsString>) -> Result<Options> {
     let mut listen: Option<SocketAddrV4> = None;
     let mut dir = None;
-    let mut hysteria2 = false;
+    let mut mode = Mode::Primary;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--listen") if listen.is_none() => {
@@ -50,17 +61,21 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Result<Options> {
             }
             Some("--credentials-dir") if dir.is_none() => {
                 let value = args.next().context(USAGE)?;
-                ensure!(!value.is_empty() && value != "--hysteria2", USAGE);
+                ensure!(
+                    !value.is_empty() && !value.as_encoded_bytes().starts_with(b"--"),
+                    USAGE
+                );
                 dir = Some(PathBuf::from(value));
             }
-            Some("--hysteria2") if !hysteria2 => hysteria2 = true,
+            Some("--hysteria2") if mode == Mode::Primary => mode = Mode::Hy2,
+            Some("--multi") if mode == Mode::Primary => mode = Mode::Multi,
             _ => bail!(USAGE),
         }
     }
     Ok(Options {
         address: listen.filter(|addr| addr.port() > 0).context(USAGE)?,
         dir: dir.context(USAGE)?,
-        hysteria2,
+        mode,
     })
 }
 
@@ -125,22 +140,66 @@ async fn main() -> ExitCode {
 }
 
 async fn run() -> Result<()> {
-    let Options {
-        address,
-        dir,
-        hysteria2,
-    } = options(std::env::args_os().skip(1)).context(USAGE)?;
+    let Options { address, dir, mode } = options(std::env::args_os().skip(1)).context(USAGE)?;
     let identity = identity(&dir).context("Cannot load server credentials")?;
-    let sessions = Arc::new(Semaphore::new(256));
+    let sessions = Arc::new(Semaphore::new(if mode == Mode::Multi { 128 } else { 256 }));
     let handshakes = Arc::new(Semaphore::new(32));
     let sources = Arc::new(admission::Sources::default());
-    if hysteria2 {
+    if mode == Mode::Hy2 {
         return tunnel::hysteria2::Listener::bind(address, identity)?
             .serve(sessions, handshakes, sources)
             .await;
     }
+    let udp = if mode == Mode::Multi {
+        let peer = Identity {
+            client_ca: identity.client_ca.clone(),
+            cert: identity.cert.clone(),
+            key: identity.key.clone_key(),
+        };
+        Some(tunnel::multi_quic::Listener::bind(address, peer)?)
+    } else {
+        None
+    };
+    let tcp = serve_tcp(
+        address,
+        identity,
+        mode,
+        sessions.clone(),
+        handshakes.clone(),
+        sources.clone(),
+    );
+    if let Some(udp) = udp {
+        tokio::select! {
+            result = tcp => result,
+            result = udp.serve(sessions, handshakes, sources) => result,
+        }
+    } else {
+        tcp.await
+    }
+}
+
+fn tcp_transports() -> impl Iterator<Item = Transport> {
+    Transport::ALL
+        .iter()
+        .copied()
+        .filter(|kind| kind.listener() == Listener::Tcp)
+}
+
+async fn serve_tcp(
+    address: SocketAddrV4,
+    identity: Identity,
+    mode: Mode,
+    sessions: Arc<Semaphore>,
+    handshakes: Arc<Semaphore>,
+    sources: Arc<admission::Sources>,
+) -> Result<()> {
+    let expires = tunnel::hysteria2::deadline(&identity.cert)?;
     let mut config = tls_config(identity).context("Cannot load server credentials")?;
-    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    config.alpn_protocols = if mode == Mode::Multi {
+        tcp_transports().map(|p| p.alpn().to_vec()).collect()
+    } else {
+        vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+    };
     let tls = TlsAcceptor::from(Arc::new(config));
     let listener = TcpListener::bind(address)
         .await
@@ -164,15 +223,37 @@ async fn run() -> Result<()> {
                 return;
             };
             drop(handshake);
-            match client.get_ref().1.alpn_protocol() {
-                Some(b"h2") => {
-                    let _ = tunnel::multiplex::serve(client, sessions).await;
-                }
-                Some(b"http/1.1") | None => {
-                    let _ = tunnel::serve(client).await;
-                }
-                Some(_) => (),
+            let tls = client.get_ref().1;
+            let Some(peer_expiry) = tls
+                .peer_certificates()
+                .and_then(|c| c.first())
+                .and_then(|c| tunnel::hysteria2::deadline(c).ok())
+            else {
+                return;
+            };
+            let deadline = expires.min(peer_expiry);
+            if deadline <= tokio::time::Instant::now() {
+                return;
             }
+            let serve = async move {
+                let alpn = client.get_ref().1.alpn_protocol();
+                if mode == Mode::Multi {
+                    if let Some(kind) = tcp_transports().find(|p| Some(p.alpn()) == alpn) {
+                        let _ = tunnel::serve_private(kind, client).await;
+                    }
+                } else {
+                    match alpn {
+                        Some(b"h2") => {
+                            let _ = tunnel::multiplex::serve(client, sessions).await;
+                        }
+                        Some(b"http/1.1") | None => {
+                            let _ = tunnel::serve(client).await;
+                        }
+                        Some(_) => (),
+                    }
+                }
+            };
+            let _ = tokio::time::timeout_at(deadline, serve).await;
         });
     }
 }
@@ -185,9 +266,27 @@ mod tests {
     fn hysteria2_is_an_explicit_listener_choice() {
         let parse = |line: &str| options(line.split_whitespace().map(OsString::from));
         let required = "--listen 127.0.0.1:443 --credentials-dir credentials";
-        assert!(!parse(required).unwrap().hysteria2);
-        assert!(parse(&format!("--hysteria2 {required}")).unwrap().hysteria2);
-        assert!(parse(&format!("{required} --hysteria2")).unwrap().hysteria2);
+        assert_eq!(parse(required).unwrap().mode, Mode::Primary);
+        assert_eq!(
+            parse(&format!("--hysteria2 {required}")).unwrap().mode,
+            Mode::Hy2
+        );
+        assert_eq!(
+            parse(&format!("{required} --hysteria2")).unwrap().mode,
+            Mode::Hy2
+        );
+        assert_eq!(
+            parse(&format!("{required} --multi")).unwrap().mode,
+            Mode::Multi
+        );
+        for bad in [
+            "--multi --multi",
+            "--multi --hysteria2",
+            "--hysteria2 --multi",
+        ] {
+            assert!(parse(&format!("{required} {bad}")).is_err());
+        }
+        assert!(parse("--listen 127.0.0.1:8443 --credentials-dir --multi").is_err());
         assert!(parse(&format!("{required} --hysteria2 --hysteria2")).is_err());
         assert!(parse("--listen 127.0.0.1:443 --credentials-dir --hysteria2").is_err());
     }

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::io::{self, ErrorKind};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use nix::ifaddrs::getifaddrs;
@@ -19,7 +19,10 @@ struct Answer {
     addresses: Vec<SocketAddr>,
 }
 
-type DnsCache = Mutex<BTreeMap<(String, u16), Answer>>;
+type Name = (String, u16);
+type DnsCache = Mutex<BTreeMap<Name, Answer>>;
+type Pending = Mutex<BTreeMap<Name, Weak<tokio::sync::Mutex<()>>>>;
+static PENDING: Pending = Mutex::new(BTreeMap::new());
 static DNS: DnsCache = Mutex::new(BTreeMap::new());
 
 fn resolve(
@@ -133,30 +136,68 @@ impl<'a> Target<'a> {
 
     pub async fn connect(&self) -> io::Result<TcpStream> {
         let port = self.port;
-        // getaddrinfo can outlive the async timeout. Keep its permit until it returns.
-        let permit = LOOKUPS.try_acquire().map_err(|_| ErrorKind::WouldBlock)?;
         let vetted = match self.host {
-            Host::Address(ip) => spawn_blocking(move || {
-                let _permit = permit;
-                allowed_addresses(vec![SocketAddr::new(ip.into(), port)], &local_addresses()?)
-            }),
-            Host::Name(name) => {
-                let key = (format!("{}.", name.to_ascii_lowercase()), port);
+            Host::Address(ip) => {
+                let permit = LOOKUPS.try_acquire().map_err(|_| ErrorKind::WouldBlock)?;
                 spawn_blocking(move || {
                     let _permit = permit;
-                    resolve(
-                        &DNS,
-                        key,
-                        Instant::now(),
-                        |name, port| Ok((name, port).to_socket_addrs()?.collect()),
-                        local_addresses,
-                    )
+                    allowed_addresses(vec![SocketAddr::new(ip.into(), port)], &local_addresses()?)
                 })
+                .await??
             }
-        }
-        .await??;
+            Host::Name(name) => {
+                lookup_name(
+                    (format!("{}.", name.to_ascii_lowercase()), port),
+                    |name, port| Ok((name, port).to_socket_addrs()?.collect()),
+                    local_addresses,
+                )
+                .await?
+            }
+        };
         TcpStream::connect(vetted.as_slice()).await
     }
+}
+
+fn miss_lock(key: &Name) -> io::Result<Option<Arc<tokio::sync::Mutex<()>>>> {
+    if DNS
+        .lock()
+        .unwrap()
+        .get(key)
+        .is_some_and(|a| a.expires > Instant::now())
+    {
+        return Ok(None);
+    }
+    let mut pending = PENDING.lock().unwrap();
+    if let Some(lock) = pending.get(key).and_then(Weak::upgrade) {
+        return Ok(Some(lock));
+    }
+    if pending.len() >= MAX_ENTRIES {
+        pending.retain(|_, lock| lock.strong_count() > 0);
+        if pending.len() >= MAX_ENTRIES {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+    }
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    pending.insert(key.clone(), Arc::downgrade(&lock));
+    Ok(Some(lock))
+}
+
+async fn lookup_name(
+    key: Name,
+    lookup: impl FnOnce(&str, u16) -> io::Result<Vec<SocketAddr>> + Send + 'static,
+    local: impl FnOnce() -> io::Result<Vec<Ipv4Addr>> + Send + 'static,
+) -> io::Result<Vec<SocketAddr>> {
+    let guard = match miss_lock(&key)? {
+        Some(lock) => Some(lock.lock_owned().await),
+        None => None,
+    };
+    let permit = LOOKUPS.try_acquire().map_err(|_| ErrorKind::WouldBlock)?;
+    spawn_blocking(move || {
+        // getaddrinfo can outlive a cancelled dial. Hold both limits until it returns.
+        let _permits = (guard, permit);
+        resolve(&DNS, key, Instant::now(), lookup, local)
+    })
+    .await?
 }
 
 fn allowed_addresses(
@@ -201,6 +242,39 @@ fn public(ip: Ipv4Addr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn simultaneous_misses_share_one_resolution_and_recheck_each_dial() -> io::Result<()> {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let queries = Arc::new(AtomicUsize::new(0));
+        let checks = Arc::new(AtomicUsize::new(0));
+        let call = || {
+            let queries = queries.clone();
+            let checks = checks.clone();
+            lookup_name(
+                ("burst.example.".to_owned(), 443),
+                move |_, _| {
+                    queries.fetch_add(1, Ordering::Relaxed);
+                    std::thread::sleep(Duration::from_millis(40));
+                    Ok(vec!["1.1.1.1:443".parse().unwrap()])
+                },
+                move || {
+                    checks.fetch_add(1, Ordering::Relaxed);
+                    local()
+                },
+            )
+        };
+        let (a, b, c, d) = tokio::try_join!(call(), call(), call(), call())?;
+        for answer in [a, b, c, d] {
+            assert_eq!(answer, ["1.1.1.1:443".parse::<SocketAddr>().unwrap()]);
+        }
+        assert_eq!(checks.load(Ordering::Relaxed), 4);
+        assert_eq!(queries.load(Ordering::Relaxed), 1);
+        Ok(())
+    }
 
     fn no_lookup(_: &str, _: u16) -> io::Result<Vec<SocketAddr>> {
         panic!("expected a cache hit")

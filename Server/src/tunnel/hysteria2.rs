@@ -42,7 +42,7 @@ struct Session {
     _http: h3::server::Connection<h3_quinn::Connection, Bytes>,
 }
 
-fn deadline(cert: &CertificateDer<'_>) -> Result<Instant> {
+pub(crate) fn deadline(cert: &CertificateDer<'_>) -> Result<Instant> {
     let (_, cert) = x509_parser::parse_x509_certificate(cert)
         .map_err(|_| anyhow::anyhow!("Invalid certificate"))?;
     let remaining = cert
@@ -220,7 +220,7 @@ impl Session {
     }
 }
 
-async fn varint(reader: &mut (impl AsyncRead + Unpin)) -> io::Result<u64> {
+pub(super) async fn varint(reader: &mut (impl AsyncRead + Unpin)) -> io::Result<u64> {
     let first = reader.read_u8().await?;
     let width = 1usize << (first >> 6);
     let mut bytes = [0; 8];

@@ -1,4 +1,11 @@
+mod encrypted;
+mod extended_http;
 pub(super) mod hysteria2;
+mod legacy;
+mod multi_quic;
+mod multi_tcp;
+mod peers;
+pub(crate) use peers::PrivatePeers;
 pub(super) mod multiplex;
 mod pacing;
 
@@ -26,6 +33,7 @@ use tokio_rustls::TlsConnector;
 use xray_transport::{DnsResolver, TransportDialer, TransportError};
 
 use super::{BoxStream, Destination, Node, dial_direct};
+use crate::private_transport::Transport;
 
 #[derive(Debug, Clone, Copy, thiserror::Error, PartialEq, Eq)]
 pub(crate) enum Failure {
@@ -75,7 +83,8 @@ impl Kind {
 pub(crate) struct Client {
     address: Destination,
     server_name: ServerName<'static>,
-    tls: TlsConnector,
+    tls: Arc<ClientConfig>,
+    pinned: Option<Transport>,
     pool: Option<Box<multiplex::Pool>>,
     pacing: pacing::Pacing,
 }
@@ -110,8 +119,12 @@ impl Client {
             Some("h2") => true,
             Some(_) => anyhow::bail!("unsupported private transport"),
         };
+        Self::build(node, node.port, multiplex, None)
+    }
+
+    fn build(node: &Node, port: u16, multiplex: bool, pinned: Option<Transport>) -> Result<Self> {
         let ip: Ipv4Addr = node.server.parse()?;
-        let address = Destination::new(&node.server, node.port)?;
+        let address = Destination::new(&node.server, port)?;
         ensure!(
             node.password.is_none()
                 && node.uuid.is_none()
@@ -126,16 +139,23 @@ impl Client {
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_root_certificates(roots)
             .with_client_auth_cert(vec![cert], key.into())?;
-        config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        if multiplex {
-            config.alpn_protocols.insert(0, b"h2".to_vec());
+        if let Some(kind) = pinned {
+            config.alpn_protocols = vec![kind.alpn().to_vec()];
+            config.resumption = rustls::client::Resumption::disabled();
+            config.enable_early_data = false;
+        } else {
+            config.alpn_protocols = vec![b"http/1.1".to_vec()];
+            if multiplex {
+                config.alpn_protocols.insert(0, b"h2".to_vec());
+            }
         }
         Ok(Self {
             pool: multiplex.then(Box::default),
             pacing: Default::default(),
             address,
             server_name: ServerName::IpAddress(ip.into()),
-            tls: TlsConnector::from(Arc::new(config)),
+            tls: Arc::new(config),
+            pinned,
         })
     }
 
@@ -196,11 +216,27 @@ impl Client {
                         _ => Kind::Rejected,
                     })
                 })?;
-            let tls = self.tls.connect(self.server_name.clone(), socket);
-            timeout_at(end, tls)
+            let (config, auth) = if self.pinned.is_some() {
+                let mut config = self.tls.as_ref().clone();
+                let auth = Arc::new(peers::ClientAuth::new(
+                    config.client_auth_cert_resolver.clone(),
+                ));
+                config.client_auth_cert_resolver = auth.clone();
+                (Arc::new(config), Some(auth))
+            } else {
+                (self.tls.clone(), None)
+            };
+            let tls = TlsConnector::from(config).connect(self.server_name.clone(), socket);
+            let client = timeout_at(end, tls)
                 .await
                 .map_err(|_| Failure::Tls(elapsed))?
-                .map_err(|e| Failure::Tls(Kind::transport(e.kind())))
+                .map_err(|e| Failure::Tls(Kind::transport(e.kind())))?;
+            if let (Some(kind), Some(auth)) = (self.pinned, auth)
+                && (!auth.selected() || client.get_ref().1.alpn_protocol() != Some(kind.alpn()))
+            {
+                return Err(Failure::Tls(Kind::Rejected));
+            }
+            Ok(client)
         }
         .await;
         let unreachable = matches!(
@@ -313,7 +349,8 @@ mod tests {
                 pacing: Default::default(),
                 address: Destination::new("127.0.0.1", port)?,
                 server_name: ServerName::IpAddress(Ipv4Addr::LOCALHOST.into()),
-                tls: TlsConnector::from(Arc::new(config)),
+                tls: Arc::new(config),
+                pinned: None,
             }))
         }
     }

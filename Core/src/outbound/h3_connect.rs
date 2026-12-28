@@ -14,6 +14,7 @@ use tokio::{
     time::timeout,
 };
 use tokio_util::task::AbortOnDropHandle;
+use xray_proxy::outbound::Http2ConnectRequest;
 use xray_transport::{DnsResolver, TransportDialer};
 
 use super::{BoxStream, Destination, Node, h2_connect::ConnectRequest, no_transport_options, quic};
@@ -65,45 +66,94 @@ impl Client {
                     .is_some_and(|d| d.protocol.as_deref() == Some(b"h3")),
                 "proxy did not negotiate HTTP/3"
             );
-            let http = ConnectRequest::http(&request)?;
-            let adapter = headers::Connect::new(connection, &request).await?;
-            let (mut driver, mut sender) = h3::client::builder()
-                .send_grease(false)
-                .max_field_section_size(32 * 1024)
-                .build(adapter)
-                .await?;
-            let driver = AbortOnDropHandle::new(tokio::spawn(async move {
-                driver.wait_idle().await;
-            }));
-            let mut stream = sender.send_request(http.body(())?).await?;
-            let response = stream.recv_response().await?;
-            self.request.check(&response)?;
-            let (send, recv) = stream.split();
-            let upload = sink::unfold(send, |mut send, data| async move {
-                match data {
-                    Some(data) => send.send_data(data).await,
-                    None => send.finish().await,
-                }
-                .map_err(io::Error::other)?;
-                Ok::<_, io::Error>(send)
-            });
-            Ok(self.request.tunnel(Box::new(Tunnel {
-                _driver: driver,
-                _sender: sender,
-                recv,
-                buffer: Bytes::new(),
-                upload: Box::pin(upload),
-                closed: false,
-                eof: false,
-            })))
+            Session::new(connection)
+                .await?
+                .open(&self.request, request)
+                .await
         })
         .await?
     }
 }
 
-struct Tunnel {
+type Sender = h3::client::SendRequest<headers::Connect<h3_quinn::OpenStreams>, Bytes>;
+
+pub(super) struct Session {
+    connection: quinn::Connection,
     _driver: AbortOnDropHandle<()>,
-    _sender: h3::client::SendRequest<headers::Connect<h3_quinn::OpenStreams>, Bytes>,
+    sender: tokio::sync::Mutex<Sender>,
+    pending: headers::Pending,
+}
+
+struct PendingRequest<'a>(&'a headers::Pending);
+
+impl Drop for PendingRequest<'_> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().take();
+    }
+}
+
+impl Session {
+    pub(super) async fn new(connection: quinn::Connection) -> Result<Arc<Self>> {
+        let pending = headers::Pending::default();
+        let adapter = headers::Connect::new(connection.clone(), pending.clone());
+        let (mut driver, sender) = h3::client::builder()
+            .send_grease(false)
+            .max_field_section_size(32 * 1024)
+            .build(adapter)
+            .await?;
+        let driver = AbortOnDropHandle::new(tokio::spawn(async move {
+            driver.wait_idle().await;
+        }));
+        Ok(Arc::new(Self {
+            connection,
+            _driver: driver,
+            sender: tokio::sync::Mutex::new(sender),
+            pending,
+        }))
+    }
+
+    async fn send_connect(
+        &self,
+        request: &Http2ConnectRequest,
+    ) -> Result<h3::client::RequestStream<headers::Stream, Bytes>> {
+        let http = ConnectRequest::http(request)?.body(())?;
+        let opening = headers::Stream::new(&self.connection, request).await?;
+        let mut sender = self.sender.lock().await;
+        *self.pending.lock().unwrap() = Some(opening);
+        let _request = PendingRequest(&self.pending);
+        Ok(sender.send_request(http).await?)
+    }
+
+    pub(super) async fn open(
+        self: &Arc<Self>,
+        policy: &ConnectRequest,
+        request: Http2ConnectRequest,
+    ) -> Result<BoxStream> {
+        let mut stream = self.send_connect(&request).await?;
+        let response = stream.recv_response().await?;
+        policy.check(&response)?;
+        let (send, recv) = stream.split();
+        let upload = sink::unfold(send, |mut send, data| async move {
+            match data {
+                Some(data) => send.send_data(data).await,
+                None => send.finish().await,
+            }
+            .map_err(io::Error::other)?;
+            Ok::<_, io::Error>(send)
+        });
+        Ok(policy.tunnel(Box::new(Tunnel {
+            _session: self.clone(),
+            recv,
+            buffer: Bytes::new(),
+            upload: Box::pin(upload),
+            closed: false,
+            eof: false,
+        })))
+    }
+}
+
+struct Tunnel {
+    _session: Arc<Session>,
     recv: h3::client::RequestStream<headers::Receive, Bytes>,
     buffer: Bytes,
     upload: Pin<Box<dyn Sink<Option<Bytes>, Error = io::Error> + Send>>,

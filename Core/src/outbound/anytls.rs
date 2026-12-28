@@ -86,45 +86,75 @@ impl Client {
     ) -> Result<BoxStream> {
         let socket = dial_direct(&self.address, dialer, resolver).await?;
         timeout(Duration::from_secs(8), async {
-            let mut tls = self.tls.connect(socket).await?;
-            let padding = self.padding.read().unwrap().clone();
-            let size = padding.auth_size();
-            let mut auth = Vec::with_capacity(34 + size);
-            auth.extend_from_slice(&self.password_hash);
-            auth.put_u16(size as u16);
-            auth.resize(34 + size, 0);
-            tls.write_all(&auth).await?;
-
-            let target = destination.ssr_target();
-            let mut addr = vec![target.atyp()];
-            addr.extend_from_slice(&target.addr_bytes());
-            addr.put_u16(target.port());
-            let mut first = BytesMut::new();
-            frame(&mut first, SETTINGS, 0, padding.settings.as_bytes());
-            frame(&mut first, SYN, STREAM, &[]);
-            frame(&mut first, PSH, STREAM, &addr);
-            let mut session = Session {
-                tls: LengthDelimitedCodec::builder()
-                    .length_field_offset(5)
-                    .length_field_length(2)
-                    .length_adjustment(HEADER as isize)
-                    .num_skip(0)
-                    .new_read(tls),
-                padding,
-                next_padding: self.padding.clone(),
-                packet: 1,
-                output: VecDeque::new(),
-                input: BytesMut::new(),
-                phase: Phase::Opening,
-                heartbeat: false,
-            };
-            session.queue(first);
-            session.flush().await?;
-            poll_fn(|cx| session.poll_receive(cx)).await?;
-            Ok(Box::new(session) as BoxStream)
+            open(
+                self.tls.connect(socket).await?,
+                destination,
+                self.password_hash,
+                Mode::Standard(self.padding.clone()),
+            )
+            .await
         })
         .await?
     }
+}
+
+pub(super) async fn open_private(
+    tls: TlsStream<TcpStream>,
+    destination: &Destination,
+    password_hash: [u8; 32],
+) -> Result<BoxStream> {
+    open(tls, destination, password_hash, Mode::Private).await
+}
+
+enum Mode {
+    Standard(Arc<RwLock<Arc<Padding>>>),
+    Private,
+}
+
+async fn open(
+    mut tls: TlsStream<TcpStream>,
+    destination: &Destination,
+    password_hash: [u8; 32],
+    mode: Mode,
+) -> Result<BoxStream> {
+    let (padding, phase) = match &mode {
+        Mode::Standard(next) => (next.read().unwrap().clone(), Phase::Opening),
+        Mode::Private => (DEFAULT_PADDING.clone(), Phase::ConfirmV2),
+    };
+    let size = padding.auth_size();
+    let mut auth = Vec::with_capacity(34 + size);
+    auth.extend_from_slice(&password_hash);
+    auth.put_u16(size as u16);
+    auth.resize(34 + size, 0);
+    tls.write_all(&auth).await?;
+
+    let target = destination.ssr_target();
+    let mut addr = vec![target.atyp()];
+    addr.extend_from_slice(&target.addr_bytes());
+    addr.put_u16(target.port());
+    let mut first = BytesMut::new();
+    frame(&mut first, SETTINGS, 0, padding.settings.as_bytes());
+    frame(&mut first, SYN, STREAM, &[]);
+    frame(&mut first, PSH, STREAM, &addr);
+    let mut session = Session {
+        tls: LengthDelimitedCodec::builder()
+            .length_field_offset(5)
+            .length_field_length(2)
+            .length_adjustment(HEADER as isize)
+            .num_skip(0)
+            .new_read(tls),
+        padding,
+        mode,
+        packet: 1,
+        output: VecDeque::new(),
+        input: BytesMut::new(),
+        phase,
+        heartbeat: false,
+    };
+    session.queue(first);
+    session.flush().await?;
+    poll_fn(|cx| session.poll_receive(cx)).await?;
+    Ok(Box::new(session) as BoxStream)
 }
 
 fn frame(out: &mut BytesMut, cmd: u8, stream: u32, payload: &[u8]) {
@@ -215,15 +245,28 @@ impl Padding {
 
 #[derive(PartialEq)]
 enum Phase {
+    ConfirmV2,
     Opening,
     Open,
+    WriteClosed,
+    ReadClosed,
     Closed,
+}
+
+impl Phase {
+    fn can_receive(&self) -> bool {
+        matches!(self, Self::Open | Self::WriteClosed)
+    }
+
+    fn can_send(&self) -> bool {
+        matches!(self, Self::Open | Self::ReadClosed)
+    }
 }
 
 struct Session {
     tls: FramedRead<TlsStream<TcpStream>, LengthDelimitedCodec>,
     padding: Arc<Padding>,
-    next_padding: Arc<RwLock<Arc<Padding>>>,
+    mode: Mode,
     packet: usize,
     output: VecDeque<BytesMut>,
     input: BytesMut,
@@ -279,10 +322,18 @@ impl Session {
             let id = bytes.get_u32();
             bytes.advance(2);
             match (cmd, id) {
+                (SERVER_SETTINGS, 0) if self.phase == Phase::ConfirmV2 => {
+                    if bytes.as_ref() != b"v=2" {
+                        return Poll::Ready(Err(ErrorKind::InvalidData.into()));
+                    }
+                    self.phase = Phase::Opening;
+                }
                 (WASTE, _) | (SERVER_SETTINGS, 0) => {}
                 (UPDATE_PADDING, 0) => {
-                    if let Some(padding) = Padding::parse(&bytes) {
-                        *self.next_padding.write().unwrap() = Arc::new(padding);
+                    if let Mode::Standard(next) = &self.mode
+                        && let Some(padding) = Padding::parse(&bytes)
+                    {
+                        *next.write().unwrap() = Arc::new(padding);
                     }
                 }
                 (HEART_REQUEST, _) if bytes.is_empty() => {
@@ -294,14 +345,17 @@ impl Session {
                     self.phase = Phase::Open;
                     return Poll::Ready(Ok(()));
                 }
-                (PSH, STREAM) if self.phase == Phase::Open => {
+                (PSH, STREAM) if self.phase.can_receive() => {
                     if !bytes.is_empty() {
                         self.input = bytes;
                         return Poll::Ready(Ok(()));
                     }
                 }
-                (FIN, STREAM) if self.phase == Phase::Open && bytes.is_empty() => {
-                    self.phase = Phase::Closed;
+                (FIN, STREAM) if self.phase.can_receive() && bytes.is_empty() => {
+                    self.phase = match (&self.mode, &self.phase) {
+                        (Mode::Private, Phase::Open) => Phase::ReadClosed,
+                        _ => Phase::Closed,
+                    };
                     return Poll::Ready(Ok(()));
                 }
                 (ALERT, _) | (SYNACK, STREAM) => {
@@ -321,7 +375,7 @@ impl AsyncRead for Session {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        if buf.remaining() != 0 && self.input.is_empty() && self.phase != Phase::Closed {
+        if buf.remaining() != 0 && self.input.is_empty() && self.phase.can_receive() {
             ready!(self.poll_receive(cx))?;
         }
         let n = buf.remaining().min(self.input.len());
@@ -336,7 +390,7 @@ impl AsyncWrite for Session {
         cx: &mut Context<'_>,
         data: &[u8],
     ) -> Poll<io::Result<usize>> {
-        if self.phase == Phase::Closed {
+        if !self.phase.can_send() {
             return Poll::Ready(Err(ErrorKind::BrokenPipe.into()));
         }
         if data.is_empty() {
@@ -366,8 +420,11 @@ impl AsyncWrite for Session {
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if self.phase == Phase::Open {
-            self.phase = Phase::Closed;
+        if self.phase.can_send() {
+            self.phase = match (&self.mode, &self.phase) {
+                (Mode::Private, Phase::Open) => Phase::WriteClosed,
+                _ => Phase::Closed,
+            };
             self.queue_frame(FIN, STREAM, &[]);
         }
         ready!(self.as_mut().poll_flush(cx))?;

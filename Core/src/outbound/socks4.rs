@@ -3,10 +3,7 @@
 use std::net::IpAddr;
 
 use anyhow::{Result, bail, ensure};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
-};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use super::{Destination, Node, raw_tcp};
 
@@ -42,6 +39,13 @@ impl Client {
         })
     }
 
+    pub(super) fn anonymous(remote_dns: bool) -> Self {
+        Self {
+            user: String::new(),
+            remote_dns,
+        }
+    }
+
     pub(super) fn request(&self, target: &Destination) -> Result<Vec<u8>> {
         let ip = match target.ip {
             Some(IpAddr::V4(ip)) if !ip.octets().starts_with(&[0, 0, 0]) => ip.octets(),
@@ -60,8 +64,12 @@ impl Client {
         Ok(request)
     }
 
-    pub(super) async fn open(mut stream: TcpStream, request: &[u8]) -> Result<TcpStream> {
+    pub(super) async fn open<S: AsyncRead + AsyncWrite + Unpin>(
+        mut stream: S,
+        request: &[u8],
+    ) -> Result<S> {
         stream.write_all(request).await?;
+        stream.flush().await?;
         let mut response = [0; 8];
         stream.read_exact(&mut response).await?;
         ensure!(response[..2] == [0, 90], "SOCKS4 CONNECT denied");
@@ -73,7 +81,7 @@ impl Client {
 mod tests {
     use super::*;
     use crate::config::NodeList;
-    use tokio::net::TcpListener;
+    use tokio::net::{TcpListener, TcpStream};
 
     #[tokio::test]
     async fn distinguishes_ipv4_and_remote_dns_and_rejects_denial() -> Result<()> {
