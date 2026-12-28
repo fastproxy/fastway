@@ -2,7 +2,15 @@ import AppKit
 
 @MainActor
 enum Page: Int, CaseIterable {
-    case connection, activity, nodes, rules, settings
+    case connection, activity, nodes, rules, server, settings
+
+    var shortcut: String {
+        switch self {
+        case .server: "6"
+        case .settings: "5"
+        default: String(rawValue + 1)
+        }
+    }
 
     var title: String {
         switch self {
@@ -10,6 +18,7 @@ enum Page: Int, CaseIterable {
         case .activity: "流量"
         case .nodes: "节点"
         case .rules: "规则"
+        case .server: "服务器"
         case .settings: "设置"
         }
     }
@@ -20,6 +29,7 @@ enum Page: Int, CaseIterable {
         case .activity: "流量监测"
         case .nodes: "代理节点"
         case .rules: "分流规则"
+        case .server: "私人服务器"
         case .settings: "设置"
         }
     }
@@ -30,6 +40,7 @@ enum Page: Int, CaseIterable {
         case .activity: "chart.xyaxis.line"
         case .nodes: "server.rack"
         case .rules: "arrow.triangle.branch"
+        case .server: "lock.shield"
         case .settings: "gearshape"
         }
     }
@@ -37,6 +48,8 @@ enum Page: Int, CaseIterable {
 
 @MainActor
 final class FastwayWindow: NSWindowController, NSWindowDelegate {
+    private let model: AppModel
+    private let server = PrivateServerPage()
     private let overview: OverviewPage
     private let activity: ActivityPage
     private let nodes: NodesPage
@@ -48,6 +61,7 @@ final class FastwayWindow: NSWindowController, NSWindowDelegate {
     private var selectedPage: Page?
 
     init(model: AppModel, onImport: @escaping () -> Void, onSpeed: @escaping (Bool) -> Void) {
+        self.model = model
         overview = OverviewPage(model: model)
         activity = ActivityPage(model: model)
         nodes = NodesPage(model: model)
@@ -60,6 +74,8 @@ final class FastwayWindow: NSWindowController, NSWindowDelegate {
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false
         ))
         overview.onActivity = { [weak self] in self?.activate(.activity) }
+        overview.onPrivateServer = { [weak self] in self?.activate(.server) }
+        server.onOverview = { [weak self] in self?.activate(.connection) }
         overview.onManageNodes = { [weak self] group in
             self?.activate(.nodes)
             self?.nodes.focus(group: group)
@@ -122,6 +138,7 @@ final class FastwayWindow: NSWindowController, NSWindowDelegate {
         guard page != selectedPage else { return }
         if selectedPage == .settings { settings.concealSubscription() }
         selectedPage = page
+        if page == .server, model.connection == .connected { model.privateServer?.refresh(force: true) }
         sidebar.select(page)
         for existing in content.children {
             existing.view.removeFromSuperview()
@@ -133,6 +150,7 @@ final class FastwayWindow: NSWindowController, NSWindowDelegate {
         case .activity: controller = activity
         case .nodes: controller = nodes
         case .rules: controller = rules
+        case .server: controller = server
         case .settings: controller = settings
         }
         content.addChild(controller)
@@ -152,11 +170,15 @@ final class FastwayWindow: NSWindowController, NSWindowDelegate {
     func focusSubscription() { settings.focusSubscription() }
 
     func update() {
+        if model.connection == .connected, selectedPage == .connection || selectedPage == .server {
+            model.privateServer?.refresh()
+        }
         switch selectedPage {
         case .connection: overview.update()
         case .activity: activity.update()
         case .nodes: nodes.update()
         case .rules: rules.update()
+        case .server: server.update(server: model.privateServer, connection: model.connection, snapshot: model.snapshot)
         case .settings: settings.update()
         case nil: break
         }
@@ -272,7 +294,7 @@ private final class Sidebar: NSViewController, NSTableViewDelegate, NSTableViewD
         let cell = NSTableCellView()
         cell.textField = label
         cell.imageView = image
-        cell.toolTip = "\(page.title)  ⌘\(row + 1)"
+        cell.toolTip = "\(page.menuTitle)  ⌘\(page.shortcut)"
         let stack = UIStyle.stack([image, label], spacing: 5, alignment: .centerX)
         cell.addSubview(stack)
         NSLayoutConstraint.activate([

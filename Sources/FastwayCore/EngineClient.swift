@@ -212,6 +212,26 @@ public struct EngineClient: Sendable {
         _ = try await request(["mode"], method: "PATCH", data: JSONEncoder().encode(ModeChange(mode: mode)))
     }
 
+    public func privateTransports(_ action: PrivateTransports.Request) async throws -> PrivateTransports {
+        let path = ["private", "transports"]
+        let data: Data
+        switch action {
+        case .status:
+            data = try await request(path)
+        case .select(let policy):
+            data = try await request(path, method: "PUT", data: JSONEncoder().encode(policy))
+        case .compare(let protocols):
+            struct Comparison: Encodable { let protocols: [String]? }
+            let body = try JSONEncoder().encode(Comparison(protocols: protocols))
+            data = try await request(path + ["compare"], method: "POST", data: body)
+        case .cancel:
+            data = try await request(path + ["compare"], method: "DELETE")
+        case .resetHistory:
+            data = try await request(path + ["history"], method: "DELETE")
+        }
+        return try JSONDecoder().decode(PrivateTransports.self, from: data)
+    }
+
     public func probe(node: String, group: String) async throws -> UInt64? {
         let response = try await request(["groups", group, "nodes", node, "probe"], method: "PUT", timeout: 25)
         return try JSONDecoder().decode(Probe.self, from: response).delay

@@ -95,6 +95,8 @@ struct InterfaceTests {
         try show(["tcpFailures": 0, "tlsFailures": 0, "quicFailures": 1, "connectFailures": 2])
         #expect(row.detail.stringValue == "主线失败  QUIC 1 · 目标连接 2")
         #expect(row.detail.toolTip?.contains("会话建立与认证") == true)
+        try show(["tcpFailures": 1, "tlsFailures": 2, "quicFailures": 3, "connectFailures": 4])
+        #expect(row.detail.stringValue == "主线失败  TCP 1 · TLS 2 · QUIC 3 · 目标连接 4")
         try show(["quicFailures": 0, "connectFailures": 0])
         #expect(row.detail.isHidden)
 

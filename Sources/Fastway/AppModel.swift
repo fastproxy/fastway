@@ -46,6 +46,7 @@ final class AppModel {
     let session: EngineSession
     private(set) var connection: Connection = .disconnected
     private(set) var snapshot: EngineSnapshot?
+    private(set) var privateServer: PrivateServerSession?
     private var cachedCatalog: SubscriptionCatalog? {
         didSet { catalogVersion += 1 }
     }
@@ -394,6 +395,11 @@ final class AppModel {
         let oldWarning = self.snapshot?.warning
         if self.snapshot?.catalogRevision != snapshot.catalogRevision { catalogVersion += 1 }
         self.snapshot = snapshot
+        if privateServer == nil, let api, snapshot.hasPrivateServer {
+            privateServer = PrivateServerSession { try await api.privateTransports($0) }
+            privateServer?.onChange = { [weak self] in self?.onChange?() }
+        }
+        privateServer?.checkNetwork()
         if let warning = snapshot.warning { message = warning }
         else if message == oldWarning { message = nil }
         let now = ContinuousClock.now
@@ -417,6 +423,7 @@ final class AppModel {
         connection = .disconnected
         api = nil
         snapshot = nil
+        privateServer = nil
         catalogVersion += 1
         speed = Traffic()
         samples.removeAll()

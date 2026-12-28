@@ -96,7 +96,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         navigate.submenu = NSMenu(title: "前往")
         for page in Page.allCases {
             let row = item(page.menuTitle, #selector(showPage(_:)), value: page.rawValue,
-                           key: String(page.rawValue + 1))
+                           key: page.shortcut)
             row.image = UIStyle.symbol(page.symbol)
             navigate.submenu?.addItem(row)
         }

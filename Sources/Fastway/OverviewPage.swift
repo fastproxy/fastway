@@ -18,6 +18,8 @@ final class OverviewPage: NSViewController {
     private let route = UIStyle.label(size: 19, weight: .semibold)
     private let routeDetail = UIStyle.caption()
     private let routeFields = UIStyle.caption(size: 12)
+    private let lastTransport = UIStyle.caption(size: 12)
+    private let privateLink = ActionButton("私人服务器", symbol: "lock.shield", style: .link)
     private let mode = NSSegmentedControl(labels: RoutingMode.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
     private let health = UIStyle.label(monospaced: true)
     private let quality = QualityRow()
@@ -33,6 +35,7 @@ final class OverviewPage: NSViewController {
     private var setup: NSView!
     private var dashboard: NSView!
     var onActivity: (() -> Void)?
+    var onPrivateServer: (() -> Void)?
     var onManageNodes: ((String?) -> Void)?
     var onSettings: (() -> Void)?
     var onImport: (() -> Void)?
@@ -109,7 +112,10 @@ final class OverviewPage: NSViewController {
     private func routeSection() -> NSView {
         manage.compact = true
         manage.pressed = { [weak self] in self?.onManageNodes?(self?.model.catalog?.defaultGroup?.name) }
-        let header = UIStyle.section("当前线路", actions: [manage])
+        privateLink.compact = true
+        privateLink.pressed = { [weak self] in self?.onPrivateServer?() }
+        privateLink.toolTip = "切换私人协议与对比测速  ⌘\(Page.server.shortcut)"
+        let header = UIStyle.section("当前线路", actions: [privateLink, manage])
         mode.controlSize = .regular
         mode.setAccessibilityLabel("出站模式")
         mode.target = self
@@ -122,7 +128,7 @@ final class OverviewPage: NSViewController {
         ai.setContentCompressionResistancePriority(.required, for: .horizontal)
         for v in [ai, NSView(), policy] { policyRow.addArrangedSubview(v) }
         let availability = UIStyle.row([UIStyle.caption("节点状态", size: 13), NSView(), health])
-        let node = UIStyle.column([route, routeDetail, routeFields], spacing: 5)
+        let node = UIStyle.column([route, routeDetail, routeFields, lastTransport], spacing: 5)
         let rows = UIStyle.column([routing, availability, quality.view, policyRow], spacing: 3)
         for row in rows.arrangedSubviews { row.heightAnchor.constraint(equalToConstant: 34).isActive = true }
         return UIStyle.column([header, node, rows], spacing: 16)
@@ -225,6 +231,11 @@ final class OverviewPage: NSViewController {
         profile.toolTip = name
         let group = snapshot?.defaultGroup
         let node = snapshot?.standby?.state == .active ? nil : snapshot?.displayedNode
+        privateLink.isHidden = model.privateServer == nil || model.privateServer?.unavailable == true
+        let server = node?.kind == "fastway-mtls" ? model.privateServer?.snapshot : nil
+        lastTransport.stringValue = server.map { "最近协商    \($0.negotiatedName ?? "等待新连接")" } ?? ""
+        lastTransport.toolTip = server.map { _ in "最近一次成功的私人连接，不含测速" }
+        lastTransport.isHidden = server == nil
         routeDetail.toolTip = node?.protocolHelp
         routeFields.stringValue = node?.configuredTransport ?? ""
         routeFields.isHidden = routeFields.stringValue.isEmpty
@@ -238,6 +249,9 @@ final class OverviewPage: NSViewController {
         } else {
             route.stringValue = group?.current.map { NodeLabel($0).title } ?? "等待连接"
             routeDetail.stringValue = node.map {
+                if let server {
+                    return "新连接    \(server.selectedName) · mTLS   ·   \(server.mode.title)"
+                }
                 let selection = group?.fixed != nil ? "手动固定" : group?.kind == "select" ? "按配置选择" : "自动选择"
                 return "\($0.protocolSummary)   ·   \(selection)"
             } ?? "连接后显示当前线路和节点状态"
@@ -319,16 +333,24 @@ final class QualityRow {
         主线新建成功耗时中位数 \(median)（含目标连接，不含网页加载）
         """
         var parts = [String]()
-        if let quic = recent.quicFailures, let connect = recent.connectFailures {
-            let stages = "QUIC \(quic) · 目标连接 \(connect)"
-            if quic > 0 || connect > 0 { parts.append("主线失败  " + stages) }
-            help += "\n主线失败阶段  " + stages
-            help += "\nQUIC 包括会话建立与认证。目标连接包括认证后的请求和网关连接目标的过程。"
-        } else if let tcp = recent.tcpFailures, let tls = recent.tlsFailures, let connect = recent.connectFailures {
-            let stages = "TCP \(tcp) · TLS \(tls) · CONNECT \(connect)"
-            if tcp > 0 || tls > 0 || connect > 0 { parts.append("主线失败  " + stages) }
-            help += "\n主线失败阶段（含备用接替成功的连接）  " + stages
-            help += "\nCONNECT 指认证后的请求阶段，包含网关连接目标的过程。"
+        if let connect = recent.connectFailures {
+            let tcp = recent.tcpFailures ?? 0
+            let tls = recent.tlsFailures ?? 0
+            var stages = [String]()
+            if recent.quicFailures == nil || tcp + tls > 0 {
+                stages.append("TCP \(tcp) · TLS \(tls)")
+            }
+            if let quic = recent.quicFailures {
+                stages.append("QUIC \(quic)")
+                help += "\nQUIC 包括会话建立与认证。"
+            }
+            stages.append(recent.quicFailures == nil ? "CONNECT \(connect)" : "目标连接 \(connect)")
+            let failures = stages.joined(separator: " · ")
+            if tcp + tls + (recent.quicFailures ?? 0) + connect > 0 {
+                parts.append("主线失败  " + failures)
+            }
+            help += "\n主线失败阶段（含备用接替成功的连接，合计近期各协议）  " + failures
+            help += "\n目标连接包括认证后的请求和网关连接目标的过程。"
         }
         if let waits = recent.backoffWaits {
             if waits > 0 { parts.append("退避等待 \(waits) 次") }
