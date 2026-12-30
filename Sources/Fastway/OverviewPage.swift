@@ -165,7 +165,7 @@ final class OverviewPage: NSViewController {
             UIStyle.label("选择适合你的连接方式", size: 18, weight: .semibold),
             guide("desktopcomputer", "系统代理", "适用于浏览器和遵循 macOS 系统代理设置的应用。"),
             UIStyle.line(),
-            guide("network", "TUN 代理", "接管 TCP 和 DNS，适用于忽略系统代理的应用。首次使用时需要授权安装服务。")
+            guide("network", "TUN 代理", "接管 TCP、UDP 和 DNS。UDP 转发需要节点支持，首次开启 TUN 时需授权安装服务。")
         ], spacing: 22)
     }
 
@@ -202,13 +202,15 @@ final class OverviewPage: NSViewController {
             button.isHidden = !firstUse
             button.isEnabled = model.canChangeProfile
         }
+        importer.title = model.importing ? "取消导入" : "导入配置"
+        importer.isEnabled = model.canChangeProfile || model.importing
         system.title = needsRecovery ? "恢复系统代理" : "系统代理"
         for button in [system, tunnel] {
             let isTunnel = button === tunnel
             let selected = state == .connected && model.usesTunnel == isTunnel
             button.isHidden = firstUse || (needsRecovery && isTunnel)
             button.selected = selected
-            button.isEnabled = model.canToggleConnection && !(needsRecovery && isTunnel)
+            button.isEnabled = model.canToggleConnection && state != .recovering && !(needsRecovery && isTunnel)
             let action = needsRecovery ? "恢复系统代理设置" : selected ? "断开" + button.title :
                 (state == .connected ? "切换到" : "连接") + button.title
             button.toolTip = action
@@ -218,7 +220,7 @@ final class OverviewPage: NSViewController {
         message.stringValue = model.message ?? ""
         message.textColor = model.isSuccessMessage ? UIStyle.green : UIStyle.warning
         message.toolTip = model.message
-        message.isHidden = model.message == nil || state.changing
+        message.isHidden = model.message == nil || !state.canInterrupt
         guard !firstUse else { return }
 
         metrics.update(snapshot: snapshot, speed: model.speed, samples: model.samples)
@@ -233,13 +235,16 @@ final class OverviewPage: NSViewController {
         let node = snapshot?.standby?.state == .active ? nil : snapshot?.displayedNode
         privateLink.isHidden = model.privateServer == nil || model.privateServer?.unavailable == true
         let server = node?.kind == "fastway-mtls" ? model.privateServer?.snapshot : nil
-        lastTransport.stringValue = server.map { "最近协商    \($0.negotiatedName ?? "等待新连接")" } ?? ""
+        lastTransport.stringValue = server.map { status in
+            let reason = status.lastTrafficLabel.map { " · \($0)" } ?? ""
+            return "最近协商    \(status.negotiatedName ?? "等待新连接")\(reason)"
+        } ?? ""
         lastTransport.toolTip = server.map { _ in "最近一次成功的私人连接，不含测速" }
         lastTransport.isHidden = server == nil
-        routeDetail.toolTip = node?.protocolHelp
-        routeFields.stringValue = node?.configuredTransport ?? ""
+        routeDetail.toolTip = server?.route.authentication ?? node?.protocolHelp
+        routeFields.stringValue = node?.configuredTransport.map { server == nil ? $0 : "配置    \($0)" } ?? ""
         routeFields.isHidden = routeFields.stringValue.isEmpty
-        routeFields.toolTip = routeDetail.toolTip
+        routeFields.toolTip = node?.protocolHelp
         if snapshot?.mode == .direct {
             route.stringValue = "直连模式"
             routeDetail.stringValue = "直接连接目标地址"
@@ -250,7 +255,7 @@ final class OverviewPage: NSViewController {
             route.stringValue = group?.current.map { NodeLabel($0).title } ?? "等待连接"
             routeDetail.stringValue = node.map {
                 if let server {
-                    return "新连接    \(server.selectedName) · mTLS   ·   \(server.mode.title)"
+                    return "新连接    \(server.route.summary)   ·   \(server.mode.title)"
                 }
                 let selection = group?.fixed != nil ? "手动固定" : group?.kind == "select" ? "按配置选择" : "自动选择"
                 return "\($0.protocolSummary)   ·   \(selection)"

@@ -6,27 +6,52 @@ edition = "2024"
 rust-version = "1.96"
 
 [dependencies]
+adler2 = "2"
+aes = { version = "0.9", features = ["zeroize"] }
+aes-gcm = "0.11"
+aho-corasick = "1"
 anyhow = "1"
 argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 arrayvec = "0.7"
 axum = "0.8"
 base64 = "0.22"
 blake3 = "1"
+blowfish = "0.9"
 bytes = "1"
+cast5 = "0.11"
+cfb-mode = "0.8"
+# AES uses cipher 0.5. The other legacy ciphers still use cipher 0.4.
+cfb-mode-aes = { package = "cfb-mode", version = "0.9", features = ["zeroize"] }
+chacha20 = { version = "0.10", features = ["legacy"] }
 chacha20poly1305 = "0.10"
+chacha20poly1305-ssr = { package = "chacha20poly1305", version = "0.11" }
+crc32fast = "1"
+des = "0.8"
 fancy-regex = "0.18"
 futures-util = { version = "0.3", features = ["sink"] }
 h2 = "0.4"
+hkdf = "0.13"
+hmac = "0.12"
+hmac-ssr = { package = "hmac", version = "0.13" }
 http = "1"
 httparse = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+idea = "0.5"
 ipnet = "2"
+kisaseed = "0.1.3"
 libc = "0.2"
+maxminddb = "0.35.0"
 md-5 = "0.10"
+memmap2 = "0.9"
+nix = { version = "0.31", features = ["fs"] }
 percent-encoding = "2"
+prost = "0.14"
 rand = "0.9"
+rc2 = "0.8"
+rc4 = { version = "0.2", features = ["zeroize"] }
+regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "gzip"] }
 ring = "0.17"
 russh = { version = "=0.67.1", default-features = false, features = ["ring", "cipher-aes-gcm"] }
@@ -34,9 +59,13 @@ rustls = { version = "=0.23.40", default-features = false, features = ["ring", "
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
+salsa20 = "0.11"
+sha1 = "0.10"
+sha1-ssr = { package = "sha1", version = "0.11" }
 sha2 = "0.10"
-ssr-client-rs = { path = "vendor/ssr-client-rs" }
+shadowsocks-crypto = { version = "0.8", features = ["v1-stream"] }
 async-trait = "0.1"
+subtle = "2"
 thiserror = "2"
 time = { version = "0.3", features = ["formatting"] }
 tokio-util = { version = "0.7", features = ["codec", "io", "rt"] }
@@ -46,6 +75,7 @@ url = { version = "2", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
 webpki-roots = "1"
 zeroize = "1"
+zstd = { version = "0.14", default-features = false }
 # Keep the adapters on the same upstream revision. The 0.11 series
 # uses its own transport packages and includes the Linux musl ABI fix.
 xray-config = { git = "https://github.com/aimalygin/xray-rust", rev = "5696d0200062797924f8c469d39d656a34c3bbbf" }
@@ -56,6 +86,13 @@ xray-proxy = { git = "https://github.com/aimalygin/xray-rust", rev = "5696d02000
 xray-quinn = { git = "https://github.com/aimalygin/xray-rust", rev = "5696d0200062797924f8c469d39d656a34c3bbbf", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 xray-routing = { git = "https://github.com/aimalygin/xray-rust", rev = "5696d0200062797924f8c469d39d656a34c3bbbf" }
 xray-transport = { git = "https://github.com/aimalygin/xray-rust", rev = "5696d0200062797924f8c469d39d656a34c3bbbf" }
+xray-wireguard = { git = "https://github.com/aimalygin/xray-rust", rev = "5696d0200062797924f8c469d39d656a34c3bbbf" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+socket2 = "0.6"
+
+[build-dependencies]
+cc = "1"
 
 [dev-dependencies]
 marmo-proto = "=0.0.4"
@@ -65,6 +102,15 @@ tokio = { version = "1", features = ["test-util"] }
 [profile.release]
 lto = "thin"
 strip = "symbols"
+
+[profile.release.package.rustls]
+codegen-units = 1
+
+[profile.release.package.ring]
+codegen-units = 1
+
+[profile.release.package.rustls-webpki]
+codegen-units = 1
 
 [patch."https://github.com/aimalygin/xray-rust"]
 xray-proxy = { path = "vendor/xray-proxy-compat" }

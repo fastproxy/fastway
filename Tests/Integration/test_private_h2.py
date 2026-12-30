@@ -14,6 +14,7 @@ try:
     import h2.config
     import h2.connection
     import h2.events
+    import h2.settings
     from hyperframe.frame import GoAwayFrame
     import h2.exceptions
 except ImportError:
@@ -31,6 +32,8 @@ class StandbyPeer(socketserver.BaseRequestHandler):
 class MultiplexPeer(socketserver.BaseRequestHandler):
     def handle(self):
         self.request.settimeout(8)
+        # Match the gateway. A 16 KiB DATA frame can span two TLS records.
+        self.request.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         try:
             with self.server.tls.wrap_socket(self.request, server_side=True) as sock:
                 self.server.protocols.append(sock.selected_alpn_protocol())
@@ -45,6 +48,8 @@ class MultiplexPeer(socketserver.BaseRequestHandler):
                                            validate_inbound_headers=False)
         conn = h2.connection.H2Connection(config=config)
         conn.initiate_connection()
+        if (limit := getattr(self.server, "stream_limit", None)) is not None:
+            conn.update_settings({h2.settings.SettingCodes.MAX_CONCURRENT_STREAMS: limit})
         sock.sendall(conn.data_to_send())
         targets = {}
         while data := sock.recv(32768):
@@ -54,8 +59,15 @@ class MultiplexPeer(socketserver.BaseRequestHandler):
                     authority = fields[":authority"]
                     pseudo = {k for k in fields if k.startswith(":")}
                     assert fields[":method"] == "CONNECT" and pseudo == {":authority", ":method"}
+                    if not targets:
+                        self.server.windows = (conn.remote_settings.initial_window_size,
+                                               conn.outbound_flow_control_window)
                     targets[event.stream_id] = authority
                     self.server.hits.append(authority)
+                    if authority == "shrink.example.test:443":
+                        conn.update_settings({h2.settings.SettingCodes.MAX_CONCURRENT_STREAMS: 1})
+                    elif authority == "pause.example.test:443":
+                        conn.update_settings({h2.settings.SettingCodes.MAX_CONCURRENT_STREAMS: 0})
                     status = self.server.responses.get(authority, "200")
                     conn.send_headers(event.stream_id, [(":status", status)], end_stream=status != "200")
                     if authority == "drain.example.com:443":
@@ -64,6 +76,8 @@ class MultiplexPeer(socketserver.BaseRequestHandler):
                         conn.send_data(event.stream_id, b"drain")
                 elif isinstance(event, h2.events.DataReceived):
                     conn.acknowledge_received_data(event.flow_controlled_length, event.stream_id)
+                    if targets[event.stream_id] == "pause.example.test:443" and event.data == b"+":
+                        conn.update_settings({h2.settings.SettingCodes.MAX_CONCURRENT_STREAMS: 2})
                     if targets[event.stream_id] == "reset.example.com:443":
                         conn.reset_stream(event.stream_id)
                     elif event.data:
@@ -99,9 +113,10 @@ class PrivateH2(GatewayTestCase):
         self.engine.start(self.ctx)
         self.assertEqual(self.engine.status()["standby"]["state"], "ready")
 
-    def peer(self, *, h1=False, wrong_cert=False):
+    def peer(self, *, h1=False, wrong_cert=False, stream_limit=None):
         mock = self.ctx.enter_context(server(Peer if h1 else MultiplexPeer))
         mock.protocols, mock.responses, mock.greeting = [], {}, b""
+        mock.stream_limit = stream_limit
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.minimum_version = ssl.TLSVersion.TLSv1_3
         tls.verify_mode = ssl.CERT_REQUIRED
@@ -128,25 +143,115 @@ class PrivateH2(GatewayTestCase):
 
     def test_multiple_destinations_share_authenticated_sessions_with_independent_eof(self):
         peer = self.peer()
-        sockets = [self.open(f"web{i}.example.com:443") for i in range(6)]
+        targets = [f"web{i}.example.com:443" for i in range(16)]
+        sockets = [self.open(target) for target in targets]
         socks = self.ctx.enter_context(verify.socks(self.engine.proxy, "plain.example.com", 80))
         for i, sock in enumerate(sockets):
             sock.sendall(bytes([i]) * 128)
         for i in reversed(range(len(sockets))):
             self.assertEqual(verify.receive(sockets[i], 128), bytes([i]) * 128)
-        self.assertLessEqual(len(peer.protocols), 2)
-        self.assertEqual(set(peer.protocols), {"h2"})
+        self.assertEqual(peer.protocols, ["h2"])
         flows = json.loads(self.engine.api("/connections")[1])["connections"]
-        self.assertEqual(len(flows), 7)
+        self.assertEqual(len(flows), len(targets) + 1)
         self.assertTrue(all(flow["metadata"]["multiplexed"] for flow in flows))
-        self.assertCountEqual(peer.hits, [f"web{i}.example.com:443" for i in range(6)]
-                              + ["plain.example.com:80"])
+        self.assertCountEqual(peer.hits, targets + ["plain.example.com:80"])
         sockets[0].shutdown(socket.SHUT_WR)
         self.assertEqual(sockets[0].recv(1), b"")
         for i in range(32):
             payload = bytes([i]) * 16384
             socks.sendall(payload)
             self.assertEqual(verify.receive(socks, len(payload)), payload)
+
+    def test_paired_h2_receivers_advertise_bounded_windows(self):
+        expected = (1280 * 1024, 4 * 1024 * 1024)
+        with self.subTest(endpoint="client"):
+            peer = self.peer()
+            self.open("windows.example.test:443")
+            self.assertEqual(peer.windows, expected)
+
+        with self.subTest(endpoint="gateway"):
+            port = self.start_server()
+            tls = context(self.pair, self.pair)
+            tls.set_alpn_protocols(["h2"])
+            conn = h2.connection.H2Connection()
+            with verify.dial(port) as raw, tls.wrap_socket(raw, server_hostname=LOCAL) as sock:
+                self.assertEqual(sock.selected_alpn_protocol(), "h2")
+                conn.initiate_connection()
+                sock.sendall(conn.data_to_send())
+                initial = conn.outbound_flow_control_window
+                while conn.outbound_flow_control_window == initial:
+                    data = sock.recv(16384)
+                    self.assertTrue(data)
+                    conn.receive_data(data)
+                windows = (conn.remote_settings.initial_window_size, conn.outbound_flow_control_window)
+                self.assertEqual(windows, expected)
+
+    def test_each_session_respects_its_own_peer_stream_limit(self):
+        peer = self.peer(stream_limit=1)
+        targets = [f"tab{i}.example.com:443" for i in range(4)]
+        sockets = [self.open(targets[0])]
+        peer.stream_limit = 3
+        sockets.extend(self.open(target) for target in targets[1:])
+        self.refused("full.example.com:443")
+        self.assertEqual(peer.protocols, ["h2", "h2"])
+        self.assertEqual(peer.hits, targets)
+        for sock in sockets:
+            sock.sendall(b"alive")
+            self.assertEqual(verify.receive(sock, 5), b"alive")
+
+    def test_reduced_limit_moves_only_new_tunnels_to_another_session(self):
+        peer = self.peer(stream_limit=4)
+        targets = ["first.example.test:443", "shrink.example.test:443", "next.example.test:443"]
+        sockets = [self.open(target) for target in targets]
+        self.assertEqual(peer.protocols, ["h2", "h2"])
+        self.assertEqual(peer.hits, targets)
+        for i, sock in enumerate(sockets):
+            payload = bytes([i])
+            sock.sendall(payload)
+            self.assertEqual(verify.receive(sock, len(payload)), payload)
+        self.assertFalse(self.backup.hits)
+
+    def test_zero_limit_preserves_open_streams_and_accepts_a_later_increase(self):
+        peer = self.peer(stream_limit=4)
+        paused = "pause.example.test:443"
+        first = self.open(paused)
+        second = self.open(paused)
+        self.refused("full.example.test:443")
+        self.assertEqual(peer.hits, [paused, paused])
+        second.sendall(b"held")
+        self.assertEqual(verify.receive(second, 4), b"held")
+        first.sendall(b"+")
+        self.assertEqual(verify.receive(first, 1), b"+")
+        resumed = "resumed.example.test:443"
+        third = self.open(resumed)
+        for sock in (first, second, third):
+            sock.sendall(b"ok")
+            self.assertEqual(verify.receive(sock, 2), b"ok")
+        self.assertEqual(peer.hits, [paused, paused, resumed])
+        self.assertEqual(peer.protocols, ["h2", "h2"])
+        self.assertFalse(self.backup.hits)
+
+    def test_full_pool_refuses_one_more_tunnel_then_reuses_a_released_slot(self):
+        peer = self.peer(stream_limit=128)
+        targets = [f"slot{i}.example.test:443" for i in range(192)]
+        sockets = [self.open(target) for target in targets[:96]]
+        self.assertEqual(peer.protocols, ["h2"])
+        sockets.extend(self.open(target) for target in targets[96:])
+        self.refused("extra.example.test:443")
+        self.assertEqual(peer.hits, targets)
+        for i, sock in enumerate(sockets):
+            sock.sendall(bytes([i]))
+        for i, sock in enumerate(sockets):
+            self.assertEqual(verify.receive(sock, 1), bytes([i]))
+        sockets[0].shutdown(socket.SHUT_WR)
+        self.assertEqual(sockets[0].recv(1), b"")
+        replacement = "replacement.example.test:443"
+        fresh = self.open(replacement)
+        fresh.sendall(b"ok")
+        self.assertEqual(verify.receive(fresh, 2), b"ok")
+        self.assertEqual(peer.hits, targets + [replacement])
+        self.assertEqual(peer.protocols, ["h2", "h2"])
+        self.assertFalse(self.backup.hits)
 
     def test_cold_burst_grows_to_two_bounded_sessions_and_keeps_each_tunnel(self):
         peer = self.peer()

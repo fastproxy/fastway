@@ -18,6 +18,25 @@ pub(super) fn flag(value: Option<String>) -> Option<bool> {
 
 pub(super) fn configure(mut node: Node, mut opts: Options) -> Option<Node> {
     let kind = node.kind.as_str();
+    if let Some(value) = take(&mut opts, &["udp", "udp-relay"]) {
+        node.udp = Some(flag(Some(value))?);
+    }
+    if let Some(value) = take(&mut opts, &["udp-over-tcp", "uot"]) {
+        node.udp_over_tcp = Some(flag(Some(value))?);
+    }
+    if let Some(value) = opts.remove("xudp") {
+        node.xudp = Some(flag(Some(value))?);
+    }
+    if let Some(value) = opts.remove("packet-addr") {
+        node.packet_addr = Some(flag(Some(value))?);
+    }
+    if let Some(value) = take(&mut opts, &["packet-encoding", "packetencoding"]) {
+        node.packet_encoding = Some(value);
+    }
+    node.udp_relay_mode = take(&mut opts, &["udp-relay-mode", "udp_relay_mode"]);
+    if let Some(value) = opts.remove("max-udp-relay-packet-size") {
+        node.max_udp_relay_packet_size = Some(value.parse().ok()?);
+    }
     let mandatory_tls = matches!(
         kind,
         "https"
@@ -179,8 +198,7 @@ fn quantumult_alpn(hex: &str) -> Option<Vec<String>> {
 
 fn compatible_option(key: &str, value: &str) -> bool {
     match key {
-        "tfo" | "tcp-fast-open" | "udp" | "udp-relay" | "fast-open" | "udp-over-tcp" | "uot"
-        | "udp-relay-mode" | "udp_relay_mode" | "server_check_url" | "test-url" => true,
+        "tfo" | "tcp-fast-open" | "fast-open" | "server_check_url" | "test-url" => true,
         "skip-cert-verify" | "insecure" | "allowinsecure" | "allow_insecure" | "tls13"
         | "reuse" => matches!(value, "false" | "0"),
         "tls-verification" | "vmess-aead" | "aead" => matches!(value, "true" | "1"),

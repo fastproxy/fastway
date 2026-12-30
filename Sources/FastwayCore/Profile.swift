@@ -15,11 +15,15 @@ public enum FastwayError: LocalizedError {
     case anotherInstance
     case proxyUnreachable
     case proxyOverridden
+    case savedSelectionUnavailable
+    case savedSelectionLimit
 
     public var errorDescription: String? {
         switch self {
         case let .invalidProfile(detail): "无法导入配置。\(detail)"
         case .missingProfile: "请先导入代理配置。"
+        case .savedSelectionUnavailable: "无法确认已记住的节点，连接已停止。请检查订阅，或在节点页清除固定记录后重试。"
+        case .savedSelectionLimit: "最多记住 64 个策略组，固定记录总长不能超过 64 KiB。"
         case .missingEngine: "找不到 Rust 内核。请使用打包后的 Fastway.app。"
         case .subscriptionRefresh: "订阅刷新失败，原缓存未更改。请检查订阅地址、节点协议和网络。"
         case let .engineStart(detail): "Rust 内核未能启动。\(detail)"
@@ -35,6 +39,11 @@ public enum FastwayError: LocalizedError {
     }
 }
 
+struct SavedSelection: Codable, Equatable, Sendable {
+    let name: String
+    let identity: String
+}
+
 public struct ProfileStore {
     public let directory: URL
     public var profileURL: URL { directory.appendingPathComponent("profile.yaml") }
@@ -44,6 +53,7 @@ public struct ProfileStore {
         let name: String
         let sourceDirectory: URL
         let refreshMinutes: Int?
+        var selections: [String: SavedSelection]?
     }
 
     public init(directory: URL) { self.directory = directory }
@@ -66,10 +76,18 @@ public struct ProfileStore {
     }
 
     public var refreshMinutes: Int { metadata?.refreshMinutes ?? 60 }
+    var savedSelections: [String: SavedSelection] { metadata?.selections ?? [:] }
 
-    private var metadata: Metadata? {
-        guard let data = try? Data(contentsOf: metadataURL) else { return nil }
-        return try? JSONDecoder().decode(Metadata.self, from: data)
+    private var metadata: Metadata? { try? readMetadata() }
+
+    private func readMetadata() throws -> Metadata? {
+        do {
+            return try JSONDecoder().decode(Metadata.self, from: Data(contentsOf: metadataURL))
+        } catch CocoaError.fileReadNoSuchFile {
+            return nil
+        } catch {
+            throw FastwayError.invalidProfile("无法读取配置来源或固定记录，请检查文件权限或重新导入。")
+        }
     }
 
     // A single lock protects the running engine, edits and crash recovery. The
@@ -103,16 +121,23 @@ public struct ProfileStore {
             let url = store.directory.appendingPathComponent("session.lock")
             let fd = open(url.path, O_CREAT | O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR)
             guard fd >= 0 else { throw POSIXError(.EACCES) }
-            guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+                let error = errno
+                if error == EINTR { continue }
                 close(fd)
-                throw FastwayError.anotherInstance
+                if error == EWOULDBLOCK { throw FastwayError.anotherInstance }
+                throw POSIXError(POSIXErrorCode(rawValue: error) ?? .EIO)
             }
             descriptor = fd
             self.store = store
             if store.needsRecovery { try restore() }
         }
 
-        deinit { close(descriptor) }
+        deinit {
+            // A concurrently spawned process may still hold a copy until exec.
+            while flock(descriptor, LOCK_UN) != 0 && errno == EINTR {}
+            close(descriptor)
+        }
 
         func importProfile(data: Data, selectedURL: URL) throws {
             let details = Metadata(name: selectedURL.lastPathComponent,
@@ -120,12 +145,26 @@ public struct ProfileStore {
             try commit(data, details)
         }
 
-        func updateSubscription(data: Data, minutes: Int) throws {
-            let imported = store.metadata
+        func updateSubscription(data: Data, minutes: Int, preserveSelections: Bool = false) throws {
+            let imported = try store.readMetadata()
             let details = Metadata(name: imported?.name ?? "网络订阅",
                                    sourceDirectory: imported?.sourceDirectory ?? store.directory,
-                                   refreshMinutes: minutes)
+                                   refreshMinutes: minutes, selections: preserveSelections ? imported?.selections : nil)
             try commit(data, details)
+        }
+
+        func readSelections() throws -> [String: SavedSelection] {
+            try store.readMetadata()?.selections ?? [:]
+        }
+
+        func saveSelections(_ selections: [String: SavedSelection]) throws {
+            defer { withExtendedLifetime(self) {} }
+            guard var details = try store.readMetadata() else { throw FastwayError.missingProfile }
+            guard selections.count <= 64, try JSONEncoder().encode(selections).count <= 64 * 1024 else {
+                throw FastwayError.savedSelectionLimit
+            }
+            details.selections = selections.isEmpty ? nil : selections
+            try writePrivate(JSONEncoder().encode(details), to: store.metadataURL)
         }
 
         private func commit(_ data: Data, _ details: Metadata) throws {

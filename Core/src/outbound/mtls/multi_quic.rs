@@ -20,10 +20,7 @@ use tokio::{
 };
 use xray_transport::{TransportDialer, protect_std_udp_socket};
 
-use super::{
-    BoxStream, Destination, Failure, Identity, hysteria2::ClientAuth, pacing::Pacing,
-    validate_target,
-};
+use super::{BoxStream, Destination, Failure, Identity, hysteria2::ClientAuth, pacing::Pacing};
 use crate::{
     outbound::{Node, SessionStream, h2_connect::ConnectRequest, h3_connect, quic, tuic},
     private_transport::{Listener, Transport},
@@ -34,14 +31,29 @@ mod wire;
 
 const CONNECT: Duration = Duration::from_secs(8);
 const REUSE_GAP: Duration = Duration::from_secs(60);
+// Leave 15 seconds of headroom before the gateway retires an idle parent.
+const H3_IDLE: Duration = Duration::from_secs(75);
 
 pub(super) struct Client {
     kind: Transport,
     remote: SocketAddrV4,
     tls: ClientConfig,
-    current: Mutex<Option<Cached>>,
+    sessions: super::datagram::Sessions<Pool>,
     pacing: Pacing,
+}
+
+struct Pool {
+    current: Mutex<Option<Cached>>,
     slots: Arc<Semaphore>,
+}
+
+impl Default for Pool {
+    fn default() -> Self {
+        Self {
+            current: Mutex::default(),
+            slots: Arc::new(Semaphore::new(wire::STREAMS as usize)),
+        }
+    }
 }
 
 struct Cached {
@@ -81,9 +93,8 @@ impl Client {
             kind,
             remote,
             tls,
-            current: Mutex::default(),
+            sessions: Default::default(),
             pacing: Pacing::default(),
-            slots: Arc::new(Semaphore::new(wire::STREAMS as usize)),
         })
     }
 
@@ -157,23 +168,21 @@ impl Client {
 
     async fn session(
         &self,
+        pool: &Pool,
         dialer: &Arc<TransportDialer>,
         waited: &mut bool,
         started: Instant,
     ) -> Result<(Arc<Parent>, bool), Failure> {
         let deadline = started + CONNECT;
         let network = Arc::downgrade(dialer);
-        let mut current = timeout_at(deadline, self.current.lock())
+        let mut current = timeout_at(deadline, pool.current.lock())
             .await
             .map_err(|_| Failure::Unavailable)?;
         if let Some(cache) = current.as_mut()
             && cache.network.ptr_eq(&network)
         {
             match &cache.parent {
-                Some(parent)
-                    if cache.at.elapsed() < REUSE_GAP
-                        && parent.connection.close_reason().is_none() =>
-                {
+                Some(parent) if parent.reusable(cache.at) => {
                     cache.at = Instant::now();
                     return Ok((parent.clone(), true));
                 }
@@ -204,17 +213,22 @@ impl Client {
         dialer: &Arc<TransportDialer>,
         waited: &mut bool,
     ) -> Result<(BoxStream, bool), Failure> {
-        validate_target(target)?;
-        let permit = self
+        let pool = self.sessions.for_target(target);
+        let permit = pool
             .slots
             .clone()
             .try_acquire_owned()
             .map_err(|_| Failure::Unavailable)?;
         let started = Instant::now();
-        let (parent, reused) = self.session(dialer, waited, started).await?;
+        let (parent, reused) = self.session(pool, dialer, waited, started).await?;
         let stream = timeout_at(started + CONNECT, parent.open(self.kind, target))
             .await
-            .map_err(|_| Failure::Connect)?
+            .map_err(|_| {
+                if let Protocol::Http3(session, _) = &parent.protocol {
+                    session.retire();
+                }
+                Failure::Connect
+            })?
             .map_err(|_| Failure::Connect)?;
         Ok((
             Box::new(SessionStream {
@@ -227,6 +241,14 @@ impl Client {
 }
 
 impl Parent {
+    fn reusable(&self, last_open: Instant) -> bool {
+        self.connection.close_reason().is_none()
+            && match &self.protocol {
+                Protocol::Http3(session, _) => session.reusable(H3_IDLE),
+                _ => last_open.elapsed() < REUSE_GAP,
+            }
+    }
+
     async fn open(&self, kind: Transport, target: &Destination) -> Result<BoxStream> {
         let header = match &self.protocol {
             Protocol::Http3(session, policy) => {

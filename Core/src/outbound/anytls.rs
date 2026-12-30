@@ -128,10 +128,8 @@ async fn open(
     auth.resize(34 + size, 0);
     tls.write_all(&auth).await?;
 
-    let target = destination.ssr_target();
-    let mut addr = vec![target.atyp()];
-    addr.extend_from_slice(&target.addr_bytes());
-    addr.put_u16(target.port());
+    let mut addr = Vec::new();
+    destination.append_socks_address(&mut addr);
     let mut first = BytesMut::new();
     frame(&mut first, SETTINGS, 0, padding.settings.as_bytes());
     frame(&mut first, SYN, STREAM, &[]);

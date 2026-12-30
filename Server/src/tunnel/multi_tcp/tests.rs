@@ -56,7 +56,7 @@ async fn success_preserves_the_first_bytes_in_both_directions() -> Result<()> {
             Ok::<_, anyhow::Error>(())
         };
         timeout(Duration::from_secs(5), async {
-            tokio::try_join!(respond(kind, server, Some(upstream)), check)
+            tokio::try_join!(respond(kind, server, Some(Upstream::tcp(upstream)?)), check)
         })
         .await??;
     }

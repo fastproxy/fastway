@@ -34,6 +34,14 @@ pub(super) fn roots() -> Arc<RootCertStore> {
     ROOTS.clone()
 }
 
+pub(super) fn transport() -> TransportConfig {
+    let mut config = TransportConfig::default();
+    config
+        .datagram_receive_buffer_size(Some(4096))
+        .datagram_send_buffer_size(4096);
+    config
+}
+
 pub(super) struct Server {
     address: Destination,
     server_name: String,
@@ -74,9 +82,7 @@ impl Server {
         transport
             .max_concurrent_bidi_streams(0u32.into())
             .max_concurrent_uni_streams(if http3 { 8u32 } else { 0u32 }.into())
-            .send_window(2 * 1024 * 1024)
-            .datagram_receive_buffer_size(Some(4096))
-            .datagram_send_buffer_size(4096);
+            .send_window(2 * 1024 * 1024);
         let mut config = ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
         config.transport_config(Arc::new(transport));
         Ok(Self {

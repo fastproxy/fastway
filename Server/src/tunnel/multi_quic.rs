@@ -8,23 +8,23 @@ use anyhow::{Context, Result, bail, ensure};
 use bytes::{Buf, Bytes};
 use http::{Response, StatusCode};
 use quinn::{
-    Connection, Endpoint, Incoming, RecvStream, SendStream, ServerConfig, TransportConfig,
+    Connection, Endpoint, Incoming, RecvStream, SendStream, ServerConfig,
     crypto::rustls::{HandshakeData, QuicServerConfig},
 };
 use rustls::pki_types::CertificateDer;
 use subtle::ConstantTimeEq;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, join},
-    net::TcpStream,
     sync::{Notify, Semaphore},
     task::JoinSet,
     time::{Instant, sleep, sleep_until, timeout, timeout_at},
 };
 
 use super::{
-    DIAL, HEADER, IDLE, MAX_HEADER, PARENT_IDLE, Target, hysteria2::deadline, multiplex, relay,
+    DIAL, HEADER, IDLE, MAX_HEADER, PARENT_IDLE, Target, Upstream, hysteria2::deadline, multiplex,
     with_idle,
 };
+use crate::quic::Quic;
 use crate::{
     HANDSHAKE, Identity,
     admission::Sources,
@@ -41,11 +41,13 @@ type H3Request = h3::server::RequestResolver<h3_quinn::Connection, Bytes>;
 type H3Stream = h3::server::RequestStream<h3_quinn::BidiStream<Bytes>, Bytes>;
 
 pub struct Listener {
+    quic: Quic,
     endpoint: Endpoint,
     expires: Instant,
 }
 
 struct Session {
+    kind: Transport,
     connection: Connection,
     expires: Instant,
     protocol: Protocol,
@@ -70,12 +72,12 @@ fn protocols() -> impl Iterator<Item = Transport> {
 }
 
 impl Listener {
-    pub fn bind(address: SocketAddrV4, identity: Identity) -> Result<Self> {
+    pub fn bind(address: SocketAddrV4, identity: Identity, quic: Quic) -> Result<Self> {
         let expires = deadline(&identity.cert)?;
         let mut tls = tls_config(identity).context("Cannot load server credentials")?;
         tls.alpn_protocols = protocols().map(|p| p.alpn().to_vec()).collect();
         tls.max_early_data_size = 0;
-        let mut transport = TransportConfig::default();
+        let mut transport = quic.transport();
         transport
             .max_concurrent_bidi_streams(1u32.into())
             .max_concurrent_uni_streams(4u32.into())
@@ -93,7 +95,11 @@ impl Listener {
             .migration(false);
         let endpoint =
             Endpoint::server(config, address.into()).context("Cannot bind UDP listener")?;
-        Ok(Self { endpoint, expires })
+        Ok(Self {
+            quic,
+            endpoint,
+            expires,
+        })
     }
 
     pub async fn serve(
@@ -113,6 +119,7 @@ impl Listener {
                 continue;
             };
             let sessions = sessions.clone();
+            let quic = self.quic.clone();
             tokio::spawn(async move {
                 let _session = session;
                 let auth = authenticate(incoming, self.expires);
@@ -120,7 +127,12 @@ impl Listener {
                     return;
                 };
                 drop(handshake);
-                authenticated.serve(sessions).await;
+                quic.monitor(
+                    authenticated.kind,
+                    authenticated.connection.clone(),
+                    authenticated.serve(sessions),
+                )
+                .await;
             });
         }
         Ok(())
@@ -148,6 +160,7 @@ async fn authenticate(incoming: Incoming, server_expiry: Instant) -> Result<Sess
     let streams = wire::STREAMS + u32::from(kind == Transport::Hysteria);
     connection.set_max_concurrent_bi_streams(streams.into());
     Ok(Session {
+        kind,
         connection,
         expires,
         protocol,
@@ -233,10 +246,7 @@ impl Session {
 }
 
 impl Request {
-    async fn serve(
-        self,
-        dial: impl AsyncFnOnce(Target<'_>) -> io::Result<TcpStream>,
-    ) -> Result<()> {
+    async fn serve(self, dial: impl AsyncFnOnce(Target<'_>) -> io::Result<Upstream>) -> Result<()> {
         match self {
             Self::Raw(kind, mut send, mut recv) => {
                 let authority = timeout(HEADER, address(kind, &mut recv)).await?;
@@ -254,9 +264,8 @@ impl Request {
                     send.finish()?;
                     return Ok(());
                 };
-                upstream.set_nodelay(true)?;
                 timeout(HEADER, send.write_all(wire::reply(kind, true))).await??;
-                Ok(relay(join(recv, send), upstream).await?)
+                Ok(upstream.pipe(join(recv, send)).await?)
             }
             Self::Http3(resolver) => {
                 let (request, mut stream) = timeout(HEADER, resolver.resolve_request()).await??;
@@ -272,9 +281,17 @@ impl Request {
                     }
                     _ => return reject(stream, StatusCode::BAD_GATEWAY).await,
                 };
-                upstream.set_nodelay(true)?;
                 timeout(HEADER, stream.send_response(Response::new(()))).await??;
-                Ok(relay_http3(stream, upstream).await?)
+                match upstream {
+                    Upstream::Tcp(socket) => relay_http3(stream, socket.into_split()).await?,
+                    Upstream::Udp(flow) => {
+                        flow.serve_framed_stream(async |socket| {
+                            relay_http3(stream, tokio::io::split(socket)).await
+                        })
+                        .await?
+                    }
+                }
+                Ok(())
             }
         }
     }
@@ -320,9 +337,14 @@ async fn reject(mut stream: H3Stream, status: StatusCode) -> Result<()> {
     .await?
 }
 
-async fn relay_http3(stream: H3Stream, upstream: TcpStream) -> io::Result<()> {
+async fn relay_http3(
+    stream: H3Stream,
+    (mut reader, mut writer): (
+        impl tokio::io::AsyncRead + Unpin,
+        impl tokio::io::AsyncWrite + Unpin,
+    ),
+) -> io::Result<()> {
     let (mut send, mut recv) = stream.split();
-    let (mut reader, mut writer) = upstream.into_split();
     let progress = Notify::new();
     let upload = async {
         while let Some(mut data) = recv.recv_data().await.map_err(io::Error::other)? {

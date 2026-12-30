@@ -42,7 +42,11 @@ fn peer(
     let key = PrivatePkcs8KeyDer::from(gateway.signing_key.serialize_der());
     let mut server = builder.with_single_cert(vec![identity.ca.clone()], key.into())?;
     server.alpn_protocols = vec![alpn.to_vec()];
-    let config = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(server)?));
+    let mut config =
+        quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(server)?));
+    let mut transport = TransportConfig::default();
+    transport.max_idle_timeout(Some(Duration::from_secs(300).try_into()?));
+    config.transport_config(Arc::new(transport));
     let endpoint = Endpoint::server(config, "127.0.0.1:0".parse()?)?;
     let remote = SocketAddrV4::new(Ipv4Addr::LOCALHOST, endpoint.local_addr()?.port());
     Ok((endpoint, Client::new(kind, remote, identity)?))
@@ -282,6 +286,74 @@ async fn http3_multiplexes_distinct_authorities_before_any_reply() -> Result<()>
         Ok::<_, anyhow::Error>(())
     };
     timeout(CONNECT, async { tokio::try_join!(run, gateway) }).await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn h3_reuses_recent_transfer_then_replaces_idle_parent_without_breaking_active_stream()
+-> Result<()> {
+    let (server, client) = peer(Transport::H3, "127.0.0.1", true, b"h3")?;
+    let gateway = async {
+        let first = server
+            .accept()
+            .await
+            .context("missing first session")?
+            .await?;
+        let mut h3 =
+            h3::server::Connection::<_, Bytes>::new(h3_quinn::Connection::new(first.clone()))
+                .await?;
+        let (_, mut held) = h3.accept().await?.unwrap().resolve_request().await?;
+        held.send_response(http::Response::new(())).await?;
+        held.send_data(Bytes::from_static(b"first")).await?;
+        let (_, mut reused) = h3.accept().await?.unwrap().resolve_request().await?;
+        reused.send_response(http::Response::new(())).await?;
+        reused.finish().await?;
+        let next = server
+            .accept()
+            .await
+            .context("missing replacement")?
+            .await?;
+        let mut other =
+            h3::server::Connection::<_, Bytes>::new(h3_quinn::Connection::new(next.clone()))
+                .await?;
+        let (_, mut fresh) = other.accept().await?.unwrap().resolve_request().await?;
+        fresh.send_response(http::Response::new(())).await?;
+        fresh.finish().await?;
+        held.send_data(Bytes::from_static(b"drained")).await?;
+        held.finish().await?;
+        next.closed().await;
+        Ok::<_, anyhow::Error>(())
+    };
+    let run = async move {
+        let network = Arc::new(TransportDialer::system()?);
+        let target = Destination::new("target.test", 443)?;
+        let (mut held, reused) = client.connect(&target, &network, &mut false).await?;
+        assert!(!reused);
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(55)).await;
+        tokio::time::resume();
+        let mut payload = [0; 5];
+        held.read_exact(&mut payload).await?;
+        assert_eq!(&payload, b"first");
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(65)).await;
+        tokio::time::resume();
+        let (_second, reused) = client.connect(&target, &network, &mut false).await?;
+        assert!(reused);
+        tokio::time::pause();
+        tokio::time::advance(H3_IDLE + Duration::from_secs(1)).await;
+        tokio::time::resume();
+        let (_third, reused) = client.connect(&target, &network, &mut false).await?;
+        assert!(!reused);
+        let mut drained = Vec::new();
+        held.read_to_end(&mut drained).await?;
+        assert_eq!(drained, b"drained");
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(Duration::from_secs(220), async {
+        tokio::try_join!(run, gateway)
+    })
+    .await??;
     Ok(())
 }
 

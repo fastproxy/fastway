@@ -37,6 +37,8 @@ struct FlowInfo {
 }
 
 pub struct Trace {
+    pub(super) network: crate::config::Network,
+    pub(super) traffic: Option<super::private::TrafficClass>,
     pub(super) chain: Vec<String>,
     pub(super) multiplexed: bool,
     pub(super) preconnected: bool,
@@ -46,6 +48,7 @@ pub struct Trace {
 
 pub struct Dialed {
     pub stream: BoxStream,
+    pub(crate) watch: super::DownloadWatch,
     pub trace: Option<Trace>,
     pub(crate) standby: Option<super::standby::Lease>,
     pub(crate) refill: Option<super::Refill>,
@@ -105,13 +108,13 @@ impl Stats {
             .map(|flows| {
                 flows.read().unwrap().iter().map(|(id, info)| {
                 let host = &info.destination.host;
-                serde_json::json!({
+                let mut record = serde_json::json!({
                     "id": id.to_string(),
                     "metadata": {
                         "host": if info.destination.ip.is_some() { "" } else { host },
                         "destinationIP": if info.destination.ip.is_some() { host } else { "" },
                         "destinationPort": info.destination.port.to_string(),
-                        "network": "tcp",
+                        "network": match info.trace.network { crate::config::Network::Tcp => "tcp", crate::config::Network::Udp => "udp" },
                         "multiplexed": info.trace.multiplexed,
                         "preconnected": info.trace.preconnected,
                     },
@@ -121,7 +124,12 @@ impl Stats {
                     "chains": info.trace.chain,
                     "rule": info.trace.rule,
                     "rulePayload": info.trace.payload,
-                })
+                });
+                if let Some(class) = info.trace.traffic {
+                    record["metadata"]["privateTransport"] = class.transport().id().into();
+                    record["metadata"]["trafficClass"] = serde_json::json!(class);
+                }
+                record
             }).collect()
             })
             .unwrap_or_default();

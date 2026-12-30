@@ -32,6 +32,7 @@ x-fastway-standby: {{cache: {key}, sha256: {key}, until: 123, indices: [4, 0]}}"
 fn backup_destination_must_be_an_unambiguous_public_web_host() -> Result<()> {
     for host in ["1.1.1.1", "Example.COM.", "xn--bcher-kva.de"] {
         assert!(eligible(&Destination::new(host, 80)?));
+        assert!(public_target(&Destination::new(host, 8080)?));
         assert!(!eligible(&Destination::new(host, 8080)?));
     }
     for host in [
@@ -67,6 +68,7 @@ fn backup_destination_must_be_an_unambiguous_public_web_host() -> Result<()> {
         "x.onion",
         &format!("{}.com", "a".repeat(64)),
     ] {
+        assert!(!public_target(&Destination::new(host, 8080)?), "{host}");
         assert!(!eligible(&Destination::new(host, 443)?), "{host}");
     }
     Ok(())

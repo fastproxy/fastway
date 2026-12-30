@@ -48,10 +48,8 @@ pub(super) async fn connect(
         }
         Transport::Socks5 => {
             exchange(&mut tls, &[5, 1, 0], [5, 0]).await?;
-            let addr = target.ssr_target();
-            let mut request = vec![5, 1, 0, addr.atyp()];
-            request.extend_from_slice(&addr.addr_bytes());
-            request.extend_from_slice(&target.port.to_be_bytes());
+            let mut request = vec![5, 1, 0];
+            target.append_socks_address(&mut request);
             exchange(&mut tls, &request, [5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
         }
         Transport::Socks4 | Transport::Socks4a => {

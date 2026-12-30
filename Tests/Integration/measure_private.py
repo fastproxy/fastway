@@ -2,6 +2,7 @@
 
 import argparse
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import json
 import os
@@ -12,6 +13,7 @@ import socket
 import socketserver
 import ssl
 import tempfile
+import threading
 import time
 from unittest.mock import patch
 
@@ -109,15 +111,79 @@ def measure(args):
                     raise RuntimeError("unexpected private path or payload")
 
 
+def burst(ctx, folder, pair, binary, count, delay):
+    engine, peer, link = launch(ctx, folder, pair, binary, True, delay)
+    targets = [f"tab{i}.example.test:443" for i in range(count + 1)]
+    gate = threading.Barrier(count + 1, timeout=10)
+    sockets = [None] * len(targets)
+
+    def exchange(index):
+        if index:
+            gate.wait()
+        sock, header = verify.connect(engine.proxy, targets[index])
+        sockets[index] = sock
+        ready = time.monotonic()
+        if not header.startswith("HTTP/1.1 200 "):
+            raise RuntimeError("CONNECT refused")
+        payload = bytes([index]) * 1024
+        sock.sendall(payload)
+        if verify.receive(sock, len(payload)) != payload:
+            raise RuntimeError("incorrect echo")
+        return ready, time.monotonic()
+
+    try:
+        exchange(0)
+        with ThreadPoolExecutor(max_workers=count) as workers:
+            jobs = [workers.submit(exchange, i) for i in range(1, count + 1)]
+            start = time.monotonic()
+            gate.wait()
+            times = [job.result() for job in jobs]
+        if (sorted(peer.hits) != sorted(targets) or len(link.hits) not in (1, 2)
+                or peer.protocols != ["h2"] * len(link.hits)):
+            raise RuntimeError("unexpected targets or gateway connections")
+        return dict(transports=len(link.hits), requests=count, bytes=count * 1024,
+                    dial_ms=round((max(t[0] for t in times) - start) * 1000, 2),
+                    total_ms=round((max(t[1] for t in times) - start) * 1000, 2))
+    finally:
+        for sock in sockets:
+            if sock is not None:
+                sock.close()
+
+
+def measure_bursts(args):
+    sides = [("before", args.before), ("after", args.after)]
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        root = Path(tmp)
+        pair = issue(root / "identity")
+        for number in range(args.rounds):
+            for side, binary in sides[::1 if number % 2 == 0 else -1]:
+                row = dict(side=side, round=number + 1, rtt_ms=args.rtt_ms, valid=False)
+                with contextlib.ExitStack() as ctx:
+                    try:
+                        row.update(burst(ctx, root / f"{side}-{number}", pair, binary,
+                                         args.burst, args.rtt_ms / 2000))
+                    except Exception:
+                        print(json.dumps(row), flush=True)
+                        raise
+                    print(json.dumps(dict(row, valid=True)), flush=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
     parser.add_argument("--rounds", type=int, default=12)
     parser.add_argument("--rtt-ms", type=int, default=160)
+    parser.add_argument("--burst", type=int,
+                        help="Compare both clients on H2 with one held tunnel and 1–32 new ones.")
     args = parser.parse_args()
     if not 1 <= args.rounds <= 100 or not 0 <= args.rtt_ms <= 500:
         parser.error("Use 1 to 100 rounds and 0 to 500 ms of added round-trip delay.")
     if h2 is None or not ssl.HAS_TLSv1_3:
         parser.error("Use a Python environment with h2 and TLS 1.3.")
-    measure(args)
+    if args.burst is None:
+        measure(args)
+    elif 1 <= args.burst <= 32:
+        measure_bursts(args)
+    else:
+        parser.error("Use 1 to 32 concurrent tunnels.")

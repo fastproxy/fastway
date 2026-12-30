@@ -1,4 +1,4 @@
-# Linux ARM64 and network monitoring
+# Linux builds and network monitoring
 
 [English README](../README.md) · [中文首页](../README.zh-CN.md) · [CI](../.github/workflows/verify.yml)
 
@@ -29,6 +29,24 @@ To cross-compile, use Zig 0.15.2 and cargo-zigbuild 0.24.1 as in CI. The GNU tar
 Each binary is at `Core/target/<target>/release/fastway-core`. For an offline build, keep the pinned xray-rust repository's `tests/fixtures` in the relative location its sources expect. A plain `cargo vendor` copy can omit files used at compile time.
 
 产物位于 `Core/target/<target>/release/fastway-core`。离线构建时，除了 `cargo vendor` 的输出，还要保留锁定版本的 xray-rust 仓库中编译所需的 `tests/fixtures` 及其相对路径。
+
+## Package the core and private gateway
+
+For each target, build both crates from the same checkout with the locked dependencies. The [packager](../scripts/package-linux.py) reads the release executables, checks the ELF architecture and C library, generates both sets of notices and verifies every archived file. It takes the version from the checkout and cannot confirm that an old executable came from the current source. Use a clean target directory when in doubt.
+
+请在同一份源码中按锁定依赖构建两个程序。[打包脚本](../scripts/package-linux.py)会检查发布程序的 ELF 架构和 C 库类型，为两个程序各自生成许可说明，并逐一核对压缩包内文件。版本号取自当前源码。若无法确认旧程序的来源，请在干净的构建目录中重新编译。
+
+```sh
+target=aarch64-unknown-linux-musl
+for crate in Core Server; do
+    (cd "$crate" && rustup target add "$target" && cargo zigbuild --release --locked --target "$target") || exit 1
+done
+python3 -B scripts/package-linux.py --target "$target"
+```
+
+Use `aarch64` or `x86_64` with `unknown-linux-gnu` or `unknown-linux-musl`. Repeat `--target` in the same invocation to package several targets. If using a shared Cargo output directory, specify its absolute path via `CARGO_TARGET_DIR` or `--target-dir`. Output goes to a new versioned directory in `dist/`. Use `--output` to select another unused directory. Run `sha256sum -c SHA256SUMS` in the output directory and again inside each extracted directory. Compare the hashes against a trusted source before deploying. Each archive excludes identities, profiles and geographic data. For the optional private service, follow the [gateway instructions](private-proxy.en.md).
+
+支持 `aarch64` 和 `x86_64` 与 `unknown-linux-gnu` 或 `unknown-linux-musl` 的四种组合。可在同一条命令中多次指定 `--target`。共用 Cargo 输出目录时，用 `CARGO_TARGET_DIR` 或 `--target-dir` 指定绝对路径。默认在 `dist/` 下新建版本目录，已有目录不会被覆盖。可用 `--output` 指定其他未使用的目录。在输出目录和每个解压后的目录中分别运行 `sha256sum -c SHA256SUMS`。部署前请从可信渠道核对哈希。包内不含设备身份、配置或地理数据。可选的私人服务见[网关部署说明](private-proxy.md)。
 
 ## Local control
 

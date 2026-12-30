@@ -1,15 +1,16 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    net::IpAddr,
     path::{Component, Path},
     time::Duration,
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use fancy_regex::Regex;
-use ipnet::IpNet;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use url::Url;
+
+mod rules;
+pub(crate) use rules::{Input, Need, Network, Rule, RuleSets};
 
 pub const MAX_PROFILE: usize = 20 * 1024 * 1024;
 pub const MAX_SUBSCRIPTION_NODES: usize = 16_384;
@@ -23,7 +24,7 @@ pub enum Mode {
     Direct,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Profile {
     #[serde(default)]
@@ -36,6 +37,9 @@ pub struct Profile {
     pub x_fastway_preconnect: Option<bool>,
     pub x_fastway_standby: Option<StandbyPolicy>,
     pub x_fastway_multi_port: Option<u16>,
+    pub x_fastway_quic_port: Option<u16>,
+    pub x_fastway_hy2_port: Option<u16>,
+    pub x_fastway_wireguard_port: Option<u16>,
     #[serde(default = "default_port")]
     pub mixed_port: u16,
     #[serde(default)]
@@ -46,9 +50,13 @@ pub struct Profile {
     pub proxy_groups: Vec<GroupConfig>,
     #[serde(default)]
     pub rules: Vec<String>,
+    #[serde(default)]
+    pub rule_providers: BTreeMap<String, crate::ruledata::RuleProvider>,
+    pub x_fastway_geoip: Option<String>,
+    pub x_fastway_geosite: Option<String>,
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct StandbyPolicy {
     pub cache: String,
@@ -121,6 +129,20 @@ fn string_list<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Vec<Str
     }))
 }
 
+fn udp_over_tcp<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<bool>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Setting {
+        Flag(bool),
+        Options { enabled: bool },
+    }
+    Ok(
+        Option::<Setting>::deserialize(de)?.map(|setting| match setting {
+            Setting::Flag(enabled) | Setting::Options { enabled } => enabled,
+        }),
+    )
+}
+
 #[derive(Clone, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub struct Node {
@@ -164,6 +186,17 @@ pub struct Node {
     pub obfs_param: Option<String>,
     #[serde(alias = "transport")]
     pub network: Option<String>,
+    #[serde(alias = "udp-relay")]
+    pub udp: Option<bool>,
+    #[serde(alias = "udp_relay_mode")]
+    pub udp_relay_mode: Option<String>,
+    pub max_udp_relay_packet_size: Option<u16>,
+    #[serde(alias = "packetEncoding")]
+    pub packet_encoding: Option<String>,
+    pub xudp: Option<bool>,
+    pub packet_addr: Option<bool>,
+    #[serde(alias = "uot", default, deserialize_with = "udp_over_tcp")]
+    pub udp_over_tcp: Option<bool>,
     pub multiplexing: Option<String>,
     pub http_opts: Option<Box<RawHttpOptions>>,
     pub ws_opts: Option<Box<WsOptions>>,
@@ -299,9 +332,25 @@ pub struct Provider {
     pub url: Option<Url>,
     pub path: Option<String>,
     pub interval: Option<u64>,
+    #[serde(rename = "override")]
+    overrides: Option<ProviderOverrides>,
+}
+
+#[derive(Clone, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+struct ProviderOverrides {
+    udp: Option<bool>,
+    #[serde(alias = "uot", default, deserialize_with = "udp_over_tcp")]
+    udp_over_tcp: Option<bool>,
 }
 
 impl Provider {
+    pub fn allows_udp(&self) -> bool {
+        self.overrides.as_ref().is_none_or(|settings| {
+            settings.udp != Some(false) && settings.udp_over_tcp != Some(true)
+        })
+    }
+
     pub fn source_path(&self, root: &Path) -> Option<std::path::PathBuf> {
         let path = Path::new(self.path.as_deref()?);
         if path
@@ -335,13 +384,15 @@ pub struct GroupConfig {
     pub interval: Option<u64>,
     pub expected_status: Option<u16>,
     #[serde(default)]
+    pub disable_udp: bool,
+    #[serde(default)]
     pub tolerance: u64,
     #[serde(skip)]
     pub service_checks: bool,
 }
 
 const OPENAI_GROUP: &str = "域名策略 · OpenAI / Codex";
-const OPENAI_DOMAINS: &[&str] = &[
+pub(crate) const OPENAI_DOMAINS: &[&str] = &[
     "chatgpt.com",
     "openai.com",
     "oaistatic.com",
@@ -535,6 +586,7 @@ impl Profile {
     }
 }
 
+#[derive(Clone)]
 pub struct Group {
     pub config: GroupConfig,
     include: Option<Regex>,
@@ -580,16 +632,27 @@ impl Group {
     }
 }
 
+#[derive(Clone)]
 pub struct CompiledProfile {
     pub profile: Profile,
     pub groups: Vec<Group>,
     pub rules: Vec<Rule>,
+    pub sets: RuleSets,
     pub rule_targets: HashSet<String>,
     /// Children before parents, so every subgroup is resolved when used.
     pub group_order: Vec<usize>,
 }
 
 impl Profile {
+    pub fn multi_port(&self) -> u16 {
+        self.x_fastway_multi_port.unwrap_or(8443)
+    }
+
+    pub fn quic_port(&self) -> u16 {
+        self.x_fastway_quic_port
+            .unwrap_or_else(|| self.multi_port())
+    }
+
     pub fn paired_h2(&self) -> Option<&Node> {
         match self.proxies.as_slice() {
             [node]
@@ -615,6 +678,25 @@ impl CompiledProfile {
             ensure!(
                 port != 0 && profile.paired_h2().is_some_and(|node| port != node.port),
                 "auxiliary listener requires a distinct port and a single local H2 gateway"
+            );
+        }
+        if profile.x_fastway_quic_port.is_some()
+            || profile.x_fastway_hy2_port.is_some()
+            || profile.x_fastway_wireguard_port.is_some()
+        {
+            let gateway = profile
+                .paired_h2()
+                .context("UDP listener overrides require a single local H2 gateway")?;
+            let quic = profile.quic_port();
+            let hy2 = profile.x_fastway_hy2_port.unwrap_or(gateway.port);
+            ensure!(
+                quic != 0
+                    && hy2 != 0
+                    && quic != hy2
+                    && profile
+                        .x_fastway_wireguard_port
+                        .is_none_or(|port| port != 0 && port != quic && port != hy2),
+                "private UDP listeners require distinct nonzero ports"
             );
         }
         let private_hysteria2 = profile.proxies.iter().any(Node::private_hysteria2);
@@ -663,6 +745,17 @@ impl CompiledProfile {
                 _ => bail!("unsupported provider type"),
             }
         }
+        ensure!(
+            profile.rule_providers.len() <= 64,
+            "too many rule providers"
+        );
+        for (name, provider) in &profile.rule_providers {
+            ensure!(
+                !name.trim().is_empty() && name.len() <= 256,
+                "invalid rule provider"
+            );
+            provider.validate().context("invalid rule provider")?;
+        }
         if profile.proxy_groups.is_empty() {
             profile.proxy_groups.push(GroupConfig {
                 name: "AUTO".into(),
@@ -680,6 +773,7 @@ impl CompiledProfile {
                 url: None,
                 interval: None,
                 expected_status: None,
+                disable_udp: false,
                 tolerance: 0,
                 service_checks: false,
             });
@@ -718,24 +812,37 @@ impl CompiledProfile {
                 "standby groups cannot use a direct route"
             );
         }
+        let mut parser = rules::Parser::default();
         let rules = profile
             .rules
             .iter()
             .enumerate()
             .map(|(index, source)| {
-                Rule::parse(source).with_context(|| format!("rule {} is invalid", index + 1))
+                parser
+                    .rule(source)
+                    .with_context(|| format!("rule {} is invalid", index + 1))
             })
             .collect::<Result<Vec<_>>>()?;
         // Subscription refreshes only need to revalidate distinct targets.
         let mut rule_targets = HashSet::new();
-        for rule in &rules {
+        for (index, rule) in rules.iter().enumerate() {
             if !rule_targets.contains(&rule.target) {
-                rule_targets.insert(rule.target.clone());
+                let target = &rule.target;
+                ensure!(
+                    !target.trim().is_empty()
+                        && target != "GLOBAL"
+                        && (builtin(target)
+                            || seen.contains(target)
+                            || !profile.proxy_providers.is_empty()),
+                    "rule {} is invalid",
+                    index + 1
+                );
+                rule_targets.insert(target.clone());
             }
         }
         // With providers, bare node names can only be resolved after loading
         // their contents. Catalog::build validates those references again.
-        for target in groups.iter().flat_map(group_targets).chain(&rule_targets) {
+        for target in groups.iter().flat_map(group_targets) {
             ensure!(
                 !target.trim().is_empty() && target != "GLOBAL",
                 "invalid route target"
@@ -752,6 +859,7 @@ impl CompiledProfile {
             rules,
             group_order,
             rule_targets,
+            sets: RuleSets::default(),
         })
     }
 }
@@ -853,125 +961,6 @@ fn validate_url(url: &Url) -> Result<()> {
     Ok(())
 }
 
-#[derive(Clone)]
-pub struct Rule {
-    predicate: Predicate,
-    pub target: String,
-}
-
-#[derive(Clone)]
-enum Predicate {
-    All,
-    Domain(String),
-    Suffix(String),
-    Keyword(String),
-    Ip(IpNet, bool),
-    Tcp(bool),
-    Port(u16),
-    And(Vec<Self>),
-    Or(Vec<Self>),
-    Not(Box<Self>),
-}
-
-impl Rule {
-    fn parse(input: &str) -> Result<Self> {
-        let mut fields = split_fields(input)?;
-        let no_resolve = fields.last() == Some(&"no-resolve");
-        if no_resolve {
-            fields.pop();
-        }
-        let target = fields
-            .pop()
-            .filter(|value| !value.is_empty())
-            .context("route target is missing")?;
-        let predicate = Predicate::parse(&fields, no_resolve, 0)?;
-        Ok(Self {
-            predicate,
-            target: target.to_owned(),
-        })
-    }
-
-    pub fn matches(&self, host: &str, port: u16, ip: Option<IpAddr>, resolved: &[IpAddr]) -> bool {
-        self.predicate.matches(host, port, ip, resolved)
-    }
-
-    pub fn needs_resolution(&self) -> bool {
-        self.predicate.needs_resolution()
-    }
-}
-
-impl Predicate {
-    fn parse(fields: &[&str], no_resolve: bool, depth: usize) -> Result<Self> {
-        ensure!(depth < 12, "rule nesting is too deep");
-        let word = |value: &str| value.trim_end_matches('.').to_ascii_lowercase();
-        Ok(match fields {
-            ["MATCH"] => Self::All,
-            ["DOMAIN", value] => Self::Domain(word(value)),
-            ["DOMAIN-SUFFIX", value] => Self::Suffix(word(value)),
-            ["DOMAIN-KEYWORD", value] => Self::Keyword(word(value)),
-            ["IP-CIDR" | "IP-CIDR6", value] => Self::Ip(value.parse()?, no_resolve),
-            ["NETWORK", "tcp"] => Self::Tcp(true),
-            ["NETWORK", "udp"] => Self::Tcp(false),
-            ["DST-PORT", value] => Self::Port(value.parse()?),
-            [kind @ ("AND" | "OR" | "NOT"), value] => {
-                let terms = split_fields(unparenthesize(value)?)?;
-                let mut parsed = Vec::new();
-                for term in terms {
-                    let mut fields = split_fields(unparenthesize(term)?)?;
-                    let nested_no_resolve = fields.last() == Some(&"no-resolve");
-                    if nested_no_resolve {
-                        fields.pop();
-                    }
-                    parsed.push(Self::parse(
-                        &fields,
-                        no_resolve || nested_no_resolve,
-                        depth + 1,
-                    )?);
-                }
-                match *kind {
-                    "AND" => Self::And(parsed),
-                    "OR" => Self::Or(parsed),
-                    _ if parsed.len() == 1 => Self::Not(Box::new(parsed.remove(0))),
-                    _ => bail!("NOT requires one predicate"),
-                }
-            }
-            _ => bail!("unsupported routing predicate"),
-        })
-    }
-
-    fn matches(&self, host: &str, port: u16, ip: Option<IpAddr>, resolved: &[IpAddr]) -> bool {
-        match self {
-            Self::All => true,
-            Self::Domain(value) => host == value,
-            Self::Suffix(value) => {
-                host == value
-                    || host
-                        .strip_suffix(value)
-                        .is_some_and(|prefix| prefix.ends_with('.'))
-            }
-            Self::Keyword(value) => host.contains(value),
-            Self::Ip(cidr, no_resolve) => {
-                ip.is_some_and(|ip| cidr.contains(&ip))
-                    || (!no_resolve && resolved.iter().any(|ip| cidr.contains(ip)))
-            }
-            Self::Tcp(tcp) => *tcp,
-            Self::Port(value) => port == *value,
-            Self::And(values) => values.iter().all(|p| p.matches(host, port, ip, resolved)),
-            Self::Or(values) => values.iter().any(|p| p.matches(host, port, ip, resolved)),
-            Self::Not(value) => !value.matches(host, port, ip, resolved),
-        }
-    }
-
-    fn needs_resolution(&self) -> bool {
-        match self {
-            Self::Ip(_, no_resolve) => !no_resolve,
-            Self::And(values) | Self::Or(values) => values.iter().any(Self::needs_resolution),
-            Self::Not(value) => value.needs_resolution(),
-            _ => false,
-        }
-    }
-}
-
 fn unparenthesize(value: &str) -> Result<&str> {
     value
         .strip_prefix('(')
@@ -981,10 +970,21 @@ fn unparenthesize(value: &str) -> Result<&str> {
 
 fn split_fields(value: &str) -> Result<Vec<&str>> {
     let mut depth = 0usize;
+    let mut character_class = 0usize;
+    let mut escaped = false;
+    let pattern = value.contains("-REGEX");
     let mut start = 0;
     let mut fields = Vec::new();
     for (index, byte) in value.bytes().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
         match byte {
+            b'\\' if pattern => escaped = true,
+            b'[' if pattern => character_class += 1,
+            b']' if character_class != 0 => character_class -= 1,
+            _ if character_class != 0 => {}
             b'(' => depth += 1,
             b')' => depth = depth.checked_sub(1).context("unbalanced rule")?,
             b',' if depth == 0 => {
@@ -1019,6 +1019,47 @@ mod tests {
 
     const PRIVATE: &str =
         "proxies: [{name: Private, type: fastway-mtls, server: 127.0.0.1, port: 443}]";
+
+    #[test]
+    fn udp_listener_overrides_require_a_paired_gateway_and_distinct_ports() -> Result<()> {
+        let h2 = PRIVATE.replace("port: 443", "port: 443, network: h2");
+        let hy2 = h2.replace("network: h2", "network: hysteria2");
+        let second = h2.replace(
+            "}]",
+            "}, {name: Other, type: http, server: localhost, port: 80}]",
+        );
+        let provider = format!("{h2}\nproxy-providers: {{p: {{type: file, path: nodes.yml}}}}");
+        for key in [
+            "x-fastway-quic-port",
+            "x-fastway-hy2-port",
+            "x-fastway-wireguard-port",
+        ] {
+            for invalid in [PRIVATE, &hy2, &second, &provider] {
+                assert!(
+                    CompiledProfile::parse(format!("{invalid}\n{key}: 9443").as_bytes()).is_err()
+                );
+            }
+            for port in [0, 65536] {
+                assert!(CompiledProfile::parse(format!("{h2}\n{key}: {port}").as_bytes()).is_err());
+            }
+        }
+        for collision in [
+            "x-fastway-hy2-port: 8443",
+            "x-fastway-wireguard-port: 8443",
+            "x-fastway-wireguard-port: 443",
+            "x-fastway-quic-port: 9450\nx-fastway-wireguard-port: 9450",
+            "x-fastway-hy2-port: 9450\nx-fastway-wireguard-port: 9450",
+            "x-fastway-quic-port: 443",
+            "x-fastway-multi-port: 9443\nx-fastway-hy2-port: 9443",
+            "x-fastway-quic-port: 9443\nx-fastway-hy2-port: 9443",
+        ] {
+            assert!(CompiledProfile::parse(format!("{h2}\n{collision}").as_bytes()).is_err());
+        }
+        CompiledProfile::parse(
+            format!("{h2}\nx-fastway-quic-port: 9443\nx-fastway-hy2-port: 9444\nx-fastway-wireguard-port: 51821").as_bytes(),
+        )?;
+        Ok(())
+    }
 
     #[test]
     fn private_hysteria2_preserves_rules_but_rejects_alternate_dials() -> Result<()> {

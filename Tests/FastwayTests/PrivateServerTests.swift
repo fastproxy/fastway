@@ -11,14 +11,21 @@ struct PrivateServerTests {
     """
 
     private func snapshot(mode: String = "default", selected: String = "h2",
-                          negotiated: String? = "h2", running: Bool = false) throws -> PrivateTransports {
+                          negotiated: String? = "h2", running: Bool = false,
+                          wireGuard: Bool = false, trafficClass: String? = nil) throws -> PrivateTransports {
+        let extra = wireGuard ? """
+          {"id":"wireguard","label":"WireGuard","udpPort":51111,"multiplexed":true,"attempts":2,"successes":2,
+           "reused":1,"history":[\(Self.sample)]},
+        """ : ""
         let data = Data("""
         {"mode":"\(mode)","configured":"h2","selected":"\(selected)",
          "negotiated":\(negotiated.map { "\"\($0)\"" } ?? "null"),"running":\(running),
+         \(trafficClass.map { "\"trafficClass\":\"\($0)\"," } ?? "")
          "completed":1,"total":3,"rows":[
           {"id":"h2","label":"HTTP/2 CONNECT","multiplexed":true,"attempts":12,"successes":10,
            "reused":9,"history":[\(Self.sample),\(Self.sample)]},
-          {"id":"hysteria2","label":"Hysteria 2","multiplexed":true,"attempts":1,"successes":0,
+          \(extra)
+          {"id":"hysteria2","label":"Hysteria 2","udpPort":9444,"multiplexed":true,"attempts":1,"successes":0,
            "reused":0,"lastFailure":"quic","history":[{"at":1700000001,"attempts":1,"successes":0,"reused":0,"failure":"quic"}]},
           {"id":"http1","label":"HTTP/1.1 CONNECT","multiplexed":false,"attempts":0,"successes":0,"reused":0,"history":[]},
           {"id":"socks4","label":"SOCKS4 (IPv4)","multiplexed":false,"attempts":0,"successes":0,"reused":0,"history":[]}
@@ -33,6 +40,8 @@ struct PrivateServerTests {
         #expect(view.policy == .init(mode: .manual, transport: "hysteria2"))
         #expect(view.negotiated == nil)
         #expect(view.selectedName == "Hysteria 2")
+        #expect(view.selectedRow?.udpPort == 9444)
+        #expect(view.rows[0].udpPort == nil)
         #expect(view.rows[0].history.last?.downloadMbps == 21.57)
         #expect(view.rows[1].history.last?.downloadMbps == nil)
         #expect(view.rows[1].lastFailure == "quic")
@@ -115,6 +124,9 @@ struct PrivateServerTests {
         try await wait { server.snapshot != nil }
         server.send(.select(current.policy))
         server.send(.select(.init(mode: .manual, transport: "missing")))
+        server.send(.select(.init(mode: .manual, transport: "wireguard")))
+        server.send(.select(.init(mode: .traffic, transport: "h2")))
+        server.send(.compare(["h2", "wireguard"]))
         server.send(.compare([]))
         server.send(.compare(["h2", "unknown"]))
         server.send(.compare(["h2", "h2"]))
@@ -127,6 +139,136 @@ struct PrivateServerTests {
         server.send(.compare(nil))
         #expect(server.pending == nil)
         #expect(sent == [.status, .status])
+    }
+
+    @Test
+    func splitRoutingShowsOnlyNegotiatedTrafficAndHighlightsBothProtocols() throws {
+        let split = try snapshot(mode: "traffic", negotiated: nil, wireGuard: true)
+        #expect(split.policy.protocol == nil)
+        #expect(split.lastTrafficLabel == nil)
+        let rows = PrivateComparison.rows(split, order: .download, history: nil)
+        #expect(Set(rows.filter(\.selected).map(\.id)) == ["h2", "wireguard"])
+        let history = PrivateComparison.rows(split, order: .original, history: split.rows[0])
+        #expect(!history.contains { $0.selected })
+        for (id, reason, label) in [("h2", "general", "常规访问"), ("h2", "ai", "AI"),
+                                    ("wireguard", "video", "视频"), ("wireguard", "download", "下载"),
+                                    ("wireguard", "learned", "近期大流量")] {
+            let status = try snapshot(mode: "traffic", negotiated: id, wireGuard: true, trafficClass: reason)
+            #expect(status.policy == split.policy)
+            #expect(status.lastTrafficLabel == label)
+        }
+        #expect(try snapshot(mode: "traffic", wireGuard: true, trafficClass: "future").lastTrafficLabel == nil)
+        #expect(try snapshot(mode: "traffic", negotiated: nil, wireGuard: true, trafficClass: "ai").lastTrafficLabel == nil)
+        #expect(try snapshot(mode: "default", wireGuard: true, trafficClass: "ai").lastTrafficLabel == nil)
+    }
+
+    @Test
+    func wireGuardKeepsTheConfiguredH2AndMeasuresOnlyTheRequestedPair() async throws {
+        _ = NSApplication.shared
+        let initial = try snapshot(wireGuard: true)
+        let manual = try snapshot(mode: "manual", selected: "wireguard", negotiated: nil, wireGuard: true)
+        let smart = try snapshot(mode: "smart", selected: "wireguard", negotiated: "wireguard", wireGuard: true)
+        let split = try snapshot(mode: "traffic", negotiated: "wireguard", wireGuard: true, trafficClass: "learned")
+        #expect(initial.selectedRow?.summary == "HTTP/2 CONNECT · mTLS")
+        #expect(manual.selectedRow?.summary == "WireGuard · UDP 51111")
+        #expect(smart.policy.protocol == nil)
+        #expect(smart.negotiatedName == "WireGuard")
+        let nodes = try JSONDecoder().decode([EngineSnapshot.Node].self, from: Data("""
+        [{"name":"Private","kind":"fastway-mtls","network":"h2","available":true,"tested":false},
+         {"name":"Other","kind":"socks5","available":true,"tested":false}]
+        """.utf8))
+        for route in [manual.route, split.route] {
+            #expect(NodesPage.filtered(nodes, query: "WireGuard", order: 0, transport: route).map(\.name) == ["Private"])
+        }
+        var sent = [PrivateTransports.Request]()
+        let server = PrivateServerSession { command in
+            sent.append(command)
+            switch command {
+            case .status, .select(initial.policy): return initial
+            case .select(let policy) where policy == smart.policy: return smart
+            case .select(let policy) where policy == split.policy: return split
+            default: return manual
+            }
+        }
+        server.refresh()
+        try await wait { server.snapshot == initial }
+        let page = PrivateServerPage()
+        let root = page.view
+        root.setFrameSize(NSSize(width: 735, height: 620))
+        func controls(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(controls) }
+        func show() {
+            page.update(server: server, connection: .connected, snapshot: nil)
+            root.layoutSubtreeIfNeeded()
+        }
+        func choose(_ title: String, in popup: NSPopUpButton) {
+            #expect(popup.itemTitles.contains(title))
+            popup.selectItem(withTitle: title)
+            #expect(popup.sendAction(popup.action, to: popup.target))
+        }
+        show()
+        let buttons = controls(root).compactMap { $0 as? ActionButton }
+        let apply = try #require(buttons.first { $0.title == "应用设置" })
+        let compare = try #require(buttons.first { $0.title == "对比 H2 与 WireGuard" })
+        let mode = try #require(controls(root).compactMap { $0 as? NSPopUpButton }
+            .first { $0.accessibilityLabel() == "协议选择方式" })
+        choose("手动指定", in: mode)
+        let transport = try #require(controls(root).compactMap { $0 as? NSPopUpButton }
+            .first { $0.accessibilityLabel() == "手动协议" })
+        choose("WireGuard", in: transport)
+        #expect(sent == [.status])
+        apply.performClick(nil)
+        try await wait { server.snapshot == manual }
+        #expect(sent.last == .select(.init(mode: .manual, transport: "wireguard")))
+        show()
+        let labels = controls(root).compactMap { ($0 as? NSTextField)?.stringValue }
+        #expect(labels.contains("network: h2"))
+        #expect(labels.contains("WireGuard · UDP 51111 · 公钥认证"))
+        #expect(!labels.contains { $0.contains("mTLS") })
+        compare.performClick(nil)
+        try await wait { server.pending == nil }
+        #expect(sent.last == .compare(["h2", "wireguard"]))
+        let table = try #require(controls(root).compactMap { $0 as? DataTable }.first)
+        #expect(table.selectedRowIndexes == IndexSet([0, 1]))
+        show()
+        choose("智能选择", in: mode)
+        apply.performClick(nil)
+        try await wait { server.snapshot == smart }
+        #expect(sent.last == .select(smart.policy))
+        show()
+        choose("按流量分流", in: mode)
+        show()
+        #expect(sent.last == .select(smart.policy))
+        #expect(transport.isHidden)
+        apply.performClick(nil)
+        try await wait { server.snapshot == split }
+        #expect(sent.last == .select(.init(mode: .traffic, transport: "h2")))
+        show()
+        let fields = controls(root).compactMap { $0 as? NSTextField }.filter { !$0.isHiddenOrHasHiddenAncestor }
+        for value in ["H2 + WireGuard", "H2 · mTLS    /    WireGuard · 公钥认证", "最近流量类型", "近期大流量",
+                      "新连接 · 按流量分流", "network: h2", "WireGuard", PrivateTransports.Mode.traffic.hint] {
+            let field = try #require(fields.first { $0.stringValue == value })
+            #expect(field.frame.width + 1 >= field.intrinsicContentSize.width)
+        }
+        let rule = try #require(fields.first { $0.stringValue.contains("8 MiB") })
+        #expect(rule.stringValue.contains("10 分钟"))
+        #expect(rule.frame.width + 1 >= rule.intrinsicContentSize.width)
+        #expect(!fields.contains { $0.stringValue.contains("30 分钟") })
+        #expect(!apply.isEnabled)
+        let global = try JSONDecoder().decode(EngineSnapshot.self, from: Data("""
+        {"mode":"global","proxyPort":4000,"uploadTotal":0,"downloadTotal":0,"activeCount":0,
+         "groups":[],"providers":[],"unsupportedCount":0,"rules":[],"catalogRevision":0,"rulesRevision":0}
+        """.utf8))
+        page.update(server: server, connection: .connected, snapshot: global)
+        #expect(rule.stringValue.contains("全局模式跳过直连规则"))
+        #expect(rule.stringValue.contains("规则模式"))
+        show()
+        #expect(rule.stringValue.contains("8 MiB"))
+        choose("默认 H2", in: mode)
+        apply.performClick(nil)
+        try await wait { server.snapshot == initial }
+        show()
+        #expect(fields.contains { $0.stringValue == "多路复用" })
+        #expect(!fields.contains { $0.stringValue.contains("近期大流量") || $0.stringValue == "H2 + WireGuard" })
     }
 
     @Test
@@ -176,6 +318,7 @@ struct PrivateServerTests {
         #expect(try !button("应用设置").isEnabled)
         let mode = try popup("协议选择方式")
         #expect(mode.numberOfItems == 6)
+        #expect(!mode.itemTitles.contains("按流量分流"))
         choose("手动指定", in: mode)
         choose("SOCKS4 (IPv4)", in: try popup("手动协议"))
         #expect(controls(root).compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains("域名连接会失败") })
@@ -249,7 +392,7 @@ struct PrivateServerTests {
         import http.server, os, json
         base = '/private/transports'
         seq = [('GET',base,None), ('PUT',base,{'mode':'manual','protocol':'hysteria2'})]
-        seq += [('PUT',base,{'mode':mode}) for mode in ('default','smart','fastest','latency','stable')]
+        seq += [('PUT',base,{'mode':mode}) for mode in ('default','traffic','smart','fastest','latency','stable')]
         seq += [('POST',base+'/compare',{'protocols':['h2','hysteria2']}),
                 ('POST',base+'/compare',{}), ('DELETE',base+'/compare',None), ('DELETE',base+'/history',None)]
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -291,7 +434,7 @@ struct PrivateServerTests {
             Issue.record("Missing session authorization")
         } catch FastwayError.controller(401) { }
         _ = try await client.privateTransports(.status)
-        for mode in [PrivateTransports.Mode.manual, .default, .smart, .fastest, .latency, .stable] {
+        for mode in [PrivateTransports.Mode.manual, .default, .traffic, .smart, .fastest, .latency, .stable] {
             _ = try await client.privateTransports(.select(.init(mode: mode, transport: "hysteria2")))
         }
         _ = try await client.privateTransports(.compare(["h2", "hysteria2"]))

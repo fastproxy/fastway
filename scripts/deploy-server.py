@@ -83,7 +83,27 @@ def private_dir(path):
         raise SystemExit(f"Expected an owner-only directory: {path}")
 
 
-def bundle(binary, signed):
+def udp_ports(value):
+    items = value.split(",")
+    count = 0
+    for item in items:
+        first, separator, last = item.partition("-")
+        if not separator:
+            last = first
+        for number in (first, last):
+            if (not number.isascii() or not number.isdigit() or len(number) > 5
+                    or number.startswith("0")):
+                raise argparse.ArgumentTypeError("invalid UDP port")
+        start, end = int(first), int(last)
+        if end < start or end > 65535 or (start < 1024 and (start != end or start not in (80, 443))):
+            raise argparse.ArgumentTypeError("use 80, 443 or ranges within 1024-65535")
+        count += end - start + 1
+    if len(items) > 64 or count > 4096:
+        raise argparse.ArgumentTypeError("at most 64 entries and 4096 UDP ports")
+    return value
+
+
+def bundle(binary, signed, ports=None):
     output = io.BytesIO()
     checks = []
     with tarfile.open(fileobj=output, mode="w", format=tarfile.USTAR_FORMAT) as archive:
@@ -94,11 +114,30 @@ def bundle(binary, signed):
             archive.addfile(member, io.BytesIO(data))
             checks.append(f"{hashlib.sha256(data).hexdigest()}  {name}\n")
         add("fastway-server", binary.read_bytes())
-        add("fastway-server.service", (PROJECT / "deploy/fastway-server.service").read_bytes())
+        unit = (PROJECT / "deploy/fastway-server.service").read_bytes()
+        if ports is not None:
+            command = b"ExecStart=/usr/local/bin/fastway-server "
+            if unit.count(command) != 1:
+                raise ValueError("unexpected Fastway service command")
+            unit = unit.replace(command, command + f"--udp-ports {udp_ports(ports)} ".encode())
+        add("fastway-server.service", unit)
         add("server.crt", (signed / "server.crt").read_bytes())
         add("client-ca.crt", (signed / "client-ca.crt").read_bytes())
         add("SHA256SUMS", "".join(checks).encode())
     return output.getvalue()
+
+
+def client_profile(ip, port, *, udp=False):
+    forwarding = ", udp: true" if udp else ""
+    return f"""mode: rule
+x-fastway-preconnect: true
+proxies:
+  - {{name: Private, type: fastway-mtls, server: {ip}, port: {port}, network: h2{forwarding}}}
+proxy-groups:
+  - {{name: AUTO, type: select, proxies: [Private]}}
+rules:
+  - MATCH,AUTO
+"""
 
 
 def deploy(args):
@@ -133,17 +172,9 @@ def deploy(args):
             request.write_bytes(csr)
             subprocess.run([PROJECT / "scripts/issue-identity.sh", str(args.ip), request, pair],
                            check=True)
-            data = bundle(args.binary, pair / "server")
+            data = bundle(args.binary, pair / "server", args.udp_ports)
             profile = pair / "client/fastway.yaml"
-            profile.write_text(f"""mode: rule
-x-fastway-preconnect: true
-proxies:
-  - {{name: Private, type: fastway-mtls, server: {args.ip}, port: 443}}
-proxy-groups:
-  - {{name: AUTO, type: select, proxies: [Private]}}
-rules:
-  - MATCH,AUTO
-""", encoding="utf-8")
+            profile.write_text(client_profile(args.ip, 443, udp=args.udp_ports is not None), encoding="utf-8")
             (pair / "client").rename(identity)
             try:
                 print(remote(ACTIVATE, data).decode(), end="")
@@ -161,5 +192,7 @@ if __name__ == "__main__":
     parser.add_argument("ip", type=IPv4Address, help="Public IPv4 address of the same server")
     parser.add_argument("binary", type=Path, help="Linux fastway-server executable")
     parser.add_argument("--ssh-config", type=Path)
+    parser.add_argument("--udp-ports", type=udp_ports, metavar="PORTS",
+                        help="enable gateway UDP forwarding to listed destination ports, e.g. 443,3478-3481")
     parser.add_argument("--sudo", action="store_true", help="Use non-interactive sudo on the host")
     deploy(parser.parse_args())

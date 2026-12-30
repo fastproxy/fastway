@@ -36,12 +36,23 @@ pub fn router(state: Arc<State>, secret: Option<String>) -> Router {
             "/private/transports/history",
             axum::routing::delete(reset_private),
         )
-        .route("/groups/{group}/selection", put(select).delete(automatic))
+        .route(
+            "/groups/{group}/selection",
+            put(select).patch(bind_selection).delete(automatic),
+        )
         .route("/groups/{group}/probe", put(probe_group).post(start_job))
         .route("/probes/{id}", get(job).delete(cancel_job))
         .route("/groups/{group}/nodes/{node}/probe", put(probe))
+        .route(
+            "/groups/{group}/nodes/{node}/download",
+            axum::routing::post(download),
+        )
         .route("/subscriptions/{provider}", put(refresh))
-        .layer(DefaultBodyLimit::max(4096));
+        .layer(DefaultBodyLimit::max(4096))
+        .route(
+            "/selections/restore",
+            put(restore_selections).layer(DefaultBodyLimit::max(64 * 1024)),
+        );
     if private_socket {
         router = router.merge(compatibility());
     }
@@ -126,9 +137,10 @@ struct PrivateComparison {
 }
 
 impl PrivateComparison {
-    fn transports(self) -> Option<Vec<Transport>> {
+    fn transports(self, wireguard: bool) -> Option<Vec<Transport>> {
+        let enabled = |transport: &Transport| wireguard || *transport != Transport::WireGuard;
         let Some(ids) = self.protocols else {
-            return Some(Transport::ALL.to_vec());
+            return Some(Transport::ALL.iter().copied().filter(enabled).collect());
         };
         if ids.is_empty() || ids.len() > Transport::ALL.len() {
             return None;
@@ -136,7 +148,7 @@ impl PrivateComparison {
         let mut transports = Vec::with_capacity(ids.len());
         for id in ids {
             let transport = Transport::parse(&id)?;
-            if transports.contains(&transport) {
+            if !enabled(&transport) || transports.contains(&transport) {
                 return None;
             }
             transports.push(transport);
@@ -149,7 +161,10 @@ async fn compare_private(
     Extract(state): Extract<Arc<State>>,
     input: Result<Json<PrivateComparison>, JsonRejection>,
 ) -> Response {
-    let Some(transports) = input.ok().and_then(|Json(data)| data.transports()) else {
+    let Some(transports) = input
+        .ok()
+        .and_then(|Json(data)| data.transports(state.private_wireguard()))
+    else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     match state.compare_private(transports) {
@@ -207,6 +222,31 @@ async fn automatic(Extract(state): Extract<Arc<State>>, Path(group): Path<String
     outcome(state.select(&group, None), StatusCode::BAD_REQUEST)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Binding {
+    identity: String,
+    remember: bool,
+}
+
+async fn bind_selection(
+    Extract(state): Extract<Arc<State>>,
+    Path(group): Path<String>,
+    Json(binding): Json<Binding>,
+) -> Response {
+    outcome(
+        state.bind_selection(&group, binding.identity, binding.remember),
+        StatusCode::BAD_REQUEST,
+    )
+}
+
+async fn restore_selections(
+    Extract(state): Extract<Arc<State>>,
+    Json(choices): Json<std::collections::BTreeMap<String, crate::state::SavedSelection>>,
+) -> Response {
+    outcome(state.restore_selections(choices), StatusCode::BAD_REQUEST)
+}
+
 async fn probe_group(Extract(state): Extract<Arc<State>>, Path(group): Path<String>) -> Response {
     outcome(state.probe_group(&group).await, StatusCode::NOT_FOUND)
 }
@@ -233,6 +273,23 @@ async fn probe(
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Download {
+    node_id: u64,
+}
+
+async fn download(
+    Extract(state): Extract<Arc<State>>,
+    Path((group, node)): Path<(String, String)>,
+    Json(request): Json<Download>,
+) -> Response {
+    match state.download(&group, &node, request.node_id).await {
+        Ok(mbps) => Json(json!({"mbps": mbps})).into_response(),
+        Err(_) => StatusCode::BAD_GATEWAY.into_response(),
+    }
+}
+
 async fn refresh(Extract(state): Extract<Arc<State>>, Path(provider): Path<String>) -> Response {
     outcome(
         state.refresh_provider(&provider).await,
@@ -254,6 +311,7 @@ fn compatibility() -> Router<Arc<State>> {
         .route("/rules", get(rules))
         .route("/proxies/{group}", get(group).put(select).delete(automatic))
         .route("/providers/proxies/{provider}", get(provider).put(refresh))
+        .route("/providers/rules/{provider}", put(refresh_rules))
         .route(
             "/providers/proxies/{provider}/healthcheck",
             get(provider_probe),
@@ -279,9 +337,31 @@ struct Reload {
 }
 
 async fn reload(Extract(runtime): Extract<Arc<State>>, Json(request): Json<Reload>) -> Response {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let Ok(permit) = SLOTS.try_acquire() else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        runtime.reload(request.payload.as_bytes())
+    })
+    .await;
+    match result {
+        Ok(result) => outcome(result, StatusCode::BAD_REQUEST),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn refresh_rules(
+    Extract(runtime): Extract<Arc<State>>,
+    Path(name): Path<String>,
+) -> Response {
+    if !runtime.profile().remote_rules().any(|n| *n == name) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     outcome(
-        runtime.reload(request.payload.as_bytes()),
-        StatusCode::BAD_REQUEST,
+        runtime.refresh_rules(&name, false).await,
+        StatusCode::BAD_GATEWAY,
     )
 }
 
@@ -371,11 +451,28 @@ mod private_tests {
     use super::*;
 
     #[test]
+    fn comparisons_only_include_configured_wireguard() {
+        let all = PrivateComparison { protocols: None }
+            .transports(false)
+            .unwrap();
+        assert_eq!(all.len(), 21);
+        assert!(!all.contains(&Transport::WireGuard));
+        let pair = || PrivateComparison {
+            protocols: Some(vec!["h2".into(), "wireguard".into()]),
+        };
+        assert!(pair().transports(false).is_none());
+        assert_eq!(
+            pair().transports(true).unwrap(),
+            [Transport::H2, Transport::WireGuard]
+        );
+    }
+
+    #[test]
     fn explicit_invalid_filters_never_expand_to_an_all_transport_comparison() {
         let parse = |value: Value| {
             serde_json::from_value::<PrivateComparison>(value)
                 .ok()
-                .and_then(PrivateComparison::transports)
+                .and_then(|query| query.transports(true))
         };
         assert_eq!(parse(json!({})).unwrap(), Transport::ALL);
         assert_eq!(

@@ -4,13 +4,14 @@ import FastwayCore
 @MainActor
 final class AppModel {
     enum Connection {
-        case disconnected, connecting, connected, switchingTransport, disconnecting
+        case disconnected, connecting, connected, switchingTransport, recovering, disconnecting
 
         var title: String {
             switch self {
             case .disconnected: "未连接"
             case .connecting: "正在连接…"
             case .connected: "已连接"
+            case .recovering: "正在恢复 TUN…"
             case .switchingTransport: "正在切换连接方式…"
             case .disconnecting: "正在断开…"
             }
@@ -21,6 +22,7 @@ final class AppModel {
             case .disconnected: "连接"
             case .connecting: "连接中…"
             case .connected: "断开"
+            case .recovering: "取消恢复"
             case .switchingTransport: "切换中…"
             case .disconnecting: "断开中…"
             }
@@ -30,11 +32,13 @@ final class AppModel {
             switch self {
             case .disconnected: "bolt.slash.circle"
             case .connected: "bolt.circle.fill"
+            case .recovering: "arrow.clockwise.circle"
             case .connecting, .switchingTransport, .disconnecting: "bolt.circle"
             }
         }
 
-        var changing: Bool { self == .connecting || self == .disconnecting || self == .switchingTransport }
+        var changing: Bool { self != .disconnected && self != .connected }
+        var canInterrupt: Bool { !changing || self == .recovering }
     }
 
     struct Traffic: Equatable {
@@ -60,7 +64,31 @@ final class AppModel {
     private(set) var message: String?
     private(set) var subscriptionSettings: [SubscriptionSetting] = []
     private(set) var profileBusy = false
+    private(set) var savingSelection = false
+    private var importTask: Task<Void, Never>?
+    var importing: Bool { importTask != nil }
+    func cancelImport() { importTask?.cancel() }
     private(set) var refreshingProviders = Set<String>()
+    enum Download {
+        case testing, failed, measured(Double)
+
+        var speed: Double? {
+            if case let .measured(value) = self { return value }
+            return nil
+        }
+
+        var text: String {
+            switch self {
+            case .testing: "测试下载中…"
+            case .failed: "下载测试失败"
+            case .measured(let value): String(format: "%.2f MB/s", value)
+            }
+        }
+    }
+
+    private var downloadTask: Task<Void, Never>?
+    var measuringDownload: Bool { downloadTask != nil }
+    private(set) var downloads: [UInt64: Download] = [:]
     private var probeTasks: [String: Task<Void, Never>] = [:]
     private(set) var probeProgress: [String: String] = [:]
     func isProbing(_ group: String) -> Bool { probeTasks[group] != nil }
@@ -73,17 +101,35 @@ final class AppModel {
     private var counterSample: (upload: UInt64, download: UInt64, time: ContinuousClock.Instant)?
     private var requestSequence = 0
     private var lastAppliedRequest = 0
-    private var generation = 0
+    private(set) var generation = 0
+    private var connectedGeneration: Int?
+    var connectionActionID: Int { connectedGeneration ?? generation }
     private var controllerFailures = 0
+    private let defaults: UserDefaults
+    private var retryBudget: TunnelRetryBudget
+    private var recoveryTask: Task<Void, Never>?
+
+    var automaticallyRecoverTunnel: Bool {
+        get { defaults.object(forKey: Defaults.automaticallyRecoverTunnel) as? Bool ?? true }
+        set {
+            defaults.set(newValue, forKey: Defaults.automaticallyRecoverTunnel)
+            if !newValue && connection == .recovering { disconnect() }
+            else { onChange?() }
+        }
+    }
 
     var profileName: String? { session.store.name }
     var isSuccessMessage: Bool {
-        message == "配置已导入。" || message?.hasPrefix("订阅已保存") == true || message == "订阅已刷新。"
+        message == "TUN 已恢复。" || message == "配置已导入。" || message?.hasPrefix("订阅已保存") == true || message == "订阅已刷新。"
     }
     var canChangeProfile: Bool { connection == .disconnected && !profileBusy && !session.requiresCleanup }
-    var canToggleConnection: Bool { !connection.changing && !profileBusy && (profileName != nil || session.requiresCleanup) }
+    var canToggleConnection: Bool { connection.canInterrupt && !profileBusy && (profileName != nil || session.requiresCleanup) }
 
-    init(session: EngineSession) { self.session = session }
+    init(session: EngineSession, defaults: UserDefaults = .standard, retryBudget: TunnelRetryBudget = TunnelRetryBudget()) {
+        self.session = session
+        self.defaults = defaults
+        self.retryBudget = retryBudget
+    }
 
     func startObserving(connectOnLaunch: Bool = false) {
         do { try session.recover() } catch { message = error.localizedDescription }
@@ -114,26 +160,37 @@ final class AppModel {
 
     var canChangeTransport: Bool { canChangeProfile || connection == .connected }
     var usesTunnel: Bool {
-        if connection == .connected || connection == .switchingTransport { return session.usesTunnel }
-        return UserDefaults.standard.bool(forKey: EngineSession.tunnelPreference)
+        if connection == .connected || connection == .switchingTransport || connection == .recovering { return session.usesTunnel }
+        return defaults.bool(forKey: EngineSession.tunnelPreference)
     }
 
     func setTunnelEnabled(_ enabled: Bool) {
         guard canChangeTransport, enabled != usesTunnel else { return }
         if connection == .disconnected {
-            UserDefaults.standard.set(enabled, forKey: EngineSession.tunnelPreference)
+            defaults.set(enabled, forKey: EngineSession.tunnelPreference)
             onChange?()
             return
         }
         connection = .switchingTransport
+        clearDownloads()
         message = enabled ? "正在开启 TUN…" : "正在关闭 TUN…"
         onChange?()
         Task {
             do {
                 try await session.setTunnelEnabled(enabled)
+                retryBudget.reset()
+                if !enabled { session.recordTunnelEvent(.switchedToProxy) }
                 message = nil
-                UserDefaults.standard.set(enabled, forKey: EngineSession.tunnelPreference)
+                defaults.set(enabled, forKey: EngineSession.tunnelPreference)
             } catch {
+                if let failure = error as? TunnelIssue, failure == .withdrawalTimeout {
+                    stopAfterFailure(failure)
+                    return
+                }
+                if !enabled, let failure = session.tunnelIssue {
+                    stopAfterFailure(failure)
+                    return
+                }
                 message = error.localizedDescription
             }
             connection = .connected
@@ -143,6 +200,7 @@ final class AppModel {
 
     func toggleConnection(usingTunnel requested: Bool? = nil) {
         guard canToggleConnection else { return }
+        if requested != nil && connection == .recovering { return }
         if let requested, connection == .connected, requested != usesTunnel {
             setTunnelEnabled(requested)
             return
@@ -151,7 +209,7 @@ final class AppModel {
             disconnect()
             return
         }
-        if let requested { UserDefaults.standard.set(requested, forKey: EngineSession.tunnelPreference) }
+        if let requested { defaults.set(requested, forKey: EngineSession.tunnelPreference) }
         connection = .connecting
         message = nil
         generation += 1
@@ -160,6 +218,7 @@ final class AppModel {
             do {
                 let (client, snapshot) = try await session.start()
                 api = client
+                connectedGeneration = generation
                 cachedCatalog = nil
                 connection = .connected
                 connectedSince = Date()
@@ -174,26 +233,54 @@ final class AppModel {
     }
 
     func disconnect() {
-        guard !connection.changing else { return }
-        connection = .disconnecting
+        guard connection.canInterrupt else { return }
+        if session.usesTunnel {
+            session.recordTunnelEvent(connection == .recovering ? .cancelled : .disconnected)
+        }
+        endConnection()
+    }
+
+    private func cancelOperations() {
         generation += 1
+        recoveryTask?.cancel()
+        recoveryTask = nil
+        savingSelection = false
+        clearDownloads()
+        for task in probeTasks.values { task.cancel() }
+        probeTasks.removeAll()
+        probeProgress.removeAll()
+        refreshingProviders.removeAll()
+    }
+
+    private func endConnection(_ reason: String? = nil) {
+        connection = .disconnecting
+        cancelOperations()
         onChange?()
         Task {
             do {
                 try session.stop()
                 resetConnection()
+                message = reason
             } catch {
-                connection = session.isRunning ? .connected : .disconnected
-                message = error.localizedDescription
+                resetConnection()
+                message = "网络恢复失败，请重试。\(error.localizedDescription)"
             }
             onChange?()
         }
     }
 
     func finishForQuit() throws {
-        generation += 1
-        try session.stop()
-        timer?.invalidate()
+        if session.usesTunnel { session.recordTunnelEvent(.quit) }
+        cancelOperations()
+        do {
+            try session.stop()
+            timer?.invalidate()
+        } catch {
+            resetConnection()
+            message = error.localizedDescription
+            onChange?()
+            throw error
+        }
     }
 
     private func loadCachedCatalog() async {
@@ -212,20 +299,31 @@ final class AppModel {
         await loadCachedCatalog()
     }
 
-    func importProfile(_ url: URL) {
+    func importProfile(_ url: URL, script: URL? = nil, confirm: @escaping (ImportPreview) -> Bool = { _ in true },
+                       onFailure: @escaping (String) -> Void = { _ in }) {
         guard canChangeProfile else { return }
         profileBusy = true
         message = nil
-        onChange?()
-        Task {
+        importTask = Task {
+            defer {
+                importTask = nil
+                profileBusy = false
+                onChange?()
+            }
             do {
-                try await session.importProfile(url)
+                try await session.importProfile(url, script: script, confirm: confirm)
+                importTask = nil
+                onChange?()
                 try await reloadProfile()
                 message = "配置已导入。"
-            } catch { message = error.localizedDescription }
-            profileBusy = false
-            onChange?()
+            } catch is CancellationError {
+                message = nil
+            } catch {
+                message = error.localizedDescription
+                onFailure(error.localizedDescription)
+            }
         }
+        onChange?()
     }
 
     func setSubscription(address: String?, minutes: Int, provider: String? = nil) {
@@ -245,7 +343,34 @@ final class AppModel {
     }
 
     func choose(_ node: String?, group: String) {
-        perform { try await $0.choose(node, group: group) }
+        guard !savingSelection else { return }
+        let current = generation
+        let changed = snapshot?.groups.first(where: { $0.name == group })?.fixed != node
+        perform { [weak self] client in
+            try await client.choose(node, group: group)
+            if changed, let self, current == generation, connection == .connected {
+                try session.forgetSelection(group: group)
+            }
+        }
+    }
+
+    func toggleRememberedSelection(_ group: EngineSnapshot.Group?) {
+        guard !profileBusy, !connection.changing, !savingSelection else { return }
+        if connection == .connected, let group {
+            let enabled = !session.remembers(group)
+            savingSelection = true
+            perform({ [session] _ in
+                try await session.remember(group, enabled: enabled)
+            }, finished: { [weak self] in self?.savingSelection = false })
+            onChange?()
+            return
+        }
+        guard connection == .disconnected else { return }
+        do {
+            try session.forgetSelection()
+            message = nil
+        } catch { message = error.localizedDescription }
+        onChange?()
     }
 
     func setMode(_ mode: RoutingMode) {
@@ -254,6 +379,32 @@ final class AppModel {
 
     func probe(node: String, group: String) {
         perform { _ = try await $0.probe(node: node, group: group) }
+    }
+
+    func measureDownload(_ node: EngineSnapshot.Node, group: String) {
+        guard connection == .connected, let api, let id = node.nodeId, node.available,
+              node.kind != "fastway-mtls", downloadTask == nil else { return }
+        let current = generation
+        downloads[id] = .testing
+        downloadTask = Task {
+            let result = try? await api.measureDownload(node: node.name, group: group, id: id)
+            guard generation == current, !Task.isCancelled else { return }
+            downloadTask = nil
+            if downloads[id] != nil {
+                downloads[id] = result.map(Download.measured) ?? .failed
+            }
+            catalogVersion += 1
+            onChange?()
+        }
+        catalogVersion += 1
+        onChange?()
+    }
+
+    private func clearDownloads() {
+        downloadTask?.cancel()
+        downloadTask = nil
+        downloads.removeAll()
+        catalogVersion += 1
     }
 
     func probe(group: String) {
@@ -336,32 +487,101 @@ final class AppModel {
         }
     }
 
-    private func refresh() async {
-        guard let api, connection == .connected, !refreshing else { return }
-        if !session.isRunning || session.recoveryFailed || session.tunnelFailed {
-            let issue: String
-            if !session.isRunning { issue = "内核已退出，连接已断开。" }
-            else if session.recoveryFailed { issue = "代理恢复助手已退出，已断开并恢复系统代理。" }
-            else { issue = "TUN 已退出或物理网络已切换，请重新连接。" }
-            do {
-                try session.stop()
-                resetConnection()
-                message = issue
-            } catch {
-                if !session.isRunning { resetConnection() }
-                message = "网络恢复失败，请重试。\(error.localizedDescription)"
-            }
-            onChange?()
-            return
+    private var sessionFailure: TunnelIssue? {
+        if !session.isRunning { return .coreExited }
+        if session.recoveryFailed { return .recoveryHelperExited }
+        return nil
+    }
+
+    private func stopAfterFailure(_ issue: TunnelIssue) {
+        if session.usesTunnel || connection == .switchingTransport {
+            session.recordTunnelEvent(.stopped(reason: issue))
         }
+        endConnection("\(issue.message)，连接已断开。")
+    }
+
+    private func handleTunnelLoss(_ observed: TunnelIssue) {
+        session.recordTunnelEvent(.lost(reason: observed))
+        let shouldRecover = automaticallyRecoverTunnel
+        cancelOperations()
+        connection = shouldRecover ? .recovering : .disconnecting
+        speed = Traffic()
+        counterSample = nil
+        message = observed.message
+        recoveryTask = Task {
+            let issue = await session.confirmTunnelExit(observed)
+            guard !Task.isCancelled else { return }
+            if issue != observed { session.recordTunnelEvent(.lost(reason: issue), replacingLoss: observed) }
+            guard shouldRecover else {
+                session.recordTunnelEvent(.disabled)
+                endConnection("\(issue.message)，自动恢复已关闭。")
+                return
+            }
+            await recoverTunnel(from: issue)
+        }
+        onChange?()
+    }
+
+    private func recoverTunnel(from issue: TunnelIssue) async {
+        var failure = issue
+        while !Task.isCancelled {
+            guard let delay = retryBudget.nextDelay() else {
+                session.recordTunnelEvent(.exhausted)
+                endConnection("\(failure.message)，已达恢复次数上限，请手动重新连接。")
+                return
+            }
+            let attempt = retryBudget.attempts
+            session.recordTunnelEvent(.retry(attempt: attempt))
+            message = "\(failure.message) · 正在恢复 \(attempt)/\(retryBudget.delays.count)"
+            onChange?()
+            do {
+                try Task.checkCancellation()
+                try await session.recoverTunnel(after: delay)
+                try Task.checkCancellation()
+                if let failure = sessionFailure ?? session.tunnelIssue { throw failure }
+                session.recordTunnelEvent(.recovered(attempt: attempt))
+                retryBudget.recovered()
+                recoveryTask = nil
+                controllerFailures = 0
+                connection = .connected
+                message = "TUN 已恢复。"
+                onChange?()
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                failure = sessionFailure ?? (error as? TunnelIssue) ?? .helperExited
+                session.recordTunnelEvent(.failed(attempt: attempt, reason: failure))
+                switch failure {
+                case .coreExited, .recoveryHelperExited, .serviceUnavailable:
+                    stopAfterFailure(failure)
+                    return
+                default: continue
+                }
+            }
+        }
+    }
+
+    private func refresh() async {
+        guard let api, connection == .connected || connection == .recovering, !refreshing else { return }
         refreshing = true
         defer { refreshing = false }
         let current = generation
+        if let failure = sessionFailure {
+            stopAfterFailure(failure)
+            return
+        }
+        guard connection == .connected else { return }
+        if let issue = session.tunnelIssue {
+            handleTunnelLoss(issue)
+            return
+        }
         do {
             try await readSnapshot(api, sampling: true)
             guard generation == current, connection == .connected else { return }
             controllerFailures = 0
-            if !session.ownsSystemProxy {
+            if session.usesTunnel {
+                if !session.tunnelFailed { retryBudget.observedHealthy() }
+            } else if !session.ownsSystemProxy {
                 message = "系统代理已被其他软件修改，当前系统流量未完整经过 Fastway。"
             } else if message == "系统代理已被其他软件修改，当前系统流量未完整经过 Fastway。" {
                 message = nil
@@ -371,11 +591,8 @@ final class AppModel {
             speed = Traffic()
             controllerFailures += 1
             if controllerFailures >= 3 {
-                do {
-                    try session.stop()
-                    resetConnection()
-                    message = "内核连续无响应，已断开并恢复原系统代理。"
-                } catch { message = error.localizedDescription }
+                stopAfterFailure(sessionFailure ?? .controllerFailed)
+                return
             }
         }
         onChange?()
@@ -393,7 +610,13 @@ final class AppModel {
 
     private func apply(_ snapshot: EngineSnapshot, sampling: Bool) {
         let oldWarning = self.snapshot?.warning
-        if self.snapshot?.catalogRevision != snapshot.catalogRevision { catalogVersion += 1 }
+        if self.snapshot?.catalogRevision != snapshot.catalogRevision {
+            catalogVersion += 1
+            if !downloads.isEmpty {
+                let valid = Set(snapshot.groups.flatMap { $0.nodes.compactMap(\.nodeId) })
+                downloads = downloads.filter { valid.contains($0.key) }
+            }
+        }
         self.snapshot = snapshot
         if privateServer == nil, let api, snapshot.hasPrivateServer {
             privateServer = PrivateServerSession { try await api.privateTransports($0) }
@@ -421,7 +644,9 @@ final class AppModel {
 
     private func resetConnection() {
         connection = .disconnected
+        retryBudget.reset()
         api = nil
+        connectedGeneration = nil
         snapshot = nil
         privateServer = nil
         catalogVersion += 1
@@ -429,10 +654,6 @@ final class AppModel {
         samples.removeAll()
         counterSample = nil
         connectedSince = nil
-        for task in probeTasks.values { task.cancel() }
-        probeTasks.removeAll()
-        probeProgress.removeAll()
-        refreshingProviders.removeAll()
         message = nil
         controllerFailures = 0
         Task {

@@ -5,6 +5,29 @@ import FastwayCore
 
 struct InterfaceTests {
     @Test @MainActor
+    func udpAvailabilityAndMeasuredDownloadsAreSeparateFromDelay() throws {
+        let data = Data("""
+        [
+          {"nodeId":1,"name":"a","kind":"hysteria2","network":"quic","delay":7,"tested":true,"available":true},
+          {"nodeId":2,"name":"b","kind":"vmess","network":"ws","delay":15,"tested":true,"available":true,"udp":true},
+          {"nodeId":3,"name":"c","kind":"socks5","tested":false,"available":true,"udp":true}
+        ]
+        """.utf8)
+        let nodes = try JSONDecoder().decode([EngineSnapshot.Node].self, from: data)
+        #expect(nodes[0].packetLabel == "network: quic")
+        #expect(nodes[1].packetLabel == "ws · UDP 转发")
+        #expect(NodesPage.filtered(nodes, query: "UDP 转发", order: 0).map(\.name) == ["b", "c"])
+        let measurements: [UInt64: AppModel.Download] = [1: .measured(0.2), 2: .measured(0.4), 3: .failed]
+        #expect(NodesPage.filtered(nodes, query: "", order: 3, downloads: measurements).map(\.name) == ["b", "a", "c"])
+        #expect(NodesPage.filtered(nodes, query: "", order: 1, downloads: measurements).map(\.name) == ["a", "b", "c"])
+        #expect(measurements[2]?.text == "0.40 MB/s")
+        let alert = NodesPage.downloadConfirmation("node")
+        #expect(alert.informativeText.contains("speed.cloudflare.com"))
+        #expect(alert.informativeText.contains("1 MiB"))
+        #expect(alert.buttons.map(\.title) == ["测试下载", "取消"])
+    }
+
+    @Test @MainActor
     func nodeProtocolsUseReadableNamesAndKeepShortAliasesSearchable() throws {
         let json = Data("""
         [

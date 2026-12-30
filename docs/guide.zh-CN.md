@@ -2,6 +2,23 @@
 
 [返回首页](../README.zh-CN.md) · [English](guide.md) · [私人代理](../deploy/private-proxy.md)
 
+## 本机安装包
+
+应用的部署目标为 macOS 13 及以上。在构建用的 Mac 上，从仓库根目录运行 `./scripts/package-app.sh`，可生成对应架构的安装包和 `.sha256` 文件。在 `dist/` 目录运行 `shasum -a 256 -c Fastway-*.pkg.sha256` 校验。安装位置为 `/Applications`。升级前请先断开并退出 Fastway。
+
+通用包 `universal` 会在两种 Mac 上选择原生程序。若希望下载体积更小的安装包，Apple 芯片选择 `arm64` 版，Intel 选择 `x86_64` 版。在 Apple 芯片上运行 Intel 精简包需要 Rosetta 转译，可能[延长首次启动时间](private-udp-verification.zh-CN.md#新路径直接启动内核)。
+
+在 Apple 芯片的 Mac 上构建通用包需要支持 Intel 的 macOS SDK。把下方的 `universal` 改为 `x86_64` 可单独制作 Intel 包，此时还需要 Rosetta 运行验收测试。
+
+```sh
+(cd Core && rustup target add x86_64-apple-darwin)
+FASTWAY_ARCH=universal ./scripts/package-app.sh
+```
+
+默认构建给应用做本地临时签名，生成的安装包未签名。若已有相应证书，可用 `SIGNING_IDENTITY` 设置应用签名，用 `INSTALLER_IDENTITY` 设置安装包签名。公开分发还需单独处理 [Apple 公证](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)。随包校验文件用于核对完整性，请独立核验安装包来源。
+
+发布版构建使用 [bundle-rules.py](../scripts/bundle-rules.py) 列出的文件和哈希。预先备好缓存时，可用 `FASTWAY_RULES_DIR` 指定数据目录，`FASTWAY_OFFLINE_BUILD=1` 禁用数据下载。Cargo 依赖也已缓存时，可加 `CARGO_NET_OFFLINE=true`。调试版只在 `FASTWAY_BUNDLE_RULES=1` 时附带地理库。
+
 ## 选一种配置
 
 | 需求 | 操作 | 会产生的网络请求 |
@@ -9,7 +26,7 @@
 | 自己选择节点 | 复制[示例配置](../examples/subscription.example.yaml)，在仓库外替换订阅地址，再导入 | `select` 组不会发起定时测速。仍会刷新订阅、检查连接 |
 | 自动比较多个节点 | 在**设置**的**订阅管理**中保存订阅地址和刷新间隔 | 新建配置会启用优化规则、定时测速和符合条件的站点复测 |
 | 保留已有规则 | 断开后点**导入配置**，选择 YAML 或 JSON | 取决于配置的订阅源、策略组和优化开关 |
-| 只有自己的服务器 | 导入[私人代理部署脚本](../deploy/private-proxy.md)生成的 `fastway.yaml` | 默认只用私人节点。预连接已开启，备用订阅需单独配置 |
+| 只有自己的服务器 | 导入[私人代理部署脚本](../deploy/private-proxy.md)生成的 `fastway.yaml` | 脚本配置一个私人 H2 节点，开启网站预连接。备用订阅需单独配置 |
 
 订阅地址可能包含访问凭据。使用可信的 HTTPS 订阅源。Fastway 直接访问订阅源，即使此时已经连上代理。断开时点**立即刷新**只更新所选来源。查看本地缓存不会触发下载。下载或校验失败时保留原缓存。
 
@@ -36,7 +53,7 @@
 | SOCKS4、SOCKS4a | SOCKS4 仅接受 IPv4 目标。SOCKS4a 还可把域名交给代理解析。两者均可填用户 ID，不支持密码。 |
 | HTTP/2 CONNECT、MASQUE、TrustTunnel | `h2-connect` 要求 HTTP/2，MASQUE 使用 HTTP/3 CONNECT。TrustTunnel 需要用户名和密码，默认使用 HTTP/2，`h3=true` 使用 HTTP/3。 |
 | NaiveProxy | `naive+https` 使用 HTTP/2，`naive+quic` 使用 HTTP/3。两者都需要用户名、密码和原版 NaiveProxy 填充格式。 |
-| Shadowsocks、ShadowsocksR | 支持常见流加密、AEAD 和 Shadowsocks 2022。Shadowsocks 支持 simple-obfs 的 HTTP 和 TLS 模式，以及关闭多路复用的 v2ray-plugin WebSocket 模式。 |
+| Shadowsocks、ShadowsocksR | Shadowsocks 支持常见流加密、AEAD 和 2022。Shadowsocks 支持 simple-obfs 的 HTTP 和 TLS 模式，以及关闭多路复用的 v2ray-plugin WebSocket 模式。[SSR 选项](#shadowsocksr)覆盖 28 种加密方式、14 种协议和 6 种混淆。 |
 | VMess AEAD、VLESS、Trojan | 支持 TCP、带 HTTP 头的 TCP、WebSocket、gRPC、HTTPUpgrade 和 XHTTP。VMess 支持 `auto`、`aes-128-gcm` 和 `chacha20-poly1305`，要求 `alterId` 为 0 或省略。VLESS 可使用 Reality。Vision 要求原始 TCP 搭配 TLS 或 Reality。 |
 | Hysteria、Hysteria 2 | 第一版使用标准 QUIC，需提供上下行速率。第二版支持 Salamander、Gecko 和端口跳跃。 |
 | TUIC | v4 用令牌，v5 用 UUID 和密码。只支持固定端口。 |
@@ -45,11 +62,76 @@
 | Mieru | 支持 v3 的 TCP 模式，可叠加 TLS。使用单个固定端口、标准握手和用户名密码，每条连接只开一个会话。可读取 `mierus://` 简易链接。 |
 | SSH | 使用密码认证，必须指定 Ed25519 服务器公钥或其 SHA256 指纹。仅允许 TCP 转发。 |
 
-Fastway 只转发应用的 TCP 流量。Hysteria、Hysteria 2、TUIC 和 HTTP/3 节点需要本地网络允许 UDP 出站。若网络禁止 UDP，请固定使用 TCP 连接上游的节点。TrustTunnel 会向节点发送平台名称和 Fastway 应用名。
+各传输的[应用 UDP 转发范围](#udp-转发)需单独确认。
 
 订阅上限为 20 MiB、16,384 条节点记录，文本节点行上限为 64 KiB。**设置**会显示跳过的文本记录数。无法连接的协议或参数组合可能在**节点**页显示为**不支持**。无兼容节点、节点重名或固定节点失效时，刷新失败并保留原缓存。按序号选择的私人备用线路要求每条节点记录均可解析，以免选中其他服务器。
 
 Fastway 不会跳过 TLS 证书校验。simple-obfs 和 Snell 的 TLS 混淆仅模拟数据格式，不提供证书校验。订阅不能加载本机设备身份、导入 WireGuard 私钥、加入 Tailscale 网络或启动外部程序。
+
+### ShadowsocksR
+
+公共 SSR 节点使用 `type: ssr` 或 `ssr://` 链接，转发应用 TCP。Fastway 0.3.3 支持以下选项。服务端通常只实现其中一部分，组合必须与服务端一致。
+
+| 字段 | 支持的值 |
+| --- | --- |
+| `cipher` | `none`、`table`、`rc4`、`rc4-md5-6`、`rc4-md5`、`aes-128-cfb`、`aes-192-cfb`、`aes-256-cfb`、`aes-128-ctr`、`aes-192-ctr`、`aes-256-ctr`、`bf-cfb`、`camellia-128-cfb`、`camellia-192-cfb`、`camellia-256-cfb`、`cast5-cfb`、`des-cfb`、`idea-cfb`、`rc2-cfb`、`seed-cfb`、`salsa20`、`chacha20`、`chacha20-ietf`、`aes-128-gcm`、`aes-192-gcm`、`aes-256-gcm`、`chacha20-ietf-poly1305`、`xchacha20-ietf-poly1305` |
+| `protocol` | `origin`、`verify_simple`、`auth_simple`、`auth_sha1`、`auth_sha1_v2`、`auth_sha1_v4`、`auth_aes128_md5`、`auth_aes128_sha1`、`auth_chain_a`、`auth_chain_b`、`auth_chain_c`、`auth_chain_d`、`auth_chain_e`、`auth_chain_f` |
+| `obfs` | `plain`、`http_simple`、`http_post`、`http_mix`、`tls1.2_ticket_auth`、`tls1.2_ticket_fastauth` |
+
+协议和混淆默认分别为 `origin` 和 `plain`。请保留服务商给出的 `protocol-param` 和 `obfs-param`。AES 认证和链式认证接受用冒号分隔的数字用户 ID 和密钥。`auth_chain_f` 可在末尾加 `#秒数` 指定时间间隔。HTTP 和票据混淆可填逗号分隔的主机名列表。HTTP 模式允许在 `#` 后附加用转义换行分隔的请求头，Host 由主机名列表决定。
+
+默认情况下，`verify_simple` 和 `auth_simple` 使用早期 SSR 参考服务端的报文格式。如果对端要求旧版 Fastway 格式，请在该节点设置 `protocol-param: fastway-legacy`。旧格式的 CRC-32 校验值不同，每帧载荷最多 2,000 字节。`auth_simple` 的服务端还会发送 12 字节的开场信息。Fastway 在连接前选定格式，验证失败就关闭连接，不按另一种格式重发请求。
+
+保留这些选项是为了兼容旧服务器。`none` 不在加密层保护内容，多种旧算法缺少认证，票据混淆也不验证 TLS 证书。能控制两端时，优先使用带认证的加密方式。私人网关的 **SSR** 选项在已配对的双向认证连接内运行。
+
+## 导入本地 Clash 配置
+
+1. 断开连接，点击**导入配置**，选择本地 YAML 或 JSON。可先用[示例配置](../examples/clash-rules.example.yaml)做离线检查。连接前请把 `127.0.0.1:1081` 换成可信的 SOCKS5 节点。
+2. 如需单次运行可信的 [Clash Verge 脚本](https://www.clashverge.dev/guide/script.html)，勾选**选择本地 Clash Verge 脚本（仅本次导入）**，选择本地 `.js`，点**运行并预览**。[示例脚本](../examples/clash-rules.example.js)只允许 `ExampleVPN` 直连 `corp.test` 及其子域名。它访问其他目标、其他进程访问这些域名时，原有拒绝规则依旧生效。
+3. 核对策略组、规则数量和直连提示，确认后保存本次结果。取消会保留原配置。后续连接和刷新订阅均不再运行脚本。
+
+脚本能读取完整配置，包括密码和订阅地址，运行前请先审阅。定义同步函数 `main(config, profileName)` 并返回配置对象。`profileName` 是含扩展名的文件名。只允许改动 `rules` 和 `proxy-groups`。脚本不能新增测速地址，也不能用于包含私人身份或备用设置的配置。自动策略组未指定地址时会请求 `cp.cloudflare.com`。改动分流规则可能改变哪些节点能看到你的访问目标。
+
+可选的 JavaScriptCore 辅助程序在独立进程中运行，沙箱默认拒绝访问。脚本不能使用文件、网络、命令行、原生模块或异步扩展。隔离失败会终止导入。配置上限为 20 MiB，脚本上限为 1 MiB，CPU 时间上限为 2 秒，另设 5 秒超时。辅助程序会采样检查内存用量，阈值为 256 MiB，短时峰值可能超过阈值。
+
+### 分流规则和数据文件
+
+导入器支持部分 [Mihomo 规则](https://wiki.metacubex.one/config/rules/)。未知规则或不存在的策略目标会阻止导入。遇到内嵌脚本、外部控制器、自定义 DNS 等被忽略的设置时会提示。命令行可用 `fastway-core --config examples/clash-rules.example.yaml --check-import` 离线检查，数据目录不同时加 `--asset-dir DIR`。
+
+| 规则 | 匹配方式 |
+| --- | --- |
+| `PROCESS-NAME`、`PROCESS-PATH` | 匹配本地套接字所属进程的可执行文件名或完整路径，忽略 ASCII 大小写。`-WILDCARD` 变体支持 `*` 和 `?`。`-REGEX` 变体使用 Rust 正则语法，默认区分大小写。 |
+| `NETWORK,tcp`、`NETWORK,udp` | 按应用流量类型匹配。可用 `AND`、`OR` 和 `NOT` 组合条件。 |
+| `GEOIP,CN`、`GEOIP,private`、`GEOSITE,cn` | 分别使用本地国家或地区数据、内置私有和保留网段、本地域名数据。国家代码或分类名前的 `!` 表示取反。内置私有网段与其他客户端的清单可能有差异。 |
+| `RULE-SET,internal` | 引用同名的[规则集](https://wiki.metacubex.one/config/rule-providers/)。`domain`、`ipcidr`、`classical` 可用 YAML 或文本，MRS 支持域名和 IP 列表。`classical` 只写匹配条件，不带策略目标，不能嵌套其他规则集。 |
+
+仅在需要判断进程规则时，内核才会查询 macOS 或 Linux 上属于同一用户的套接字和进程信息。实际建连的可能是浏览器辅助程序、VPN 客户端或前置代理。无法确认归属或归属有歧义时会阻断该流量，`NOT` 中的条件也一样。排在前面的规则仍可先匹配，建议把范围较小的例外放在前面。不同程序可能同名，请仅将进程匹配用于选路。
+
+域名请求遇到 IP 规则时可能交给本地 DNS 解析。需要解析但查询失败时会阻断流量。给该规则加 `no-resolve` 后，它只匹配目标本来就是 IP 的请求，域名留给后续规则或节点解析。若最终直连，仍可能需要本地 DNS。TUN 虚拟 DNS 会为规则匹配保留域名。
+
+发布版应用带有指定版本的 `geoip.dat` 和 `geosite.dat`。独立内核使用外部分组时需要本地数据文件。可把 V2Fly 数据或 `Country.mmdb`（读取 `country.iso_code`）放到配置旁边，也可以用 `x-fastway-geoip` 和 `x-fastway-geosite` 指定相对路径。本地文件优先。会话内重载时沿用已选定的本地路径，文件丢失或损坏会保留原规则。重连时会重新查找默认文件。要一直使用指定文件，请明确填写路径，文件缺失或损坏时配置无法启用。小型自定义数据可用按分类列出条目的 YAML 或每行 `分类,值` 的文本。运行时不会按 `geox-url` 下载地理库。
+
+不需要远程下载时，可选 `type: inline` 搭配 `payload`，或 `type: file` 搭配相对 `path`。文件路径不能越出配置目录或经过符号链接。`type: http` 会经物理网络直连被引用的规则源。请用可信的 HTTPS 地址。明文 HTTP 仅允许回环 IP，不跟随重定向。提供方可以看到你的 IP，也能改变哪些目标命中规则。没有缓存时首次下载必须成功。按 `interval` 秒刷新，默认 86,400 秒，范围为 60 至 604,800 秒。刷新失败保留上一份通过校验的数据。修改远程来源后请断开重连。最多 64 个规则源，每份列表上限 20 MiB，规则集索引的估算总量上限为 128 MiB。
+
+## UDP 转发
+
+使用 TUN 或支持 [SOCKS5 UDP ASSOCIATE](https://datatracker.ietf.org/doc/html/rfc1928) 的本地客户端。只设置 HTTP 系统代理不能接管任意应用 UDP。SOCKS5 控制连接需保持打开。UDP 中继绑定回环地址，只接受同一个客户端端点，不支持 SOCKS 分片。空闲 UDP 流在 60 秒后过期。
+
+| 线路 | 应用 UDP 支持范围 |
+| --- | --- |
+| `DIRECT` | 明确选中时使用当前物理网络。 |
+| SOCKS5、Shadowsocks | 普通 SOCKS5 要求中继与控制端 IP 相同。Shadowsocks 支持无插件的原生 AEAD 和 2022。 |
+| VLESS、VMess、Trojan | 使用兼容的流式传输。VMess 和 Trojan 支持原生 TCP、WebSocket、HTTPUpgrade。VMess 和 VLESS 可用 XUDP。Vision 仍遵守 UDP/443 限制。 |
+| 公共 Hysteria 2、TUIC v4/v5 | 上游需允许 UDP。TUIC 支持原生数据报和 QUIC 流中继。实际包长受路径 MTU 和协议限制。 |
+| 私人 `fastway-mtls` 的 TLS 传输 | [两端都开启](../deploy/private-proxy.md#转发应用-udp)后，可通过选定的认证流转发应用 UDP，含私人 Hysteria 2。支持复用的传输按应用 TCP、UDP 分开建连，首次发送 UDP 会多一次握手。 |
+| [单独配对的 WireGuard](../deploy/wireguard-mac/README.md) | 使用独立的 UDP 通道和密钥。TLS 网关的端口清单不适用于 WireGuard。可在节点设置 `udp: false` 或在组设置 `disable-udp: true` 禁用应用 UDP。 |
+| 其他节点，含公共 SSR | 不转发应用 UDP。 |
+
+节点的 UDP 标记表示本机实现具备转发能力，运营方是否放行还要实测。可在节点设置 `udp: false`，在订阅源设置 `override: {udp: false}`，或在策略组设置 [`disable-udp: true`](https://wiki.metacubex.one/config/proxy-groups/)。订阅源不能重新启用节点已禁用的 UDP。策略组禁用 UDP 后，经过该组的流量也受此限制，包括手动固定的成员。要在规则模式下拒绝所有应用 UDP，请将 `NETWORK,udp,REJECT` 放到首行。
+
+不支持的 UDP-over-TCP 设置和封包格式会阻止该节点转发 UDP。自动组可在发包前跳过只支持 TCP 的成员，选择支持 UDP 的代理。若选中的私人网关未启用 UDP，则阻止该报文。手动固定优先。UDP 不抢跑、不向另一节点重发已发送的包，也不会因代理缺少 UDP 就改走直连。更改策略会终止旧流。TUN 的 MTU 为 1,500 字节，不重组 IP 分片，超过 MTU 的 UDP 回包会丢弃。
+
+Hysteria、Hysteria 2、TUIC 和 HTTP/3 节点自身需要本地网络允许 UDP 出站。TrustTunnel 会向节点发送平台名称和 Fastway 应用名。
 
 ## 选择私人网关传输方式
 
@@ -57,22 +139,43 @@ Fastway 不会跳过 TLS 证书校验。simple-obfs 和 Snell 的 TLS 混淆仅�
 
 | 私人节点设置 | 网关服务 | 适用场景 |
 | --- | --- | --- |
-| 省略 `network` | TCP 443 | 自动生成的配置为每条连接单独建立 HTTP/1.1 CONNECT 隧道。 |
-| `network: h2` | 原有 TCP 服务 | 多个请求共用已认证的连接。与旧版网关协商时仍可使用 HTTP/1.1。 |
-| `network: hysteria2` | 独立的 UDP 443 服务 | 沿用原证书，[同时测试 QUIC 和 TCP](../deploy/private-proxy.md#并行测试-hysteria-2)。每个会话最多承载 64 条并发 TCP 流。 |
+| 省略 `network` | TCP 443 | 每条连接单独建立 HTTP/1.1 CONNECT 隧道。旧配置可继续使用。 |
+| `network: h2` | 原有 TCP 服务 | 新生成的配置使用 H2 复用已认证的连接。旧版网关仍可协商 HTTP/1.1。 |
+| `network: hysteria2` | 独立的 UDP 443 服务 | 沿用原证书，[同时测试 QUIC 和 TCP](../deploy/private-proxy.md#并行测试-hysteria-2)。每个会话最多承载 64 条并发流。 |
 
 只有两种 TCP 方式支持[临时备用订阅](../deploy/private-proxy.md#临时使用旧订阅作备用)。私人 Hysteria 2 配置只能包含一个节点，不能设置订阅提供方、备用策略或策略组备用线路。省略策略组时，内核会创建手动选择的 `select` 组，不安排定时测速。连接失败时直接返回错误，不会换用 TCP 或其他节点重试。显式的 `DIRECT` 和 `REJECT` 规则仍然生效。
 
+已有配置可在私人节点上增加 `network: h2`。如需按实际请求连接网站，请在配置顶层设置 `x-fastway-preconnect: false`。这两项只改本地配置，保留原有规则和备用截止时间，无需重新部署网关。
+
 ## 对比私人协议
 
-连接仅含一个本地 `fastway-mtls` 节点、`network: h2` 且没有订阅提供方的配置。打开**服务器**或按 **⌘6**。列表显示客户端支持的选项，选择前请核对[网关已启用的服务](../deploy/private-proxy.md#增设多协议服务)。所有选项都使用 TLS 1.3 和已配对的设备身份。
+连接仅含一个本地 `fastway-mtls` 节点、`network: h2` 且没有订阅提供方的配置。打开**服务器**或按 **⌘6**。列表显示客户端支持的选项，选择前请核对[网关已启用的服务](../deploy/private-proxy.md#增设多协议服务)。原有 21 项使用 TLS 1.3 和已配对的设备身份。[独立配对 WireGuard](../deploy/wireguard-mac/README.md) 后会多出一项，使用独立公钥认证。
 
-1. 在**性能对比**里按住 ⌘，选中 H2 和至少一条候选线路。点击**测速所选**，也可以用**全部测速**测试 21 项。测速可随时取消。
+1. 在**性能对比**里按住 ⌘，选中 H2 和至少一条候选线路。点击**测速所选**，也可以用**全部测速**测试所有选项。点击**对比 H2 与 WireGuard**可只测这两项。测速可随时取消。
 2. 查看下载、上传、首字节延迟、波动、成功率、复用率和最近失败原因。**测速历史**为当前网络的每种协议保留最近 8 次记录。页面另列实际连接的统计。
 3. 选择**手动指定**并锁定协议，或选择自动模式。点击**应用设置**。**新连接**显示选择结果，实际访问后可在**最近协商**确认成功使用的协议。`network: h2` 仍表示原始配置。
 4. 选择**默认 H2** 并应用，恢复原有的协议协商、预连接和限时备用。重启内核也会恢复此默认值。
 
-设置仅影响新的私人连接，已建立的流可以继续。手动和自动模式不取用旧的预连接，不启用备用订阅，也不会换协议重试同一请求。显式直连和拒绝规则继续生效。SOCKS4 只接收 IPv4 地址，访问域名请选 SOCKS4a。
+设置仅影响新的私人连接，已建立的 TCP 流可以继续。切换私人传输或选择模式时，原有的私人 UDP 会话结束，显式直连的会话继续。手动和自动模式不取用旧的预连接，不启用备用订阅，也不会换协议重试同一请求。显式直连和拒绝规则继续生效。SOCKS4 只接收 IPv4 地址，访问域名请选 SOCKS4a。
+
+WireGuard 复用当前 TUN 或本地代理，支持公网 IPv4 的 TCP 和 UDP。选择 WireGuard 时，需代理的域名经隧道向 `1.1.1.1:53` 查询 IPv4 地址，直连规则仍使用本地网络。组或节点禁用 UDP 时，应用的 UDP 代理仍会被拒绝。复用率反映设备复用，不能据此推断握手次数。切换物理网络可能中断原有 WireGuard 连接。移除配置顶层的 `x-fastway-wireguard-port` 并重连即可停用。
+
+### 按流量分流
+
+[配对 WireGuard](../deploy/wireguard-mac/README.md) 后，按 **⌘6** 打开**服务器**。选择**按流量分流**，点击**应用设置**，无需先测速。要让国内和局域网流量直连，请使用规则模式，将[直连规则放在最后一条 MATCH 前](../deploy/wireguard-mac/README.md#pair-the-mac)。只有命中私人网关的流量才会选择协议。全局模式会跳过直连规则。
+
+| 新连接 | 协议 |
+| --- | --- |
+| 日常浏览、已识别的 AI 域名、直接指定 IP 的连接、80 和 443 以外的端口 | H2 |
+| 已知的视频域名，如 `*.googlevideo.com` 和 `*.nflxvideo.net` 的 80 和 443 端口 | WireGuard |
+| 已知的下载域名，如 `release-assets.githubusercontent.com` 和 `dl.google.com` 的 80 和 443 端口 | WireGuard |
+| 近期识别为大流量的同一主机和端口 | WireGuard |
+
+Fastway 根据目标地址和接收字节数判断，不解密 HTTPS 来检查文件。未识别的域名先走 H2。如果访问该域名 80 或 443 端口的单条普通 TCP 连接收到 8 MiB，Fastway 会记住这个完整域名和端口 10 分钟。当前传输继续走 H2。期间访问同一主机和端口的其他新请求也可能走 WireGuard。已识别的 ChatGPT、Claude 和 Gemini 等 AI 域名不参与学习。[域名列表](../Core/src/state/private/traffic.rs)无法覆盖所有服务。
+
+**最近协商**和**最近流量类型**显示最近成功的私人连接，不包含测速。**近期大流量**表示该域名和端口曾达到 8 MiB 阈值。
+
+学习记录仅保存在内存中，最多 128 条。切换策略、清除测速记录或更换网络都会清空记录。已有 TCP 连接继续使用原协议，UDP 仍受节点和组的限制。分流模式不使用备用订阅或预连接，失败后不会换协议重试。选回**默认 H2** 或重启内核可关闭分流。
 
 ### 自动选择依据
 
@@ -87,15 +190,15 @@ Fastway 不会跳过 TLS 证书校验。simple-obfs 和 Snell 的 TLS 混淆仅�
 
 ### 测速流量
 
-只有主动点击测速，内核才会依次通过选定的私人协议访问 `https://speed.cloudflare.com`。每项向 `/__down` 发出 3 次单字节请求和 1 次 1 MiB 下载，再向 `/__up` 上传 256 KiB 合成数据。全部测完约传输 26.25 MiB 有效数据，另有协议开销。只有 SOCKS4 测速会通过本机出口 DNS 解析该固定域名。不会上传浏览内容。
+只有主动点击测速，内核才会依次通过选定的私人协议访问 `https://speed.cloudflare.com`。每项向 `/__down` 发出 3 次单字节请求和 1 次 1 MiB 下载，再向 `/__up` 上传 256 KiB 合成数据。对比两项约传输 2.5 MiB，21 项约 26.25 MiB，含 WireGuard 的 22 项约 27.5 MiB，另有协议开销。只有 SOCKS4 测速会通过本机出口 DNS 解析该固定域名。不会上传浏览内容。
 
 每个请求限时 15 秒。首字节耗时包含私人拨号和 HTTPS 握手。传输速率从发出 HTTP 请求算到收到并验证响应。结果只反映经当前网关到 Cloudflare 的路径，无法预测其他网站速度或将来的可用性。不点击测速即可避免这些请求。策略组探测和连接检查由各自的设置控制。
 
 ## 连接和断开
 
 - **系统代理**适用于遵守 macOS 代理设置的应用。Fastway 先通过本地代理向 `www.gstatic.com` 和 `cp.cloudflare.com` 发起 HTTPS 连接检查。至少一个地址返回 204 后才应用代理设置。断开时恢复本次会话修改的设置。发生崩溃时，独立恢复进程会尝试还原。
-- **TUN 代理**为忽略系统代理的应用接管 TCP 和 DNS。首次安装服务需要管理员授权。服务由 launchd 管理，只允许安装账户在本机控制台发起会话。直接以 TUN 启动会保留原系统代理设置。首次从 TUN 切到系统代理时若取消授权，TUN 继续工作。
-- TUN 先确认 IPv4 和 IPv6 共四条 `/1` 路由，再发布临时 DNS。每 10 秒复查路由。路由失效时隧道退出，临时 DNS 随之撤销。虚拟 DNS 保留域名供规则匹配，节点、订阅和上游 DNS 仍通过物理网卡访问。通用 UDP 和 QUIC 不在转发范围内。
+- **TUN 代理**为忽略系统代理的应用接管 TCP、UDP 和 DNS。安装或升级服务需要管理员授权。root 服务负责设备、路由和 DNS，数据包处理进程降权到当前会话用户。出现升级提示时需更新服务，确保辅助程序和内核使用相同的转发协议。服务由 launchd 管理，只允许安装账户在本机控制台发起会话。直接以 TUN 启动会保留原系统代理设置。首次从 TUN 切到系统代理时若取消授权，TUN 继续工作。
+- TUN 先确认 IPv4 和 IPv6 共四条 `/1` 路由，再发布临时 DNS。每 10 秒复查路由。路由失效时隧道退出，临时 DNS 随之撤销。虚拟 DNS 保留域名供规则匹配，节点、订阅和上游 DNS 仍通过物理网卡访问。辅助程序通过受限的本地 Unix 套接字向内核传递原始连接地址，用于识别进程。
 - 点击已选中的连接方式即可断开。关闭主窗口只隐藏窗口和 Dock 图标，菜单栏仍在运行。要结束会话，请选**退出 Fastway**。若提示系统代理恢复失败，先按提示重试，保留恢复记录。
 
 完全退出后，可用下面的命令按上次的连接方式启动一次。正常打开应用仍需手动连接。
@@ -104,13 +207,23 @@ Fastway 不会跳过 TLS 证书校验。simple-obfs 和 Snell 的 TLS 混淆仅�
 dist/Fastway.app/Contents/MacOS/Fastway --connect
 ```
 
+### TUN 自动恢复
+
+在菜单栏打开 **TUN 事件记录**，可按时间从新到旧查看中断原因和恢复结果。Fastway 在 `~/Library/Application Support/Fastway/tun-events.json` 中保留最近 32 条记录。每条记录包含时间、事件类型，以及适用的原因代码和重试序号。不保存地址、节点名、订阅链接或辅助程序的原始输出。
+
+**TUN 自动恢复**默认开启。已连接的 TUN 遇到路由丢失、DNS 配置消失或物理网络切换时，Fastway 会先释放旧隧道，等待临时 DNS 撤销。内核、本地代理端口、分流模式和固定节点保持不变。三次尝试前分别等待 5、10 和 20 秒。短时间内反复中断会共用这三次机会。稳定运行一分钟后，次数重置。
+
+Fastway 先核对路由和 DNS，再通过新隧道向 `www.gstatic.com/generate_204` 和 `cp.cloudflare.com/generate_204` 发起 HTTPS 检查。每次尝试最多检查三轮，至少一个地址返回 HTTP 204 才算恢复成功。关闭 **TUN 自动恢复** 可停用自动重试和这些额外请求。点击**取消恢复**可停止本次恢复并断开连接。
+
+TUN 中断期间，应用可能绕过 Fastway 使用当前网络，已有连接也可能断开。恢复过程不会切换到系统代理或请求管理员授权。如果内核已退出、服务需要安装或重试次数已用完，请手动重新连接。手动断开或退出应用会停止恢复。
+
 ## 操作速查
 
 | 界面 | 操作 |
 | --- | --- |
 | 连接 | 切换规则、全局或直连模式。打开**管理节点**，或复制当前本地代理地址 |
 | 流量 | 切换最近 30 秒、1 分钟或 5 分钟。暂停显示时仍在转发和采样 |
-| 节点 | 离线搜索缓存。连接后可测速、取消测速、按延迟排序，双击或按回车固定节点 |
+| 节点 | 离线搜索缓存。连接后可测延迟、单节点下载速度或排序，双击或按回车固定节点 |
 | 规则 | 按类型、目标或关键词筛选。原文和列表都保留匹配顺序，可复制筛选结果 |
 | 设置 | 管理订阅、外观和菜单栏速率。清空地址不会删除已保存的订阅 |
 | 服务器 | 对比私人协议、查看测速历史、为新连接指定协议或选择自动模式 |
@@ -118,6 +231,18 @@ dist/Fastway.app/Contents/MacOS/Fastway --connect
 在**连接 → 当前线路**或**节点**页查看协议和传输方式。将指针停在协议文字上，可以查看 `type` 和已配置的 `network`。例如，`type: fastway-mtls` 表示客户端和网关用证书相互验证。`network: h2` 优先使用 HTTP/2，旧网关仍可协商 HTTP/1.1。`network: hysteria2` 使用 Hysteria 2。这里显示原始配置。要确认最近一次私人连接实际使用的协议，请查看**服务器 → 最近协商**。
 
 用 `⌘1` 至 `⌘6` 切换页面。在节点和规则页用 `⌘F` 搜索。修改订阅地址前先断开。只改刷新间隔会保留地址。订阅更新若移除已固定的节点，或让它变为不支持的协议，内核会拒绝更新。重新选择或取消固定后再刷新。
+
+### 记住节点
+
+默认只在本次连接中固定节点。在**节点**页双击节点后，点击**记住节点**，下次连接时会恢复选择。每个策略组可记住一个节点，最多 64 组，记录总长上限为 64 KiB。Fastway 在本机配置的元数据中保存名称和摘要。该选项适用于单个代理节点，不包括嵌套策略组、内置动作、全局覆盖和私人网关。
+
+刷新订阅时，以及应用系统代理或 TUN 设置前，Fastway 会核对来源、服务器、端口、协议和传输设置，包括 TLS 校验方式。若任何一项固定记录不匹配，在线刷新会保留旧线路，重新连接会停止。请先核实订阅来源。断开时可在**节点**页点击**清除固定记录**，确认后清除全部记录。
+
+点**取消记住**可保留本次连接的固定选择。换节点或恢复自动会清除该组记录。导入配置或设置订阅地址会清除全部记录。只改刷新间隔会保留记录。
+
+### QUIC BBR
+
+0.3.1 的服务器页显示 UDP 端口。仅在[部署并验证并行服务](../deploy/private-proxy.md#quic-bbr)后，在本地单节点 H2 配置顶层加入 `x-fastway-quic-port: 9443` 和 `x-fastway-hy2-port: 9444`，重新连接后生效。删掉这两个字段可恢复原端口。TCP 和默认 H2 不变。H3 会在成功收发数据时更新活动时间，空闲约 75 秒后停止复用。连接可能提前关闭。
 
 ## 读懂私人连接统计
 
@@ -131,7 +256,9 @@ dist/Fastway.app/Contents/MacOS/Fastway --connect
 
 规则模式按顺序匹配。全局和直连模式跳过规则表。直连会使用当前网络出口。**节点**页显示最近一次延迟。`url-test` 组还会参考最近五次测速的失败比例和持续波动。网络出口或节点配置变更后，内核重新积累记录。
 
-只有未固定、成员全是节点且有其他可用选项的 `url-test` 组会错开尝试多条线路。首选节点没有响应时，内核等 400 毫秒再尝试不同入口。明确失败时立即继续。最多尝试三个候选。其他候选可能看到目标地址，只有胜出的连接收到应用数据。内核不迁移已建立的连接，也不重放请求。`fallback` 组按顺序尝试。
+处理 TCP 时，只有未固定、成员全是节点且有其他可用选项的 `url-test` 组会错开尝试多条线路。首选节点没有响应时，内核等 400 毫秒再尝试不同入口。明确失败时立即继续。最多尝试三个候选。其他候选可能看到目标地址，只有胜出的连接收到应用数据。内核不迁移已建立的连接，也不重放请求。`fallback` 组按顺序尝试。
+
+排查下载慢时，在**节点**页点**下载**，确认节点名后测试，再用**下载优先**比较结果。每次确认只通过该节点向 `speed.cloudflare.com` 发起一次经证书校验的 HTTPS 请求，下载 1 MiB。显示的 MB/s 不含建连时间。测试会消耗订阅流量，同时只允许一次请求，15 秒超时。它不会固定节点或改用备用线路。跳过测试即可避免这次请求。结果只反映本次访问该站点的表现。降低延迟、缩短故障切换时间都不能增加节点本身的带宽。
 
 ### 优化开关
 

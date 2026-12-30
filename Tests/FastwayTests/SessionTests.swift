@@ -32,6 +32,71 @@ struct SessionTests {
     }
 
     @Test
+    func rememberedSelectionRequiresOptInAndMatchingEndpoint() async throws {
+        let folder = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = ProfileStore(directory: folder.appendingPathComponent("store"))
+        let session = EngineSession(store: store, managesSystemProxy: false)
+        defer { try? session.stop() }
+        let profile = folder.appendingPathComponent("fixture.yaml")
+        try """
+        proxy-providers:
+          local: {type: file, path: nodes.json}
+        proxy-groups:
+          - {name: G, type: select, use: [local]}
+        rules:
+          - MATCH,G
+        """.write(to: profile, atomically: true, encoding: .utf8)
+        func writeNodes(port: Int) throws {
+            try """
+            {"proxies":[{"name":"A","type":"http","server":"127.0.0.1","port":1},
+                        {"name":"B","type":"http","server":"127.0.0.1","port":\(port)}]}
+            """.write(to: folder.appendingPathComponent("nodes.json"), atomically: true, encoding: .utf8)
+        }
+        try writeNodes(port: 2)
+        try await session.importProfile(profile)
+        let (client, _) = try await session.start()
+        try await client.choose("B", group: "G")
+        try session.stop()
+        let (second, automatic) = try await session.start()
+        #expect(automatic.defaultGroup?.fixed == nil)
+        try await second.choose("B", group: "G")
+        let selected = try await second.snapshot()
+        let group = try #require(selected.defaultGroup)
+        try await session.remember(group)
+        try session.stop()
+        let metadata = store.directory.appendingPathComponent("profile.json")
+        let attributes = try FileManager.default.attributesOfItem(atPath: metadata.path)
+        #expect(attributes[.posixPermissions] as? Int == 0o600)
+        #expect(try !String(contentsOf: metadata, encoding: .utf8).contains("127.0.0.1"))
+        let reopened = EngineSession(store: store, managesSystemProxy: false)
+        defer { try? reopened.stop() }
+        let (_, restored) = try await reopened.start()
+        #expect(restored.defaultGroup?.fixed == "B")
+        #expect(reopened.remembers(group))
+        try reopened.stop()
+        try writeNodes(port: 3)
+        do {
+            _ = try await reopened.start()
+            Issue.record("A reused name must not restore a different endpoint")
+        } catch FastwayError.savedSelectionUnavailable {}
+        #expect(!reopened.isRunning && !reopened.requiresCleanup)
+        #expect(reopened.hasRememberedSelections)
+        try reopened.forgetSelection()
+        let (_, cleared) = try await reopened.start()
+        #expect(cleared.defaultGroup?.fixed == nil)
+        try reopened.stop()
+        try Data("{".utf8).write(to: metadata, options: .atomic)
+        do {
+            _ = try await reopened.start()
+            Issue.record("Malformed selection metadata must stop startup")
+        } catch FastwayError.invalidProfile {}
+        #expect(!reopened.isRunning && !reopened.requiresCleanup)
+        try await reopened.importProfile(profile)
+        #expect(!reopened.hasRememberedSelections)
+    }
+
+    @Test
     func appKitSessionAndMenu() async throws {
         let folder = try makeFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -68,6 +133,14 @@ struct SessionTests {
         let content = try #require(window.window?.contentView)
         let host = try #require(window.window)
         let originalFrame = host.frame
+        func render(_ name: String? = nil) throws {
+            guard let path = ProcessInfo.processInfo.environment["FASTWAY_RENDER_WINDOW"] else { return }
+            let base = URL(fileURLWithPath: path)
+            let output = name.map { base.deletingPathExtension().appendingPathExtension($0 + ".png") } ?? base
+            let image = try #require(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+            content.cacheDisplay(in: content.bounds, to: image)
+            try #require(image.representation(using: .png, properties: [:])).write(to: output)
+        }
         host.setFrame(NSRect(origin: originalFrame.origin, size: host.minSize), display: false)
         content.layoutSubtreeIfNeeded()
         let split = try #require(host.contentViewController as? NSSplitViewController)
@@ -139,8 +212,38 @@ struct SessionTests {
         #expect(node.isEnabled)
         try trigger(node)
         try await wait { model.snapshot?.groups.first?.fixed == "可选节点" }
+        window.activate(.nodes)
+        window.update()
+        let remember = try #require(button("记住节点", in: content))
+        #expect(!remember.isHidden)
+        remember.performClick(nil)
+        try await wait { !model.savingSelection }
+        window.update()
+        #expect(session.hasRememberedSelections)
+        #expect(remember.title == "取消记住")
+        host.setFrame(NSRect(origin: originalFrame.origin, size: host.minSize), display: false)
+        content.layoutSubtreeIfNeeded()
+        for title in ["取消记住", "恢复自动", "批量测延迟"] {
+            let action = try #require(button(title, in: content))
+            #expect(action.frame.width >= action.intrinsicContentSize.width)
+            #expect(content.bounds.contains(action.convert(action.bounds, to: content)))
+        }
+        try render("pinned")
+        host.setFrame(originalFrame, display: false)
+        model.choose("missing node", group: "域名策略 · OpenAI / Codex")
+        try await wait { model.message != nil }
+        #expect(session.hasRememberedSelections)
+        remember.performClick(nil)
+        try await wait { !model.savingSelection }
+        #expect(!session.hasRememberedSelections)
+        #expect(model.snapshot?.groups.first?.fixed == "可选节点")
+        remember.performClick(nil)
+        try await wait { !model.savingSelection }
+        #expect(session.hasRememberedSelections)
         try trigger(try #require(group.item(withTitle: "自动选择")))
         try await wait { model.snapshot?.groups.first?.fixed == nil }
+        #expect(!session.hasRememberedSelections)
+        window.activate(.connection)
         try trigger(try #require(menu.item(withTitle: "直连")))
         try await wait { model.snapshot?.mode == .direct }
 
@@ -173,14 +276,7 @@ struct SessionTests {
                     #expect(list.numberOfRows == expected)
                 }
             }
-            if let path = ProcessInfo.processInfo.environment["FASTWAY_RENDER_WINDOW"] {
-                let base = URL(fileURLWithPath: path)
-                let output = page == .connection ? base : base.deletingPathExtension()
-                    .appendingPathExtension(String(describing: page) + ".png")
-                let image = try #require(content.bitmapImageRepForCachingDisplay(in: content.bounds))
-                content.cacheDisplay(in: content.bounds, to: image)
-                try #require(image.representation(using: .png, properties: [:])).write(to: output)
-            }
+            try render(page == .connection ? nil : String(describing: page))
             if page == .rules {
                 let search = try #require(descendants(content).compactMap { $0 as? NSSearchField }.first)
                 let list = try #require(descendants(content).compactMap { $0 as? DataTable }.first)
@@ -497,7 +593,7 @@ struct SessionTests {
         let list = try #require(descendants(root).compactMap { $0 as? DataTable }.first)
         #expect(list.numberOfRows == 1)
         _ = list.view(atColumn: 0, row: 0, makeIfNecessary: true)
-        for label in ["固定节点 node-1", "测速 node-1", "全部测速"] {
+        for label in ["固定节点 node-1", "测速 node-1", "测试下载 node-1", "批量测延迟"] {
             #expect(try !button(label).isEnabled)
         }
         try render(.nodes)

@@ -16,7 +16,7 @@ enum TunnelService {
         ], format: .xml, options: 0)
     }
 
-    static func ensureInstalled(program: URL) async throws {
+    static func ensureInstalled(program: URL, allowInstallation: Bool = true) async throws {
         let config = try configuration()
         let expected = try SHA256.hash(data: Data(contentsOf: program))
         // Compare plist properties, independent of XML serialization/key order.
@@ -28,6 +28,7 @@ enum TunnelService {
            let expectedConfig, dictionary.isEqual(expectedConfig),
            FileManager.default.fileExists(atPath: socket) { return }
 
+        guard allowInstallation else { throw TunnelIssue.serviceUnavailable }
         let digest = expected.map { String(format: "%02x", $0) }.joined()
         let source = "'" + program.path.replacingOccurrences(of: "'", with: "'\\''") + "'"
         // Only root-owned copies are registered with launchd. Verify the staged

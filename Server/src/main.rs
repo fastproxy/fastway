@@ -1,6 +1,9 @@
 mod admission;
 #[path = "../../Shared/private_transport.rs"]
 pub mod private_transport;
+#[path = "../../Shared/private_udp.rs"]
+mod private_udp;
+mod quic;
 mod target;
 mod tunnel;
 
@@ -18,6 +21,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use nix::{libc, unistd::Uid};
 use private_transport::{Listener, Transport};
+use quic::Quic;
 use rustls::{
     RootCertStore, ServerConfig,
     crypto::ring,
@@ -28,26 +32,31 @@ use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
 use tokio_rustls::TlsAcceptor;
 
 const HANDSHAKE: Duration = Duration::from_secs(8);
-const USAGE: &str =
-    "fastway-server [--hysteria2 | --multi] --listen 0.0.0.0:443 --credentials-dir PATH";
+const USAGE: &str = "fastway-server [--hysteria2 | --multi | --quic-bbr | --hysteria2-bbr] [--quic-stats] [--udp-ports PORTS] --listen 0.0.0.0:443 --credentials-dir PATH";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
     Primary,
     Hy2,
     Multi,
+    QuicBbr,
+    Hy2Bbr,
 }
 
 struct Options {
     address: SocketAddrV4,
     dir: PathBuf,
     mode: Mode,
+    stats: bool,
+    udp_ports: Option<tunnel::datagram::Ports>,
 }
 
 fn options(mut args: impl Iterator<Item = OsString>) -> Result<Options> {
     let mut listen: Option<SocketAddrV4> = None;
     let mut dir = None;
     let mut mode = Mode::Primary;
+    let mut stats = false;
+    let mut udp_ports = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--listen") if listen.is_none() => {
@@ -57,6 +66,13 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Result<Options> {
                         .to_str()
                         .context(USAGE)?
                         .parse()?,
+                );
+            }
+            Some("--udp-ports") if udp_ports.is_none() => {
+                let value = args.next().context(USAGE)?;
+                udp_ports = Some(
+                    tunnel::datagram::Ports::parse(value.to_str().context(USAGE)?)
+                        .context(USAGE)?,
                 );
             }
             Some("--credentials-dir") if dir.is_none() => {
@@ -69,12 +85,21 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Result<Options> {
             }
             Some("--hysteria2") if mode == Mode::Primary => mode = Mode::Hy2,
             Some("--multi") if mode == Mode::Primary => mode = Mode::Multi,
+            Some("--quic-bbr") if mode == Mode::Primary => mode = Mode::QuicBbr,
+            Some("--hysteria2-bbr") if mode == Mode::Primary => mode = Mode::Hy2Bbr,
+            Some("--quic-stats") if !stats => stats = true,
             _ => bail!(USAGE),
         }
     }
+    ensure!(
+        !stats || matches!(mode, Mode::QuicBbr | Mode::Hy2Bbr),
+        USAGE
+    );
     Ok(Options {
         address: listen.filter(|addr| addr.port() > 0).context(USAGE)?,
         dir: dir.context(USAGE)?,
+        stats,
+        udp_ports,
         mode,
     })
 }
@@ -140,13 +165,34 @@ async fn main() -> ExitCode {
 }
 
 async fn run() -> Result<()> {
-    let Options { address, dir, mode } = options(std::env::args_os().skip(1)).context(USAGE)?;
+    let Options {
+        address,
+        dir,
+        mode,
+        stats,
+        udp_ports,
+    } = options(std::env::args_os().skip(1)).context(USAGE)?;
+    if let Some(ports) = udp_ports {
+        ports.enable()?;
+    }
     let identity = identity(&dir).context("Cannot load server credentials")?;
-    let sessions = Arc::new(Semaphore::new(if mode == Mode::Multi { 128 } else { 256 }));
+    let sessions = Arc::new(Semaphore::new(match mode {
+        Mode::Primary | Mode::Hy2 => 256,
+        Mode::Multi | Mode::QuicBbr | Mode::Hy2Bbr => 128,
+    }));
     let handshakes = Arc::new(Semaphore::new(32));
     let sources = Arc::new(admission::Sources::default());
-    if mode == Mode::Hy2 {
-        return tunnel::hysteria2::Listener::bind(address, identity)?
+    let quic = match mode {
+        Mode::QuicBbr | Mode::Hy2Bbr => Quic::bbr(stats)?,
+        _ => Quic::Default,
+    };
+    if matches!(mode, Mode::Hy2 | Mode::Hy2Bbr) {
+        return tunnel::hysteria2::Listener::bind(address, identity, quic)?
+            .serve(sessions, handshakes, sources)
+            .await;
+    }
+    if mode == Mode::QuicBbr {
+        return tunnel::multi_quic::Listener::bind(address, identity, quic)?
             .serve(sessions, handshakes, sources)
             .await;
     }
@@ -156,7 +202,7 @@ async fn run() -> Result<()> {
             cert: identity.cert.clone(),
             key: identity.key.clone_key(),
         };
-        Some(tunnel::multi_quic::Listener::bind(address, peer)?)
+        Some(tunnel::multi_quic::Listener::bind(address, peer, quic)?)
     } else {
         None
     };
@@ -261,6 +307,40 @@ async fn serve_tcp(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bbr_listeners_are_exclusive_and_statistics_require_opt_in() {
+        let parse = |flags: &str| {
+            options(
+                format!("--listen 127.0.0.1:443 --credentials-dir credentials {flags}")
+                    .split_whitespace()
+                    .map(OsString::from),
+            )
+        };
+        for (flag, mode) in [
+            ("--hysteria2-bbr", Mode::Hy2Bbr),
+            ("--quic-bbr", Mode::QuicBbr),
+        ] {
+            let options = parse(flag).unwrap();
+            assert_eq!(options.mode, mode);
+            assert!(!options.stats);
+            let options = parse(&format!("--quic-stats {flag}")).unwrap();
+            assert_eq!(options.mode, mode);
+            assert!(options.stats);
+            for bad in [
+                "--multi",
+                "--hysteria2",
+                "--quic-bbr",
+                "--hysteria2-bbr",
+                "--quic-stats --quic-stats",
+            ] {
+                assert!(parse(&format!("{flag} {bad}")).is_err());
+            }
+        }
+        for bad in ["", "--multi", "--hysteria2"] {
+            assert!(parse(&format!("{bad} --quic-stats")).is_err());
+        }
+    }
 
     #[test]
     fn hysteria2_is_an_explicit_listener_choice() {

@@ -51,7 +51,7 @@ python3 -B Tests/Integration/measure.py "$samples"
 在 macOS 上使用同一目录的样本测量 Swift 解码开销。
 
 ```sh
-swiftc -swift-version 6 -O -parse-as-library Sources/FastwayCore/*.swift \
+swiftc -swift-version 6 -package-name Fastway -O -parse-as-library Sources/FastwayCore/*.swift \
     Tests/Integration/SnapshotBenchmark.swift -o "$samples/decode"
 "$samples/decode" "$samples"
 ```
@@ -63,6 +63,97 @@ python3 -B scripts/verify-core.py "$FASTWAY_CORE_EXECUTABLE" --benchmark
 ```
 
 [转发测试](../scripts/verify-core.py)交替测量直连 TCP 和 SOCKS5。每条路径传输五轮，每轮 128 MiB。脚本以 Gbit/s 报告中位数，数据提前截断时会失败。可用 `--relay-buffer-kib` 对比普通转发缓冲区。Linux 的 SOCKS5 直连路径可使用 [splice](../Core/src/splice.rs)，加密节点则需要额外的协议处理。
+
+## 分流与应用 UDP
+
+用 [measure_rules.py](../Tests/Integration/measure_rules.py) 和 [measure_compat.py](../Tests/Integration/measure_compat.py) 给两版内核施加相同负载。把 `OLD_CORE`、`NEW_CORE` 设为两版发布程序的路径，`MIHOMO` 指向独立安装的对照程序。测试仅使用临时目录和本机模拟节点。
+
+```sh
+python3 -B Tests/Integration/measure_rules.py "$OLD_CORE" "$NEW_CORE" --rounds 12 --setups 40
+python3 -B Tests/Integration/measure_compat.py "$OLD_CORE" "$NEW_CORE" "$MIHOMO" \
+    --rounds 12 --mib 128 --setups 40 --packets 120
+python3 -B Tests/Integration/verify_udp_interop.py "$NEW_CORE" "$MIHOMO" --tls
+```
+
+排除预热的第 0 轮，再对各轮中位数取中位数和范围。比较时间前先核对成功数、错误和回传内容。分流测试要求收到指定节点的 CONNECT 回包标记，两版都测单条兜底规则和 20,000 条有序域名后缀。若旧版支持索引规则集和进程分流，可加 `--baseline-rules` 让它也测规则集和 11 条进程规则。新建流时才匹配规则，进程查询耗时取决于系统和已打开的套接字数量。
+
+转发测试在本地 SOCKS5 节点核对目标和载荷。若旧版支持 SOCKS5 UDP ASSOCIATE，可加 `--baseline-udp` 比较两版 UDP。每个样本包含 1,200 字节经两段本地链路往返的时间。结果也包含 Python 测试端的开销。独立互通测试会分别在节点运行和关闭时检查 17 种配置。`--tls` 用 OpenSSL 3 生成临时证书，由 Cargo 测试程序单独信任该证书，另测 11 种 TLS 和 QUIC 配置。虚拟机没有 Cargo 时，可改用 `--tls-test-bin PATH` 指向对应架构的 Core 测试程序。以上测试均不改系统信任、不启用 TUN，结果不能代表订阅节点的实际带宽。
+
+测试中的原版 Mihomo 监听器通过需要认证的 IPv4 回环服务完成最后一跳。在 macOS 和 Linux 上，本地 TCP 源端口与 Mihomo 自己的 UDP 端口重合时，Mihomo 有时会把请求判为回环并拒绝。macOS 还曾给双栈通配套接字和已绑定的 IPv4 套接字分配相同端口，导致回包交给另一方。测试服务会核对目标、发出真实 UDP 报文并检查回包来源。这项调整只影响测试对端的出口。加 `--mihomo-direct` 可复测原路径。sing-box 沿用原路径。正式收发的超时保持不变，失败不重试。
+
+要换一个独立对端交叉验证，可把 `SING_BOX` 指向支持 QUIC 的本地 sing-box（已测 v1.12.14，构建标记为 `with_quic`）。同样在节点运行和关闭时各测 17 组，另测 9 组 TLS 和 QUIC。该命令会明确跳过两组使用令牌的 TUIC 4 配置，由上面的 Mihomo 测试覆盖。
+
+```sh
+python3 -B Tests/Integration/verify_udp_interop.py "$NEW_CORE" "$SING_BOX" --reference sing-box --tls
+```
+
+用 [measure_migration.py](../Tests/Integration/measure_migration.py) 复测包含 11 条进程规则和一条国家规则的配置。请把 `NEW_CORE` 指向带 GEOIP 数据的发布版应用内核。
+
+```sh
+python3 -B Tests/Integration/measure_migration.py "$OLD_CORE" "$NEW_CORE" --rounds 30 --count 40
+```
+
+每轮启动新进程，核对来自指定回环节点的 40 个应答。两版都先测只有一条规则的配置。新版本另测 11 条进程规则均未匹配后命中国家规则的情况，并分别计时 UDP 首包和后续包。两版都支持这些规则且带有地理数据时，可加 `--baseline-migration` 比较两版的迁移配置。CONNECT 里的 IP 只用作模拟节点的测试标签。去掉第 0 轮，统计进程就绪耗时和 TCP 请求完成后 `ps` 返回的 RSS。RSS 单位为 KiB，包含驻留的共享页面。
+
+## 公共 SSR
+
+在仓库根目录运行[互通测试](../Tests/Integration/verify_ssr_interop.py)。按脚本开头的说明准备两套独立的 Python 参考程序和 Mihomo，分别设置 `EARLY`、`MODERN`、`MIHOMO`。测试只使用合成配置，对端以独立进程监听回环地址。`--matrix` 会检查 2,352 种组合，其中部分组合使用[测试适配器](../Tests/Integration/ssr_matrix_peer.py)补充 AEAD 记录处理或旧版缺少的 fastauth 解码。`--fastway-legacy` 使用适配器模拟两个 Fastway 旧格式，与 28 种加密方式和 6 种混淆交叉，另测 336 组。`--parameters` 另测 18 组带有用户身份、时间间隔、主机名列表或自定义请求头的配置。参考程序的加密库必须启用 IDEA、SEED 等所测算法。
+
+下方命令逐组运行。如需检查并发，可在同一个 Python 进程的多个工作线程中调用 `exchange`。测试脚本在启动监听器时加锁，避免其他用例抢占正在交给子进程绑定的端口。开始 SOCKS 协商和数据传输之前就会释放锁。不同 Python 进程之间不共享这把锁。
+
+```sh
+export FASTWAY_CORE_EXECUTABLE="$NEW_CORE"
+python3 -B Tests/Integration/verify_ssr_interop.py --legacy "$EARLY" --modern "$MODERN" --mihomo "$MIHOMO" --matrix
+python3 -B Tests/Integration/verify_ssr_interop.py --legacy "$EARLY" --modern "$MODERN" --mihomo "$MIHOMO" --parameters
+python3 -B Tests/Integration/verify_ssr_interop.py --legacy "$EARLY" --modern "$MODERN" --mihomo "$MIHOMO" --fastway-legacy
+python3 -B Tests/Integration/measure_ssr.py "$OLD_CORE" "$NEW_CORE" \
+    --legacy "$EARLY" --modern "$MODERN" --mihomo "$MIHOMO" --rounds 12 --setups 20 --mib 4
+```
+
+对比两版都能连接的模式，保持参考程序和参数相同。默认使用 `origin` 和 `plain`，分别搭配 `none`、AES-128-CFB 和 AES-256-GCM。每轮核对实际链路、新连接的 32 字节回显和双向载荷。排除第 0 轮并单独报告错误。测量包含对端处理和测试程序复制数据的开销。
+
+连续测试带认证的协议时，先使用参考程序默认的 64 个客户端身份上限。部分旧客户端每次连接都分配新身份。如果测试受此限制，保留失败记录，再用 `--peer-clients 512` 调整隔离测试端的容量后复测。两版共用同一个测试端和上限，Fastway 自身的设置不变。
+
+当本机参考服务占满一个 CPU 核心时，再加做一组[同步下载对照](../Tests/Integration/measure_ssr_pair.py)。两版各用独立的参考进程，同时开始下载，每轮交换对端。两边都要核实所选链路和全部接收字节。同步测试也会受到本机资源竞争影响，请同时保留串行结果。
+
+```sh
+python3 -B Tests/Integration/measure_ssr_pair.py "$OLD_CORE" "$NEW_CORE" \
+    --legacy "$EARLY" --modern "$MODERN" --mihomo "$MIHOMO" \
+    --sessions 24 --rounds 8 --mib 16
+```
+
+默认测试 `none/auth_aes128_md5/plain` 和 `aes-256-ctr/auth_aes128_sha1/plain`。用 `--case 加密方式/协议/混淆` 指定其他组合。每个会话排除第 0 轮，先取会话内的中位数，再统计两版的配对变化，并报告起始时差和所有错误。将两端指向同一个可执行文件，可以估计测试本身的波动。
+
+## 私人网关 UDP 和滚动升级
+
+仅在**只有回环接口的临时 Linux 虚拟机**内运行。提前准备 Python、OpenSSL 3、h2 4.3.0、iproute2 和[其余测试依赖](../AGENTS.md#verify-the-change)。在虚拟机内选一个测试专用的公网 IPv4 地址，为其设置经 `lo` 的本地 /32 路由，勿将其分配给网卡。将下列名称及对应的末尾带点形式写入虚拟机的 hosts 文件。
+
+| 名称 | 地址 |
+| --- | --- |
+| `private-gateway.test` | 测试专用地址 |
+| `closed-gateway.test` | `127.0.0.1` |
+| `mixed-gateway.test` | 以上两个地址各一行 |
+
+使用 glibc 时，在虚拟机的 `/etc/host.conf` 设置 [`multi on`](https://man7.org/linux/man-pages/man5/host.conf.5.html)，以便查到两条记录。确保虚拟机内的普通测试用户可以在该测试地址绑定 TCP 和 UDP 443。测试会检查接口和本地路由，保留网关正常的目标地址限制。将 `OLD_SERVER` 和 `NEW_SERVER` 分别指向对应网关程序。
+
+```sh
+export FASTWAY_CORE_EXECUTABLE="$NEW_CORE" FASTWAY_SERVER_EXECUTABLE="$NEW_SERVER"
+python3 -B Tests/Integration/verify_private_udp.py
+python3 -B Tests/Integration/verify_private_quic_loss.py
+python3 -B Tests/Integration/measure_gateway.py "$OLD_CORE" "$OLD_SERVER" "$NEW_CORE" "$NEW_SERVER" --rolling
+python3 -B Tests/Integration/measure_gateway.py "$OLD_CORE" "$OLD_SERVER" "$NEW_CORE" "$NEW_SERVER" \
+    --sessions 12 --rounds 8 --setups 20 --packets 100 --mib 4
+```
+
+[QUIC 丢包测试](../Tests/Integration/verify_private_quic_loss.py)使用新版两端。握手后先转发全部外层数据报，再在各方向每 100 个丢 1 个、每 20 个丢 1 个。五种私人 QUIC 传输各跑三个阶段，每阶段逐条检查 128 个有独立序号的 2 KiB 应用回显、原始选路、来源和字节计数。测试端不会重发应用消息或修改宿主网络。该测试只核对周期性丢包下的交付情况，不测时延。
+
+滚动升级以构建 32 为旧端，分别只升级客户端和服务端。固定选择 21 种传输，逐一核对尝试 UDP 前后的 TCP 收发。常规性能测试使用同版配对的客户端和网关。每个会话重新启动进程，交替两版的启动顺序，检查实际传输和双向数据。默认两版都完成该传输的 TCP 测量后，新版再测 UDP。将新关联的首包与后续 1,200 字节回显分开统计。每个会话排除第 0 轮，保持架构和虚拟机配置不变，等构建结束后再测量。
+
+构建 34 的私人 H2 和 QUIC 传输分别复用应用 TCP 和 UDP 的连接。验证脚本会检查两类流量的首次建连和后续复用。首个 UDP 目标的耗时包含独立的身份校验。共享一条 QUIC 连接的同类流可能一起变快或变慢。请测量多个独立会话，再用同版程序对照估计波动。用 `--tcp-only` 关闭两端 UDP，或另用 `--interleave-udp` 让后一组程序在相邻 TCP 测量之间额外处理 UDP，单独报告混合负载结果。
+
+## TUN 数据包转发
+
+在 macOS 上运行 `(cd Tunnel && cargo run --release --locked --example measure_packets)`。程序用一对 Unix 数据报套接字保留 IP 包边界，由本地对端核对原始地址、虚拟 DNS 域名和载荷。每项先预热 64 次，随后分别测量 1,024 次 DNS 查询、TCP 和 UDP 各 1,024 次 1,200 字节回显，输出中位数与第 95 百分位数，单位为微秒。计时包括转发程序和测试端的耗时，无需管理员权限，不启动系统隧道，也不连接外部代理。
 
 ## 私人代理连接复用
 
@@ -79,6 +170,36 @@ NEW_CORE="$PWD/Core/target/release/fastway-core"
 ```
 
 每轮交替运行新旧客户端，连接一个新目标，核对 CONNECT 目标和回传的 4 个字节。第一轮包含冷启动。`dial_ms` 统计到代理确认 CONNECT 的耗时，`total_ms` 包含回传耗时，`transports` 记录到本地模拟链路的累计连接数。两个方向的数据分别等待设置往返时间的一半。本地 TCP 握手、DNS 和远端处理未计入模拟延迟。用 `--rtt-ms 0` 可以对照本地开销。该结果无法推算公网下载速度或封锁风险。
+
+## 私人 H2 并发测试
+
+同一条私人 H2 连接还有空位时，新内核会继续复用。原内核已有 8 条隧道时可能再做一次网关握手。两版均使用 `18813d8` 上同一组本地 0.3.1 改动构建。测试前后的源码指纹分别为 `af61da641542` 和 `cf09cb05ddc0`。对 `Core`、`Server` 和 `Shared` 的 211 个输入文件逐个执行 `shasum -a 256`，用仓库相对路径，按字节排序输出行，再计算 SHA-256，取前 12 位。
+
+将 `H2_BEFORE` 和 `H2_AFTER` 分别指向优化前后支持 H2 的发布版内核。沿用上面的 Python 环境，从仓库根目录运行。
+
+```sh
+for rtt in 40 120; do
+  for n in 7 8 12 24; do
+    .build/h2-tests/bin/python -B Tests/Integration/measure_private.py \
+      "$H2_BEFORE" "$H2_AFTER" --burst "$n" --rtt-ms "$rtt" --rounds 7 || exit 1
+  done
+done
+```
+
+每轮每版重新启动内核，交替先后顺序。保持一条已完成回传的隧道，再并发访问不同合成目标。计时从放行并发请求到收齐最后一份 1 KiB 回包。两版共核对 1,428 条计时隧道和 112 条预热隧道，目标、H2 协商和内容均正确，失败 0 次。仅对 TCP 建连后的数据加延迟。表中为毫秒中位数和最小至最大值，节省比例取逐轮结果的中位数。
+
+| RTT | 新增隧道 | 原 H2 | 新 H2 | 节省 | 新版更快 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 40 ms | 7 | 109.66 (99.55–122.57) | 112.85 (106.13–126.82) | −3.5% | 1/7 |
+| 40 ms | 8 | 157.19 (113.52–162.95) | 116.07 (107.28–130.67) | 18.9% | 6/7 |
+| 40 ms | 12 | 162.78 (149.19–175.66) | 116.16 (110.95–120.57) | 28.6% | 7/7 |
+| 40 ms | 24 | 163.57 (154.89–178.64) | 128.06 (115.58–137.49) | 22.8% | 7/7 |
+| 120 ms | 7 | 276.73 (268.84–292.63) | 274.49 (265.65–281.20) | 1.6% | 4/7 |
+| 120 ms | 8 | 284.82 (271.30–426.73) | 273.90 (263.92–281.01) | 6.5% | 6/7 |
+| 120 ms | 12 | 407.32 (401.78–414.11) | 274.91 (257.53–289.39) | 32.4% | 7/7 |
+| 120 ms | 24 | 407.27 (397.30–419.78) | 286.41 (259.92–295.85) | 29.5% | 7/7 |
+
+新增 7 条时两版都只用一条网关连接。新增 8 条时，能否立即获得建连锁影响原版的选择。原版在 40 和 120 ms 档分别有 5 轮和 3 轮建立第二条连接。新增 12 或 24 条时，原版每轮都建第二条，新版每轮都只用一条。[Chrome 复测](private-browser-study.zh-CN.md#私人-h2-优化复测)另计 TCP 建连时间，并覆盖并发、上传、下载和流量特征。
 
 ## 可选的真实 HTTPS 测试
 

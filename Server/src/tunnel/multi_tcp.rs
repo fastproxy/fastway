@@ -10,7 +10,7 @@ use tokio::{
 };
 use tokio_rustls::server::TlsStream;
 
-use super::{DIAL, HEADER, Target, relay};
+use super::{DIAL, HEADER, Target, Upstream};
 use crate::private_transport::Transport;
 
 mod anytls;
@@ -31,10 +31,7 @@ pub(crate) async fn serve(kind: Transport, mut tls: Client) -> Result<()> {
     respond(kind, tls, upstream).await
 }
 
-async fn respond(kind: Transport, mut tls: Client, upstream: Option<TcpStream>) -> Result<()> {
-    if let Some(upstream) = &upstream {
-        upstream.set_nodelay(true)?;
-    }
+async fn respond(kind: Transport, mut tls: Client, upstream: Option<Upstream>) -> Result<()> {
     let response: &[u8] = match (kind, upstream.is_some()) {
         (Transport::Socks4 | Transport::Socks4a, true) => &[0, 90, 0, 0, 0, 0, 0, 0],
         (Transport::Socks4 | Transport::Socks4a, false) => &[0, 91, 0, 0, 0, 0, 0, 0],
@@ -57,9 +54,15 @@ async fn respond(kind: Transport, mut tls: Client, upstream: Option<TcpStream>) 
     .await??;
     if let Some(upstream) = upstream {
         if kind == Transport::AnyTls {
-            anytls::relay(tls, upstream).await?;
+            match upstream {
+                Upstream::Tcp(socket) => anytls::relay(tls, socket).await?,
+                Upstream::Udp(flow) => {
+                    flow.serve_framed_stream(async |socket| anytls::relay(tls, socket).await)
+                        .await?
+                }
+            }
         } else {
-            relay(tls, upstream).await?;
+            upstream.pipe(tls).await?;
         }
     }
     Ok(())

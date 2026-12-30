@@ -1,8 +1,17 @@
+pub const H2_STREAM_WINDOW: u32 = 1280 * 1024;
+pub const H2_CONNECTION_WINDOW: u32 = 4 * 1024 * 1024;
+
+const _: () = {
+    assert!(H2_STREAM_WINDOW > 1024 * 1024);
+    assert!(3 * H2_STREAM_WINDOW + 256 * 1024 <= H2_CONNECTION_WINDOW);
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Listener {
     Primary,
     Tcp,
     Quic,
+    WireGuard,
 }
 
 macro_rules! transports {
@@ -42,6 +51,7 @@ macro_rules! transports {
 
 transports! {
     H2 => "h2", "HTTP/2 CONNECT", Primary, b"h2", true;
+    WireGuard => "wireguard", "WireGuard", WireGuard, b"", true;
     Hy2 => "hysteria2", "Hysteria 2", Primary, b"h3", true;
     H1 => "http1", "HTTP/1.1 CONNECT", Primary, b"http/1.1", false;
     Tuic => "tuic", "TUIC v5", Quic, b"fastway-tuic/5", true;
@@ -72,6 +82,12 @@ mod tests {
     fn each_listener_unambiguously_identifies_the_transport() {
         for &kind in Transport::ALL {
             assert_eq!(Transport::parse(kind.id()), Some(kind));
+            if kind == Transport::WireGuard {
+                assert_eq!(kind.listener(), Listener::WireGuard);
+                assert!(kind.alpn().is_empty());
+                continue;
+            }
+            assert_ne!(kind.listener(), Listener::WireGuard);
             assert!(!kind.alpn().is_empty() && kind.alpn().len() <= 255);
             let matches = Transport::ALL
                 .iter()

@@ -2,6 +2,58 @@ import Foundation
 import SystemConfiguration
 import FastwayCore
 
+extension PrivateTransports {
+    static let pair = ["h2", "wireguard"]
+
+    var hasPair: Bool { Self.pair.allSatisfy { id in rows.contains { $0.id == id } } }
+    var availableModes: [Mode] { Mode.allCases.filter { $0 != .traffic || hasPair } }
+    var activeIDs: [String] { mode == .traffic ? Self.pair : [selected] }
+
+    struct Route: Equatable {
+        let label: String
+        let detail: String
+        let summary: String
+        let authentication: String
+    }
+
+    var route: Route {
+        if mode == .traffic {
+            return Route(label: "H2 + WireGuard", detail: mode.title, summary: "H2 + WireGuard",
+                         authentication: "H2 · mTLS    /    WireGuard · 公钥认证")
+        }
+        let row = selectedRow
+        let network = row?.udpEndpoint ?? (row?.isWireGuard == true ? "UDP" : "mTLS")
+        return Route(label: selectedName, detail: "新连接 · \(network)", summary: row?.summary ?? selectedName,
+                     authentication: row?.authentication ?? "")
+    }
+
+    var lastTrafficLabel: String? {
+        guard mode == .traffic, negotiated != nil else { return nil }
+        return switch trafficClass {
+        case "general": "常规访问"
+        case "ai": "AI"
+        case "video": "视频"
+        case "download": "下载"
+        case "learned": "近期大流量"
+        default: nil
+        }
+    }
+}
+
+extension PrivateTransports.Row {
+    var isWireGuard: Bool { id == "wireguard" }
+    var udpEndpoint: String? { udpPort.map { "UDP \($0)" } }
+
+    var summary: String {
+        if isWireGuard { return udpEndpoint.map { "\(label) · \($0)" } ?? label }
+        return "\(label) · mTLS"
+    }
+
+    var authentication: String {
+        isWireGuard ? "\(summary) · 公钥认证" : "TLS 1.3 · 双向证书认证 (mTLS)"
+    }
+}
+
 extension EngineSnapshot {
     var hasPrivateServer: Bool {
         quality != nil && providers.isEmpty && groups.contains { group in
@@ -65,7 +117,7 @@ final class PrivateServerSession {
         switch command {
         case .status, .resetHistory: return
         case .select(let policy):
-            guard snapshot.policy != policy else { return }
+            guard snapshot.policy != policy, snapshot.availableModes.contains(policy.mode) else { return }
             if let id = policy.protocol, !snapshot.rows.contains(where: { $0.id == id }) { return }
         case .compare(let ids):
             guard !snapshot.running, !snapshot.rows.isEmpty else { return }

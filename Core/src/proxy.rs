@@ -1,6 +1,6 @@
 use std::{
     io::{self, IoSlice},
-    net::{Ipv4Addr, Ipv6Addr},
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -25,28 +25,31 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     outbound::{BoxStream, Destination},
-    state::{DialError, Dialed, FlowStats, Lease, Refill, State, Stats},
+    process::Source,
+    state::{DialError, Dialed, DownloadWatch, FlowStats, Lease, Refill, State, Stats},
 };
+
+mod udp;
 
 type ResponseBody = UnsyncBoxBody<Bytes, hyper::Error>;
 
 pub async fn serve(
     listener: TcpListener,
     state: Arc<State>,
-    limit: usize,
+    permits: Arc<Semaphore>,
     buffer: usize,
 ) -> io::Result<()> {
-    let permits = Arc::new(Semaphore::new(limit));
+    let remote = listener.local_addr()?;
     loop {
+        let (socket, local) = listener.accept().await?;
         let permit = permits
             .clone()
             .acquire_owned()
             .await
             .expect("listener owns semaphore");
-        let (socket, _) = listener.accept().await?;
         let state = state.clone();
         tokio::spawn(async move {
-            let _ = handle(socket, state, permit, buffer).await;
+            let _ = handle(socket, state, permit, buffer, Source { local, remote }).await;
         });
     }
 }
@@ -56,6 +59,7 @@ async fn handle(
     state: Arc<State>,
     permit: OwnedSemaphorePermit,
     buffer: usize,
+    source: Source,
 ) -> Result<()> {
     socket.set_nodelay(true)?;
     let mut version = [0];
@@ -65,14 +69,16 @@ async fn handle(
     }
     if version[0] == 5 {
         let _permit = permit;
-        return socks(socket, state, buffer).await;
+        return socks(socket, state, buffer, source).await;
     }
 
     let permit = Arc::new(permit);
     let handler = service_fn(move |request| {
         let state = state.clone();
         let permit = permit.clone();
-        async move { Ok::<_, std::convert::Infallible>(forward(request, state, permit, buffer).await) }
+        async move {
+            Ok::<_, std::convert::Infallible>(forward(request, state, permit, buffer, source).await)
+        }
     });
     hyper::server::conn::http1::Builder::new()
         .timer(TokioTimer::new())
@@ -84,9 +90,20 @@ async fn handle(
     Ok(())
 }
 
-async fn socks(mut socket: TcpStream, state: Arc<State>, buffer: usize) -> Result<()> {
-    let destination = timeout(Duration::from_secs(8), socks_handshake(&mut socket)).await??;
-    let outbound = match state.connect(&destination).await {
+async fn socks(
+    mut socket: TcpStream,
+    state: Arc<State>,
+    buffer: usize,
+    source: Source,
+) -> Result<()> {
+    let request = timeout(Duration::from_secs(8), socks_handshake(&mut socket)).await??;
+    let destination = match request {
+        Command::Connect(destination) => destination,
+        Command::Associate(client) => {
+            return udp::associate(socket, state, source.local.ip(), client).await;
+        }
+    };
+    let outbound = match state.connect_from(&destination, Some(source)).await {
         Ok(stream) => stream,
         Err(error) => {
             let code = match error {
@@ -118,7 +135,12 @@ async fn socks(mut socket: TcpStream, state: Arc<State>, buffer: usize) -> Resul
     Ok(())
 }
 
-async fn socks_handshake(socket: &mut TcpStream) -> Result<Destination> {
+enum Command {
+    Connect(Destination),
+    Associate(SocketAddr),
+}
+
+async fn socks_handshake(socket: &mut TcpStream) -> Result<Command> {
     let mut greeting = [0; 2];
     socket.read_exact(&mut greeting).await?;
     ensure!(
@@ -136,7 +158,7 @@ async fn socks_handshake(socket: &mut TcpStream) -> Result<Destination> {
     let mut request = [0; 4];
     socket.read_exact(&mut request).await?;
     ensure!(request[0] == 5 && request[2] == 0, "invalid SOCKS request");
-    if request[1] != 1 {
+    if !matches!(request[1], 1 | 3) {
         socket.write_all(&[5, 7, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
         anyhow::bail!("SOCKS command is unsupported");
     }
@@ -162,7 +184,38 @@ async fn socks_handshake(socket: &mut TcpStream) -> Result<Destination> {
             anyhow::bail!("unsupported SOCKS address");
         }
     };
-    Destination::new(&host, socket.read_u16().await?)
+    let port = socket.read_u16().await?;
+    if request[1] == 3 {
+        let Ok(ip) = host.parse() else {
+            socket.write_all(&[5, 8, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+            anyhow::bail!("SOCKS UDP requires a client IP");
+        };
+        return Ok(Command::Associate(SocketAddr::new(ip, port)));
+    }
+    Destination::new(&host, port).map(Command::Connect)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) async fn tun_flow(
+    mut stream: tokio::net::UnixStream,
+    state: Arc<State>,
+    source: Source,
+    host: String,
+    udp: bool,
+    buffer: usize,
+) -> Result<()> {
+    let destination = Destination::new(&host, source.remote.port())?;
+    if udp {
+        return udp::tunnel(stream, &state, source, destination).await;
+    }
+    let outbound = state.connect_from(&destination, Some(source)).await?;
+    let mut tracked = TrackedStream::new(outbound, &state.stats, destination);
+    let cancel = tracked.cancelled();
+    tokio::select! {
+        result = copy_bidirectional_with_sizes(&mut stream, &mut tracked, buffer, buffer) => { result?; },
+        _ = cancel => {},
+    }
+    Ok(())
 }
 
 async fn forward(
@@ -170,6 +223,7 @@ async fn forward(
     state: Arc<State>,
     permit: Arc<OwnedSemaphorePermit>,
     buffer: usize,
+    source: Source,
 ) -> Response<ResponseBody> {
     let is_connect = request.method() == Method::CONNECT;
     let authority = request.uri().authority().cloned().or_else(|| {
@@ -202,7 +256,7 @@ async fn forward(
     let Ok(destination) = Destination::new(authority.host(), port) else {
         return empty(StatusCode::BAD_REQUEST);
     };
-    let stream = match state.connect(&destination).await {
+    let stream = match state.connect_from(&destination, Some(source)).await {
         Ok(stream) => stream,
         Err(DialError::Denied) => return empty(StatusCode::FORBIDDEN),
         Err(DialError::Unavailable) => return empty(StatusCode::BAD_GATEWAY),
@@ -299,6 +353,7 @@ fn empty(status: StatusCode) -> Response<ResponseBody> {
 
 struct TrackedStream {
     stream: BoxStream,
+    watch: DownloadWatch,
     standby: Option<Lease>,
     stats: FlowStats,
     refill: Option<Refill>,
@@ -329,6 +384,7 @@ impl TrackedStream {
     fn new(outbound: Dialed, stats: &Arc<Stats>, destination: Destination) -> Self {
         Self {
             stream: outbound.stream,
+            watch: outbound.watch,
             standby: outbound.standby,
             stats: stats.begin(destination, outbound.trace),
             refill: outbound.refill,
@@ -350,6 +406,7 @@ impl AsyncRead for TrackedStream {
         let count = buffer.filled().len() - before;
         if count != 0 {
             self.stats.download(count);
+            self.watch.received(count);
             if self.sent
                 && let Some(refill) = self.refill.take()
             {
@@ -422,6 +479,7 @@ async fn page_permit_lives_with_the_unmonitored_relay_without_refill() -> Result
     let (stream, mut peer) = tokio::io::duplex(8);
     let outbound = Dialed {
         stream: Box::new(stream),
+        watch: DownloadWatch::default(),
         standby: None,
         trace: None,
         refill: None,

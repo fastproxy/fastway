@@ -16,12 +16,12 @@ use tokio::{
 use tokio_rustls::server::TlsStream;
 use zeroize::Zeroizing;
 
-use super::{DIAL, IDLE, Target, relay};
+use super::{DIAL, IDLE, Target, Upstream};
 
 #[path = "../../../Shared/ssh_auth.rs"]
 mod auth;
 
-type Forward = (Channel<server::Msg>, TcpStream);
+type Forward = (Channel<server::Msg>, Upstream);
 
 struct Peer {
     password: Zeroizing<String>,
@@ -65,10 +65,8 @@ impl server::Handler for Peer {
         let Ok(Ok(upstream)) = timeout(DIAL, target.connect()).await else {
             return Ok(());
         };
-        if upstream.set_nodelay(true).is_ok() {
-            reply.accept().await;
-            let _ = sender.send((channel, upstream));
-        }
+        reply.accept().await;
+        let _ = sender.send((channel, upstream));
         Ok(())
     }
 }
@@ -97,7 +95,7 @@ pub(crate) async fn serve(mut tls: TlsStream<TcpStream>) -> Result<()> {
     .await??;
     let forward = async move {
         if let Ok((channel, upstream)) = timeout_at(deadline, rx).await? {
-            relay(channel.into_stream(), upstream).await?;
+            upstream.pipe(channel.into_stream()).await?;
         }
         Ok::<_, anyhow::Error>(())
     };

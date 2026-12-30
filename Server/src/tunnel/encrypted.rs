@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use tokio::{io::AsyncWriteExt, net::TcpStream, time::timeout};
 use tokio_rustls::server::TlsStream;
 
-use super::{DIAL, HEADER, Target, relay};
+use super::{DIAL, HEADER, Target};
 use crate::private_transport::Transport;
 
 mod peer;
@@ -22,9 +22,8 @@ async fn tunnel(kind: Transport, socket: impl peer::Wire + 'static, key: [u8; 32
     let (address, mut client) = timeout(HEADER, peer::accept(kind, socket, key)).await??;
     let target = Target::parse(&address).context("invalid private target")?;
     let upstream = timeout(DIAL, target.connect()).await??;
-    upstream.set_nodelay(true)?;
     timeout(HEADER, acknowledge_connect(client.as_mut())).await??;
-    Ok(relay(client, upstream).await?)
+    Ok(upstream.pipe(client).await?)
 }
 
 async fn acknowledge_connect(client: &mut dyn peer::Wire) -> std::io::Result<()> {

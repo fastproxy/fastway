@@ -18,20 +18,21 @@ use tokio::{
 };
 use tokio_util::codec::{Decoder, Encoder};
 
-use super::{DIAL, HEADER, MAX_HEADER, PARENT_IDLE, Target, with_idle};
+use super::{DIAL, HEADER, MAX_HEADER, PARENT_IDLE, Target, Upstream, with_idle};
+use crate::private_transport::{H2_CONNECTION_WINDOW, H2_STREAM_WINDOW};
 
 #[path = "../../../Shared/naive.rs"]
 mod naive;
 
 const STREAMS: usize = 96;
 
-pub(super) fn builder(streams: u32) -> server::Builder {
+pub(super) fn builder(streams: u32, stream_window: u32) -> server::Builder {
     let mut builder = server::Builder::new();
     builder
         .max_concurrent_streams(streams)
         .max_header_list_size(MAX_HEADER as u32)
-        .initial_window_size(1024 * 1024)
-        .initial_connection_window_size(4 * 1024 * 1024)
+        .initial_window_size(stream_window)
+        .initial_connection_window_size(H2_CONNECTION_WINDOW)
         .max_send_buffer_size(64 * 1024);
     builder
 }
@@ -40,7 +41,7 @@ pub async fn serve(
     client: impl AsyncRead + AsyncWrite + Unpin,
     sessions: Arc<Semaphore>,
 ) -> anyhow::Result<()> {
-    let handshake = builder(STREAMS as u32).handshake(client);
+    let handshake = builder(STREAMS as u32, H2_STREAM_WINDOW).handshake(client);
     let mut connection = timeout(HEADER, handshake).await??;
     let mut children = JoinSet::new();
     let mut idle = HEADER;
@@ -127,7 +128,6 @@ pub(super) async fn connect<const PADDED: bool>(
         }
         _ => return reject(&mut reply, StatusCode::BAD_GATEWAY),
     };
-    upstream.set_nodelay(true)?;
     let mut accepted = response(StatusCode::OK);
     if PADDED {
         accepted.headers_mut().insert(
@@ -138,7 +138,14 @@ pub(super) async fn connect<const PADDED: bool>(
     let send = reply
         .send_response(accepted, false)
         .map_err(io::Error::other)?;
-    relay::<PADDED>(request.into_body(), send, upstream).await
+    let recv = request.into_body();
+    match upstream {
+        Upstream::Tcp(socket) => relay::<PADDED>(recv, send, socket).await,
+        Upstream::Udp(flow) => {
+            flow.serve_framed_stream(async |socket| relay::<PADDED>(recv, send, socket).await)
+                .await
+        }
+    }
 }
 
 async fn relay<const PADDED: bool>(

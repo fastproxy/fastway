@@ -6,7 +6,7 @@ use base64::{
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
 };
 use bytes::BufMut;
-use quinn::{RecvStream, TransportConfig, rustls::RootCertStore};
+use quinn::{RecvStream, rustls::RootCertStore};
 use tokio::io::AsyncReadExt;
 use xray_transport::{DnsResolver, TransportDialer};
 
@@ -56,7 +56,7 @@ impl Client {
         hello.put_u64(download);
         hello.put_u16(auth_len);
         hello.extend_from_slice(&auth);
-        let mut transport = TransportConfig::default();
+        let mut transport = quic::transport();
         transport.keep_alive_interval(Some(Duration::from_secs(10)));
         Ok(Self {
             server: quic::Server::new(node, roots, b"hysteria", transport)?,

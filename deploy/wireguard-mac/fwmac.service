@@ -1,0 +1,26 @@
+[Unit]
+Description=Fastway WireGuard gateway for Mac
+# fwpi owns ip_forward and installs a catch-all FORWARD rule on startup.
+After=network-online.target fwpi.service
+Requisite=fwpi.service
+PartOf=fwpi.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/etc/fastway-wg-mac
+RuntimeDirectory=fwmac
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ExecStart=/etc/fastway-wg-mac/fwmac.sh up
+ExecStopPost=/etc/fastway-wg-mac/fwmac.sh down
+TimeoutStartSec=45
+ProtectHome=yes
+ProtectSystem=full
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

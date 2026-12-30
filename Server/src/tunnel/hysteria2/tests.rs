@@ -22,6 +22,10 @@ enum Credentials {
 }
 
 fn peers(mode: Credentials) -> Result<(Listener, Endpoint)> {
+    configured_peers(mode, Quic::Default)
+}
+
+fn configured_peers(mode: Credentials, quic: Quic) -> Result<(Listener, Endpoint)> {
     let mut ca = CertificateParams::default();
     ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     let issuer = CertifiedIssuer::self_signed(ca, KeyPair::generate()?)?;
@@ -51,7 +55,7 @@ fn peers(mode: Credentials) -> Result<(Listener, Endpoint)> {
         cert: server.der().clone(),
         key: PrivatePkcs8KeyDer::from(server_key.serialize_der()),
     };
-    let listener = Listener::bind("127.0.0.1:0".parse()?, identity)?;
+    let listener = Listener::bind("127.0.0.1:0".parse()?, identity, quic)?;
     let tls = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_root_certificates(roots);
@@ -258,7 +262,9 @@ async fn forwards_concurrent_fragmented_streams_and_preserves_half_close() -> Re
         for _ in 0..2 {
             let (send, recv) = session.connection.accept_bi().await?;
             streams.spawn(stream(send, recv, async move |_| {
-                TcpStream::connect(loopback).await
+                tokio::net::TcpStream::connect(loopback)
+                    .await
+                    .and_then(Upstream::tcp)
             }));
         }
         while let Some(result) = streams.join_next().await {
@@ -309,8 +315,14 @@ async fn forwards_concurrent_fragmented_streams_and_preserves_half_close() -> Re
 
 #[tokio::test]
 async fn either_leaf_expiry_closes_an_active_session() -> Result<()> {
-    for mode in [Credentials::ShortDevice, Credentials::ShortServer] {
-        let (server, client) = peers(mode)?;
+    let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+    for (expiry, quic) in [
+        (Credentials::ShortServer, Quic::Default),
+        (Credentials::ShortDevice, Quic::Default),
+        (Credentials::ShortServer, Quic::Bbr(Some(tx.clone()))),
+        (Credentials::ShortDevice, Quic::Bbr(Some(tx))),
+    ] {
+        let (server, client) = configured_peers(expiry, quic)?;
         let address = run(server, 3)?;
         let client = timeout(HEADER, login(&client, address)).await??;
         time::pause();
@@ -326,4 +338,38 @@ async fn either_leaf_expiry_closes_an_active_session() -> Result<()> {
         assert!(client.connection.open_bi().await.is_err());
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn bbr_observes_only_authenticated_hysteria_sessions() -> Result<()> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(4);
+    let (expired, client) = configured_peers(Credentials::Expired, Quic::Bbr(Some(tx.clone())))?;
+    let address = run(expired, 8)?;
+    assert!(timeout(HEADER, login(&client, address)).await?.is_err());
+    let (server, client) = configured_peers(Credentials::Valid, Quic::Bbr(Some(tx)))?;
+    let address = run(server, 8)?;
+    timeout(HEADER, async {
+        let invalid = Request::post("https://hysteria/auth").body(())?;
+        let (reply, rejected) = request(&client, address, invalid).await?;
+        assert_eq!(reply.status(), StatusCode::FORBIDDEN);
+        rejected.connection.close(0u32.into(), b"");
+        let user = login(&client, address).await?;
+        let mut reports = Vec::new();
+        loop {
+            if let Ok(line) = rx.try_recv() {
+                assert!(line.starts_with("fastway_quic protocol=hysteria2 cc=bbr "));
+                let done = line.contains(" final=1 ");
+                reports.push(line);
+                if done {
+                    break;
+                }
+                user.connection.close(0u32.into(), b"");
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(reports.len(), 2);
+        assert!(reports[0].contains(" final=0 "));
+        anyhow::Ok(())
+    })
+    .await?
 }

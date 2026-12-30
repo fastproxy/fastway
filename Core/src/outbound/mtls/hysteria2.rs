@@ -36,7 +36,7 @@ mod tests;
 pub(crate) struct Client {
     remote: SocketAddrV4,
     tls: ClientConfig,
-    current: Mutex<Option<Session>>,
+    current: super::datagram::Sessions<Mutex<Option<Session>>>,
     pacing: Pacing,
 }
 
@@ -91,13 +91,14 @@ impl Client {
             network: Some("hysteria2".into()),
             server: node.server.clone(),
             port: node.port,
+            udp: node.udp,
             ..Node::default()
         };
         ensure!(node == &endpoint, "unexpected private Hysteria 2 settings");
         Ok(SocketAddrV4::new(node.server.parse()?, node.port))
     }
 
-    fn new(remote: SocketAddrV4, Identity { ca, cert, key }: Identity) -> Result<Self> {
+    pub(super) fn new(remote: SocketAddrV4, Identity { ca, cert, key }: Identity) -> Result<Self> {
         let mut roots = RootCertStore::empty();
         roots.add(ca)?;
         let mut tls = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
@@ -110,7 +111,7 @@ impl Client {
         Ok(Self {
             remote,
             tls,
-            current: Mutex::default(),
+            current: Default::default(),
             pacing: Pacing::default(),
         })
     }
@@ -149,13 +150,14 @@ impl Client {
 
     async fn session(
         &self,
+        target: &Destination,
         dialer: &Arc<TransportDialer>,
         started: Instant,
         waited: &mut bool,
     ) -> Result<(Arc<Parent>, bool), Failure> {
         let deadline = started + CONNECT;
         let network = Arc::downgrade(dialer);
-        let mut current = timeout_at(deadline, self.current.lock())
+        let mut current = timeout_at(deadline, self.current.for_target(target).lock())
             .await
             .map_err(|_| Failure::Unavailable)?;
         if let Some(session) = &mut *current
@@ -206,6 +208,7 @@ impl Client {
         dialer: &Arc<TransportDialer>,
         waited: &mut bool,
     ) -> Result<BoxStream, Failure> {
+        validate_target(target)?;
         self.open(target, dialer, waited)
             .await
             .map(|(stream, _)| stream)
@@ -217,9 +220,8 @@ impl Client {
         dialer: &Arc<TransportDialer>,
         waited: &mut bool,
     ) -> Result<(BoxStream, bool), Failure> {
-        validate_target(target)?;
         let started = Instant::now();
-        let (parent, reused) = self.session(dialer, started, waited).await?;
+        let (parent, reused) = self.session(target, dialer, started, waited).await?;
         match timeout_at(
             started + CONNECT,
             parent.client.open_tcp(&target.xray_target()),

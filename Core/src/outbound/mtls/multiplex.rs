@@ -19,10 +19,10 @@ use tokio_util::task::AbortOnDropHandle;
 use xray_transport::{DnsResolver, TransportDialer};
 
 use super::{BoxStream, Client, Destination, Failure, Kind, http1};
+use crate::private_transport::{H2_CONNECTION_WINDOW, H2_STREAM_WINDOW};
 
 const STREAMS: usize = 96;
 const PARENTS: usize = 2;
-const GROW_AT: usize = 8;
 const PARENT_IDLE: Duration = Duration::from_secs(60);
 const STREAM_IDLE: Duration = Duration::from_secs(300);
 const CONNECT: Duration = Duration::from_millis(5900);
@@ -49,10 +49,8 @@ enum Plan {
 }
 
 impl Cache {
-    fn least_busy(&self) -> Option<&Arc<Session>> {
-        self.parents
-            .iter()
-            .max_by_key(|s| s.slots.available_permits())
+    fn most_available(&self) -> Option<&Arc<Session>> {
+        self.parents.iter().max_by_key(|s| s.available_streams())
     }
 
     fn auth_failed(
@@ -63,7 +61,7 @@ impl Cache {
         if !self.network.ptr_eq(network) {
             return Err(reason);
         }
-        if let Some(parent) = self.least_busy() {
+        if let Some(parent) = self.most_available() {
             return if reason.unreachable() {
                 parent.lease()
             } else {
@@ -87,10 +85,10 @@ impl Cache {
             };
         }
         self.parents.retain(|session| session.accepting());
-        if let Some(parent) = self.least_busy() {
-            let free = parent.slots.available_permits();
-            if self.parents.is_full() || STREAMS - free < GROW_AT || (!can_start && free > 0) {
-                return parent.lease().map(Plan::Use);
+        if let Some(parent) = self.most_available() {
+            let lease = parent.lease();
+            if lease.is_ok() || self.parents.is_full() {
+                return lease.map(Plan::Use);
             }
         } else {
             if let Some((at, reason)) = self.failed
@@ -113,7 +111,7 @@ impl Cache {
         if self.network.ptr_eq(network) {
             self.legacy_until = None;
             if self.parents.is_full() {
-                return self.least_busy().ok_or(Failure::Unavailable)?.lease();
+                return self.most_available().ok_or(Failure::Unavailable)?.lease();
             }
             self.parents.push(session.clone());
         }
@@ -208,8 +206,8 @@ impl Session {
             .enable_push(false)
             .initial_max_send_streams(STREAMS)
             .max_header_list_size(8192)
-            .initial_window_size(1024 * 1024)
-            .initial_connection_window_size(4 * 1024 * 1024)
+            .initial_window_size(H2_STREAM_WINDOW)
+            .initial_connection_window_size(H2_CONNECTION_WINDOW)
             .max_send_buffer_size(64 * 1024)
             .handshake(socket)
             .await?;
@@ -243,7 +241,17 @@ impl Session {
         }))
     }
 
+    fn available_streams(&self) -> usize {
+        let leased = STREAMS - self.slots.available_permits();
+        STREAMS
+            .min(self.sender.current_max_send_streams())
+            .saturating_sub(leased)
+    }
+
     fn lease(self: &Arc<Self>) -> Result<Lease, Failure> {
+        if self.available_streams() == 0 {
+            return Err(Failure::Unavailable);
+        }
         Ok(Lease {
             _permit: self
                 .slots
@@ -410,13 +418,24 @@ mod tests {
         let (socket, _peer) = duplex(16384);
         let parent = Session::start(socket).await?;
         let mut held = vec![cache.remember(&network, parent.clone())?];
-        for _ in 1..GROW_AT {
+        for _ in 1..STREAMS {
             let Plan::Use(lease) = cache.plan(&network, now, true)? else {
                 panic!()
             };
             held.push(lease);
         }
         assert!(matches!(cache.plan(&network, now, true)?, Plan::Start));
+        assert!(matches!(cache.plan(&network, now, false)?, Plan::Wait));
+        assert!(matches!(
+            cache.auth_failed(&network, Failure::Tcp(Kind::Unreachable)),
+            Err(Failure::Unavailable)
+        ));
+        held.pop();
+        assert!(
+            cache
+                .auth_failed(&network, Failure::Tcp(Kind::Unreachable))
+                .is_ok()
+        );
         assert!(matches!(cache.plan(&network, now, false)?, Plan::Use(_)));
         assert!(matches!(
             cache.plan(&Arc::downgrade(&second), now, true)?,

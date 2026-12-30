@@ -152,6 +152,7 @@ class Engine:
         ready = json.loads(proc.stdout.readline())
         self.control = ready["controlPort"]
         self.proxy = ready["proxyPort"]
+        return proc
 
     def stop(self, proc):
         proc.stdin.close()

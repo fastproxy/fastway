@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 from test_core import Engine, LocalServer, group, node, server, verify
 from test_private_proxy import LOCAL, issue
+from test_udp import associate, frame, udp
 
 
 class Peer(socketserver.BaseRequestHandler):
@@ -264,6 +265,25 @@ class PrivateStandby(unittest.TestCase):
             self.assertNotEqual(engine.reload(self.profile), 204)
         self.profile["proxy-groups"] = [dict(group("AUTO", ["Private"]), **{"empty-fallback": "DIRECT"})]
         self.assertNotEqual(engine.reload(self.profile), 204)
+
+    def test_udp_never_uses_ready_tcp_standbys(self):
+        self.profile["x-fastway-preconnect"] = False
+        self.profile["proxies"][0]["udp"] = True
+        self.restore_primary()
+        self.primary.status = 403
+        engine = self.start()
+        self.assertEqual(engine.status()["standby"]["state"], "ready")
+        for action in ("accept", "reset"):
+            self.primary.action = action
+            control, relay = associate(engine.proxy)
+            with self.subTest(action=action), control, udp() as client:
+                client.sendto(frame(("private-media.test", 443), b"test"), relay)
+                client.settimeout(0.4)
+                with self.assertRaises(socket.timeout):
+                    client.recv(1024)
+                self.assertFalse(self.first.hits or self.second.hits)
+                self.assertEqual(engine.status()["standby"]["activeCount"], 0)
+        self.assertEqual(self.primary.hits, ["CONNECT 192.0.2.1:65535 HTTP/1.1"])
 
     def test_expiry_during_primary_handshake_never_starts_backup(self):
         self.primary.action = "stall"

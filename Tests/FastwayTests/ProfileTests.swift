@@ -34,6 +34,30 @@ struct ProfileTests {
     }
 
     @Test
+    func releasedProfileCanBeReopenedWhileACopyOfItsDescriptorExists() throws {
+        let dir = try temporary()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = ProfileStore(directory: dir)
+        let inherited: Int32
+        do {
+            let owner = try store.lock()
+            defer { withExtendedLifetime(owner) {} }
+            // Simulate the brief interval before an exec closes a copied descriptor.
+            var file = stat()
+            try #require(lstat(dir.appendingPathComponent("session.lock").path, &file) == 0)
+            let descriptor = try #require((0..<getdtablesize()).first { fd in
+                var info = stat()
+                return fstat(fd, &info) == 0 && info.st_ino == file.st_ino && info.st_dev == file.st_dev
+            })
+            inherited = fcntl(descriptor, F_DUPFD_CLOEXEC, 0)
+            try #require(inherited >= 0)
+            #expect(throws: FastwayError.self) { _ = try store.lock() }
+        }
+        defer { close(inherited) }
+        _ = try store.lock()
+    }
+
+    @Test
     func editingAnActiveProfileFromAnotherInstanceShouldFail() async throws {
         let dir = try temporary()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -169,6 +193,28 @@ struct ProfileTests {
     }
 
     @Test
+    func savedSelectionLimitsPreserveThePreviousSet() throws {
+        let dir = try temporary()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = ProfileStore(directory: dir)
+        let locked = try store.lock()
+        try locked.importProfile(data: profile("one"), selectedURL: dir.appendingPathComponent("one.yaml"))
+        let choice = SavedSelection(name: "one", identity: String(repeating: "a", count: 64))
+        let valid = Dictionary(uniqueKeysWithValues: (0..<64).map { ("组\($0)", choice) })
+        try locked.saveSelections(valid)
+        for invalid in [valid.merging(["extra": choice]) { $1 },
+                        [String(repeating: "x", count: 65536): choice]] {
+            do {
+                try locked.saveSelections(invalid)
+                Issue.record("Oversized selection data was accepted")
+            } catch FastwayError.savedSelectionLimit {}
+            #expect(try locked.readSelections() == valid)
+        }
+        try locked.importProfile(data: profile("two"), selectedURL: dir.appendingPathComponent("two.yaml"))
+        #expect(try locked.readSelections().isEmpty)
+    }
+
+    @Test
     func subscriptionEditsRequireLockAndDistinguishEmptyFromUnchanged() async throws {
         let dir = try temporary()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -180,6 +226,7 @@ struct ProfileTests {
         do {
             let lock = try store.lock()
             defer { withExtendedLifetime(lock) {} }
+            try lock.saveSelections(["test": SavedSelection(name: "one", identity: String(repeating: "a", count: 64))])
             do {
                 try await session.setSubscription(address: nil, minutes: 7, provider: saved.name)
                 Issue.record("Subscription edit ran while another instance had the lock.")
@@ -194,6 +241,10 @@ struct ProfileTests {
         let result = try #require(try await session.subscriptionSettings().first)
         #expect(result.address == saved.address)
         #expect(result.refreshMinutes == 8)
+        #expect(session.hasRememberedSelections)
+        try await session.setSubscription(address: "https://example.invalid/other", minutes: 8, provider: saved.name)
+        #expect(!session.hasRememberedSelections)
+        #expect(store.savedSelections.isEmpty)
     }
 
     @Test

@@ -59,7 +59,8 @@ async fn serve_one(
     kind: Transport,
     password: &str,
 ) -> Result<()> {
-    let mut connection = timeout(HEADER, multiplex::builder(1).handshake(socket)).await??;
+    let handshake = multiplex::builder(1, 1024 * 1024).handshake(socket);
+    let mut connection = timeout(HEADER, handshake).await??;
     let (request, mut reply) = timeout(HEADER, connection.accept())
         .await?
         .context("missing HTTP/2 CONNECT")??;

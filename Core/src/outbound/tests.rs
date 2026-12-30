@@ -722,3 +722,27 @@ async fn https_starts_tls_before_sending_credentials_or_destination() -> Result<
     })
     .await?
 }
+
+#[test]
+fn ssr_rejects_unsupported_options_before_dialing() {
+    let mut node = node(8443);
+    node.kind = "ssr".into();
+    node.cipher = Some("aes-256-ctr".into());
+    node.password = Some("test".into());
+    node.protocol = Some("verify_simple".into());
+    node.obfs = Some("plain".into());
+    assert!(Connector::from_node(&node).is_ok());
+
+    node.obfs = Some("http_simple".into());
+    assert!(Connector::from_node(&node).is_ok());
+    node.obfs = Some("unknown".into());
+    assert!(Connector::from_node(&node).is_err());
+    node.obfs = None;
+    node.protocol = Some("auth_sha1_v4".into());
+    assert!(Connector::from_node(&node).is_ok());
+    node.protocol = Some("auth_unknown".into());
+    assert!(Connector::from_node(&node).is_err());
+    node.protocol = None;
+    node.cipher = Some("unsupported".into());
+    assert!(Connector::from_node(&node).is_err());
+}

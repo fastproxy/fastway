@@ -8,17 +8,24 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::State;
-use crate::{outbound::MtlsFailure, private_transport::Transport};
+use crate::{
+    outbound::{Destination, MtlsFailure},
+    private_transport::Transport,
+};
 
-mod benchmark;
+pub(super) mod benchmark;
 mod ranking;
+mod traffic;
 use ranking::{Comparison, Objective};
+pub(crate) use traffic::DownloadWatch;
+pub(super) use traffic::TrafficClass;
 
 const HISTORY: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Policy {
     Profile,
+    Traffic,
     Manual(Transport),
     Automatic(Objective),
 }
@@ -27,6 +34,7 @@ impl Policy {
     fn parse(mode: &str, id: Option<&str>) -> Option<Self> {
         Some(match (mode, id) {
             ("default", None) => Self::Profile,
+            ("traffic", None) => Self::Traffic,
             ("manual", Some(id)) => Self::Manual(Transport::parse(id)?),
             ("smart", None) => Self::Automatic(Objective::Smart),
             ("fastest", None) => Self::Automatic(Objective::Fastest),
@@ -39,6 +47,7 @@ impl Policy {
     fn name(self) -> &'static str {
         match self {
             Self::Profile => "default",
+            Self::Traffic => "traffic",
             Self::Manual(_) => "manual",
             Self::Automatic(Objective::Smart) => "smart",
             Self::Automatic(Objective::Fastest) => "fastest",
@@ -51,8 +60,19 @@ impl Policy {
 #[derive(Clone, Copy)]
 pub(super) struct Choice {
     pub(super) transport: Transport,
-    pub(super) default: bool,
+    pub(super) traffic: Option<TrafficClass>,
+    policy: Policy,
     pub(super) epoch: u64,
+}
+
+impl Choice {
+    pub(super) fn follows_profile(self) -> bool {
+        self.policy == Policy::Profile
+    }
+
+    pub(super) fn by_traffic(self) -> bool {
+        self.policy == Policy::Traffic
+    }
 }
 
 #[derive(Clone, Copy, Default, Serialize)]
@@ -75,6 +95,8 @@ struct Row {
     id: &'static str,
     label: &'static str,
     multiplexed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    udp_port: Option<u16>,
     attempts: u64,
     successes: u64,
     reused: u64,
@@ -83,10 +105,16 @@ struct Row {
 }
 
 impl Row {
-    fn new(transport: Transport) -> Self {
+    fn new(transport: Transport, ports: UdpPorts) -> Self {
         Self {
             id: transport.id(),
             label: transport.label(),
+            udp_port: match transport {
+                Transport::Hy2 => Some(ports.hy2),
+                Transport::WireGuard => ports.wireguard,
+                t if t.listener() == crate::private_transport::Listener::Quic => Some(ports.quic),
+                _ => None,
+            },
             multiplexed: transport.multiplexed(),
             attempts: 0,
             successes: 0,
@@ -103,6 +131,8 @@ pub(crate) struct Snapshot {
     mode: &'static str,
     selected: &'static str,
     negotiated: Option<&'static str>,
+    #[serde(rename = "trafficClass", skip_serializing_if = "Option::is_none")]
+    traffic_class: Option<TrafficClass>,
     running: bool,
     completed: usize,
     total: usize,
@@ -119,12 +149,21 @@ fn failure_code(failure: MtlsFailure) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy)]
+struct UdpPorts {
+    quic: u16,
+    hy2: u16,
+    wireguard: Option<u16>,
+}
+
 struct Session {
-    policy: Policy,
+    ports: UdpPorts,
     choice: Choice,
-    negotiated: Option<Transport>,
+    negotiated: Option<(Transport, Option<TrafficClass>)>,
+    downloads: traffic::Downloads,
     rows: BTreeMap<Transport, Row>,
     running: Option<CancellationToken>,
+    datagram_flows: Option<CancellationToken>,
     completed: usize,
     total: usize,
     comparison: Option<Comparison>,
@@ -133,20 +172,27 @@ struct Session {
 }
 
 impl Session {
-    fn new(policy: Policy, epoch: u64) -> Self {
+    fn new(policy: Policy, epoch: u64, ports: UdpPorts) -> Self {
         Self {
-            policy,
+            ports,
             choice: Choice {
                 transport: match policy {
                     Policy::Manual(transport) => transport,
                     _ => Transport::H2,
                 },
-                default: policy == Policy::Profile,
+                policy,
+                traffic: None,
                 epoch,
             },
             negotiated: None,
-            rows: Transport::ALL.iter().map(|&t| (t, Row::new(t))).collect(),
+            downloads: Default::default(),
+            rows: Transport::ALL
+                .iter()
+                .filter(|&&t| t != Transport::WireGuard || ports.wireguard.is_some())
+                .map(|&t| (t, Row::new(t, ports)))
+                .collect(),
             running: None,
+            datagram_flows: None,
             completed: 0,
             total: 0,
             comparison: None,
@@ -156,12 +202,14 @@ impl Session {
     }
 
     fn refresh(&mut self) {
-        if matches!(self.policy, Policy::Automatic(_)) {
+        if self.choice.by_traffic() {
+            self.downloads.expire();
+        } else if matches!(self.choice.policy, Policy::Automatic(_)) {
             let now = Instant::now();
             if self.expires.is_some_and(|expiry| now >= expiry)
                 || self.hold_until.is_some_and(|end| now >= end)
             {
-                self.select(self.policy);
+                self.select(self.choice.policy);
             }
         }
     }
@@ -170,9 +218,10 @@ impl Session {
         self.refresh();
         Snapshot {
             configured: Transport::H2.id(),
-            mode: self.policy.name(),
+            mode: self.choice.policy.name(),
             selected: self.choice.transport.id(),
-            negotiated: self.negotiated.map(Transport::id),
+            negotiated: self.negotiated.map(|(kind, _)| kind.id()),
+            traffic_class: self.negotiated.and_then(|(_, class)| class),
             running: self.running.is_some(),
             completed: self.completed,
             total: self.total,
@@ -182,7 +231,7 @@ impl Session {
 
     fn select(&mut self, policy: Policy) {
         let current = self.choice.transport;
-        let changed = self.policy != policy;
+        let changed = self.choice.policy != policy;
         let now = Instant::now();
         let expired = self.expires.is_some_and(|end| now >= end);
         if changed || expired {
@@ -190,7 +239,7 @@ impl Session {
             self.expires = None;
         }
         let transport = match policy {
-            Policy::Profile => Transport::H2,
+            Policy::Profile | Policy::Traffic => Transport::H2,
             Policy::Manual(target) => target,
             Policy::Automatic(objective) => {
                 if self.hold_until.is_some_and(|end| now < end) {
@@ -216,13 +265,34 @@ impl Session {
             }
         };
         if changed || current != transport {
-            self.policy = policy;
+            self.stop_datagram_flows();
             self.choice = Choice {
                 transport,
-                default: policy == Policy::Profile,
+                traffic: None,
+                policy,
                 epoch: self.choice.epoch + 1,
             };
             self.negotiated = None;
+            self.downloads = Default::default();
+        }
+    }
+
+    fn choice_for(&mut self, destination: &Destination) -> Choice {
+        self.refresh();
+        if !self.choice.by_traffic() {
+            return self.choice;
+        }
+        let class = self.downloads.classify(destination);
+        Choice {
+            transport: class.transport(),
+            traffic: Some(class),
+            ..self.choice
+        }
+    }
+
+    fn stop_datagram_flows(&mut self) {
+        if let Some(token) = self.datagram_flows.take() {
+            token.cancel();
         }
     }
 
@@ -233,17 +303,48 @@ impl Session {
     }
 }
 
-pub(super) struct Controller(Mutex<Session>);
+pub(super) struct Controller(Arc<Mutex<Session>>);
 
 impl Controller {
-    pub(super) fn new() -> Self {
-        Self(Mutex::new(Session::new(Policy::Profile, 0)))
+    pub(super) fn new(quic: u16, hy2: u16, wireguard: Option<u16>) -> Self {
+        Self(Arc::new(Mutex::new(Session::new(
+            Policy::Profile,
+            0,
+            UdpPorts {
+                quic,
+                hy2,
+                wireguard,
+            },
+        ))))
     }
 
     pub(super) fn choice(&self) -> Choice {
         let mut session = self.0.lock().unwrap();
         session.refresh();
         session.choice
+    }
+
+    pub(super) fn choice_for(&self, destination: &Destination) -> Choice {
+        self.0.lock().unwrap().choice_for(destination)
+    }
+
+    // Route changes invalidate the parent token. Changing only the private
+    // transport must also retire its UDP flows, without touching DIRECT.
+    pub(super) fn datagram_policy(
+        &self,
+        routes: &CancellationToken,
+        destination: &Destination,
+    ) -> (Choice, CancellationToken) {
+        let mut session = self.0.lock().unwrap();
+        let choice = session.choice_for(destination);
+        if let Some(token) = &session.datagram_flows
+            && !token.is_cancelled()
+        {
+            return (choice, token.clone());
+        }
+        let token = routes.child_token();
+        session.datagram_flows = Some(token.clone());
+        (choice, token)
     }
 
     pub(super) fn observe(&self, choice: Choice, result: Result<(Transport, bool), MtlsFailure>) {
@@ -258,7 +359,7 @@ impl Controller {
             Ok((_, reused)) => {
                 row.successes += 1;
                 row.reused += u64::from(reused);
-                session.negotiated = Some(actual);
+                session.negotiated = Some((actual, choice.traffic));
             }
             Err(failure) => row.last_failure = Some(failure_code(failure)),
         }
@@ -267,7 +368,12 @@ impl Controller {
     pub(super) fn network_changed(&self) {
         let mut session = self.0.lock().unwrap();
         session.cancel();
-        *session = Session::new(session.policy, session.choice.epoch + 1);
+        session.stop_datagram_flows();
+        *session = Session::new(
+            session.choice.policy,
+            session.choice.epoch + 1,
+            session.ports,
+        );
     }
 
     fn begin(&self, total: usize) -> Option<(CancellationToken, Snapshot)> {
@@ -302,7 +408,7 @@ impl Controller {
         }
         session.running = None;
         session.comparison = Some(Comparison::new(samples));
-        let policy = session.policy;
+        let policy = session.choice.policy;
         session.select(policy);
     }
 }
@@ -318,14 +424,24 @@ impl State {
         id: Option<&str>,
     ) -> Result<Option<Snapshot>, ()> {
         let policy = Policy::parse(mode, id).ok_or(())?;
-        Ok(self.private.as_ref().map(|controller| {
-            let mut catalog = self.catalog.write().unwrap();
-            let mut session = controller.0.lock().unwrap();
-            session.select(policy);
-            let status = session.snapshot();
-            catalog.sync_private(session.choice);
-            status
-        }))
+        let Some(controller) = &self.private else {
+            return Ok(None);
+        };
+        let mut catalog = self.catalog.write().unwrap();
+        let mut session = controller.0.lock().unwrap();
+        match policy {
+            Policy::Traffic if session.ports.wireguard.is_none() => return Err(()),
+            Policy::Manual(kind) if !session.rows.contains_key(&kind) => return Err(()),
+            _ => {}
+        }
+        session.select(policy);
+        let status = session.snapshot();
+        catalog.sync_private(session.choice);
+        Ok(Some(status))
+    }
+
+    pub(crate) fn private_wireguard(&self) -> bool {
+        self.private_peers.wireguard_port().is_some()
     }
 
     pub(crate) fn compare_private(
@@ -335,6 +451,9 @@ impl State {
         let Some(controller) = &self.private else {
             return Ok(None);
         };
+        if transports.contains(&Transport::WireGuard) && !self.private_wireguard() {
+            return Err(());
+        }
         let (token, snapshot) = controller.begin(transports.len()).ok_or(())?;
         let state = Arc::clone(self);
         tokio::spawn(async move {

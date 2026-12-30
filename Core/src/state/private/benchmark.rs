@@ -65,6 +65,30 @@ async fn destination(state: &State, transport: Transport) -> Result<Destination>
         .ok_or("dns")
 }
 
+pub(in crate::state) async fn node_download(
+    node: &super::super::Entry,
+    egress: &crate::egress::Egress,
+) -> Result<f64> {
+    let tls = connector(RootCertStore::from_iter(
+        webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
+    ))?;
+    let target = Destination::new(HOST, 443).map_err(|_| "destination")?;
+    timeout(DEADLINE, async {
+        let socket = super::super::dial::dial_node(node, &target, egress)
+            .await
+            .ok_or("unavailable")?;
+        download_on(&tls, socket).await
+    })
+    .await
+    .map_err(|_| "timeout")?
+}
+
+async fn download_on(tls: &TlsConnector, socket: BoxStream) -> Result<f64> {
+    let server = ServerName::try_from(HOST).map_err(|_| "https")?;
+    let stream = tls.connect(server, socket).await.map_err(|_| "https")?;
+    exchange(stream, Step::Download, Instant::now()).await
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

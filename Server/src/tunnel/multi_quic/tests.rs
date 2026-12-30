@@ -20,6 +20,14 @@ enum Credentials {
 }
 
 fn peers(kind: Transport, credentials: Credentials) -> Result<(Listener, Endpoint)> {
+    configured_peers(kind, credentials, Quic::Default)
+}
+
+fn configured_peers(
+    kind: Transport,
+    credentials: Credentials,
+    quic: Quic,
+) -> Result<(Listener, Endpoint)> {
     let mut device = CertificateParams::default();
     let mut server = CertificateParams::new(vec!["127.0.0.1".into()])?;
     let soon = SystemTime::now() + Duration::from_secs(15);
@@ -40,7 +48,7 @@ fn peers(kind: Transport, credentials: Credentials) -> Result<(Listener, Endpoin
         cert: server.der().clone(),
         key: PrivatePkcs8KeyDer::from(server_key.serialize_der()),
     };
-    let listener = Listener::bind("127.0.0.1:0".parse()?, identity)?;
+    let listener = Listener::bind("127.0.0.1:0".parse()?, identity, quic)?;
     let tls = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_root_certificates(roots);
@@ -205,7 +213,11 @@ async fn raw_and_http3_forward_real_bytes_and_preserve_half_close() -> Result<()
             session
                 .accept()
                 .await?
-                .serve(async |_| TcpStream::connect(loopback).await)
+                .serve(async |_| {
+                    tokio::net::TcpStream::connect(loopback)
+                        .await
+                        .and_then(Upstream::tcp)
+                })
                 .await?;
             session.connection.closed().await;
             Ok::<_, anyhow::Error>(())
@@ -271,9 +283,15 @@ async fn raw_and_http3_forward_real_bytes_and_preserve_half_close() -> Result<()
 
 #[tokio::test]
 async fn either_certificate_expiry_closes_the_parent_and_its_open_streams() -> Result<()> {
-    for expiry in [Credentials::ShortServer, Credentials::ShortDevice] {
+    let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+    for (expiry, quic) in [
+        (Credentials::ShortServer, Quic::Default),
+        (Credentials::ShortDevice, Quic::Default),
+        (Credentials::ShortServer, Quic::Bbr(Some(tx.clone()))),
+        (Credentials::ShortDevice, Quic::Bbr(Some(tx))),
+    ] {
         let kind = Transport::Tuic;
-        let (server, client) = peers(kind, expiry)?;
+        let (server, client) = configured_peers(kind, expiry, quic)?;
         let address = run(server)?;
         let (connection, _control) = login(&client, address, kind).await?;
         timeout(HEADER, denied(&connection, kind, "127.0.0.1", 443)).await??;
@@ -290,4 +308,136 @@ async fn either_certificate_expiry_closes_the_parent_and_its_open_streams() -> R
         assert!(connection.open_bi().await.is_err());
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn bbr_is_selected_only_for_the_parallel_listener() -> Result<()> {
+    for quic in [Quic::Default, Quic::bbr(false)?] {
+        let bbr = matches!(quic, Quic::Bbr(_));
+        let (server, client) = configured_peers(Transport::H3, Credentials::Valid, quic)?;
+        let address = server.endpoint.local_addr()?;
+        let accept = async {
+            let incoming = server.endpoint.accept().await.context("missing client")?;
+            authenticate(incoming, server.expires).await
+        };
+        let (peer, _client) = timeout(HEADER, async {
+            tokio::try_join!(accept, login(&client, address, Transport::H3))
+        })
+        .await??;
+        let actual = peer.connection.congestion_state().into_any();
+        if bbr {
+            assert!(actual.is::<quinn::congestion::Bbr>());
+        } else {
+            assert!(actual.is::<quinn::congestion::Cubic>());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn bbr_records_short_sessions_and_preserves_denials_when_reports_back_up() -> Result<()> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let mut peers = Vec::new();
+    for kind in protocols() {
+        let (expired, client) =
+            configured_peers(kind, Credentials::Expired, Quic::Bbr(Some(tx.clone())))?;
+        let address = run(expired)?;
+        let result = timeout(HEADER, async {
+            let (connection, _control) = login(&client, address, kind).await?;
+            denied(&connection, kind, "127.0.0.1", 443).await
+        })
+        .await?;
+        assert!(result.is_err());
+        let (server, client) =
+            configured_peers(kind, Credentials::Valid, Quic::Bbr(Some(tx.clone())))?;
+        let address = run(server)?;
+        timeout(HEADER, async {
+            let (connection, _control) = login(&client, address, kind).await?;
+            denied(&connection, kind, "127.0.0.1", 443).await?;
+            connection.close(0u32.into(), b"");
+            let line = loop {
+                if let Ok(line) = rx.try_recv() {
+                    break line;
+                }
+                sleep(Duration::from_millis(5)).await;
+            };
+            assert!(line.starts_with(&format!(
+                "fastway_quic protocol={} cc=bbr final=1 ",
+                kind.id()
+            )));
+            assert!(!line.contains("127.0.0.1"));
+            anyhow::Ok(())
+        })
+        .await??;
+        peers.push((client, address, kind));
+    }
+    tx.try_send("busy".to_owned())?;
+    for (client, address, kind) in peers {
+        timeout(HEADER, async {
+            let (connection, _control) = login(&client, address, kind).await?;
+            denied(&connection, kind, "127.0.0.1", 443).await?;
+            connection.close(0u32.into(), b"");
+            anyhow::Ok(())
+        })
+        .await??;
+    }
+    assert_eq!(rx.try_recv()?, "busy");
+    Ok(())
+}
+
+#[tokio::test]
+async fn counts_stream_payload_only_when_the_lost_data_is_sent_again() -> Result<()> {
+    let kind = Transport::Tuic;
+    let (server, client) = configured_peers(kind, Credentials::Valid, Quic::bbr(false)?)?;
+    let origin = server.endpoint.local_addr()?;
+    let local = client.local_addr()?;
+    let relay = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+    let relay_address = relay.local_addr()?;
+    let (arm, mut armed) = tokio::sync::oneshot::channel::<()>();
+    let (drop_notice, dropped) = tokio::sync::oneshot::channel();
+    let forward = async {
+        let mut buffer = [0; 65536];
+        let mut notice = Some(drop_notice);
+        loop {
+            let (len, from) = relay.recv_from(&mut buffer).await?;
+            let to = if from == origin {
+                if (800..1100).contains(&len) && notice.is_some() && armed.try_recv().is_ok() {
+                    notice.take().unwrap().send(()).unwrap();
+                    continue;
+                }
+                local
+            } else {
+                ensure!(from == local);
+                origin
+            };
+            relay.send_to(&buffer[..len], to).await?;
+        }
+        #[allow(unreachable_code)]
+        Ok::<(), anyhow::Error>(())
+    };
+    let check = async {
+        let accept = async {
+            let incoming = server.endpoint.accept().await.context("missing client")?;
+            authenticate(incoming, server.expires).await
+        };
+        let (peer, (connection, _)) =
+            tokio::try_join!(accept, login(&client, relay_address, kind))?;
+        let (mut request, mut response) = connection.open_bi().await?;
+        request.write_all(b"x").await?;
+        request.finish()?;
+        let (mut send, mut recv) = peer.connection.accept_bi().await?;
+        assert_eq!(recv.read_to_end(1).await?, b"x");
+        assert_eq!(peer.connection.stats().path.retransmitted_stream_bytes, 0);
+        arm.send(()).unwrap();
+        send.write_all(&[42; 800]).await?;
+        send.finish()?;
+        dropped.await?;
+        assert_eq!(response.read_to_end(800).await?, vec![42; 800]);
+        assert_eq!(peer.connection.stats().path.retransmitted_stream_bytes, 800);
+        Ok::<(), anyhow::Error>(())
+    };
+    tokio::select! {
+        r = forward => r,
+        result = timeout(HEADER, check) => result?,
+    }
 }

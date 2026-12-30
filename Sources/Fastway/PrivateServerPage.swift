@@ -6,6 +6,7 @@ extension PrivateTransports.Mode {
         switch self {
         case .default: "默认 H2"
         case .manual: "手动指定"
+        case .traffic: "按流量分流"
         case .smart: "智能选择"
         case .fastest: "极速优先"
         case .latency: "低延迟优先"
@@ -17,6 +18,7 @@ extension PrivateTransports.Mode {
         switch self {
         case .default: "优先使用 H2，保留配置中的备用策略。"
         case .manual: "仅使用所选协议，不启用备用。"
+        case .traffic: "浏览和 AI 走 H2，已识别的视频和下载走 WireGuard。"
         case .smart: "综合吞吐量、延迟和稳定性，不启用备用。"
         case .fastest: "优先选择实测吞吐量高的协议，不启用备用。"
         case .latency: "优先选择首字节响应快的协议，不启用备用。"
@@ -38,11 +40,13 @@ final class PrivateServerPage: NSViewController, NSTableViewDataSource, NSTableV
     private let empty = EmptyState()
     private let dashboard = NSView()
     private let endpoint = UIStyle.caption(size: 13)
-    private let security = UIStyle.row([UIStyle.icon("checkmark.shield.fill"), UIStyle.caption("TLS 1.3 · 双向证书认证 (mTLS)")])
+    private let authentication = UIStyle.caption()
+    private lazy var security = UIStyle.row([UIStyle.icon("checkmark.shield.fill"), authentication])
     private let configured = UIStyle.label(size: 14, weight: .semibold)
     private let selected = UIStyle.label(size: 14, weight: .semibold, color: UIStyle.green)
     private let negotiated = UIStyle.label(size: 14, weight: .semibold)
-    private let reuse = UIStyle.label(size: 14, weight: .semibold)
+    private let detailTitle = UIStyle.caption()
+    private let detail = UIStyle.label(size: 14, weight: .semibold)
     private let selectionTitle = UIStyle.caption()
     private let mode = NSPopUpButton()
     private let transport = NSPopUpButton()
@@ -54,6 +58,7 @@ final class PrivateServerPage: NSViewController, NSTableViewDataSource, NSTableV
     private let order = NSPopUpButton()
     private let history = NSPopUpButton()
     private let progress = UIStyle.caption()
+    private let paired = ActionButton("对比 H2 与 WireGuard", style: .link)
     private let compare = ActionButton("测速所选")
     private let all = ActionButton("全部测速", symbol: "speedometer", style: .primary)
     private let firstColumn = UIStyle.label("协议", size: 12, weight: .medium, color: UIStyle.muted)
@@ -77,7 +82,6 @@ final class PrivateServerPage: NSViewController, NSTableViewDataSource, NSTableV
         UIStyle.pin(empty, in: body)
         UIStyle.pin(dashboard, in: body)
         UIStyle.popup(mode, label: "协议选择方式", target: self, action: #selector(updatePolicy))
-        mode.addItems(withTitles: PrivateTransports.Mode.allCases.map(\.title))
         UIStyle.popup(transport, label: "手动协议", target: self, action: #selector(updatePolicy))
         let controls = UIStyle.row([mode, transport, hint, apply])
         mode.widthAnchor.constraint(equalToConstant: 132).isActive = true
@@ -94,7 +98,18 @@ final class PrivateServerPage: NSViewController, NSTableViewDataSource, NSTableV
         UIStyle.popup(history, label: "历史记录协议", target: self, action: #selector(reloadList))
         order.widthAnchor.constraint(equalToConstant: 130).isActive = true
         history.widthAnchor.constraint(equalToConstant: 184).isActive = true
-        let actions = UIStyle.row([tabs, order, history, NSView(), progress, compare, all])
+        paired.compact = true
+        paired.toolTip = "仅测试 H2 和 WireGuard，约 2.5 MiB。WireGuard 通过隧道解析域名。智能选择会根据实测结果重新评估新连接。"
+        paired.pressed = { [weak self] in
+            guard let self, online, !showingHistory, paired.isEnabled else { return }
+            let pair = PrivateTransports.pair
+            let indexes = items.indices.filter { pair.contains(items[$0].id) }
+            guard indexes.count == pair.count else { return }
+            list.table.selectRowIndexes(IndexSet(indexes), byExtendingSelection: false)
+            list.table.scrollRowToVisible(indexes[0])
+            server?.send(.compare(pair))
+        }
+        let actions = UIStyle.row([tabs, order, history, paired, NSView(), progress, compare, all])
         compare.pressed = { [weak self] in
             guard let self, online, !chosen.isEmpty else { return }
             server?.send(.compare(chosen))
@@ -117,7 +132,7 @@ final class PrivateServerPage: NSViewController, NSTableViewDataSource, NSTableV
     private func statusCard() -> NSView {
         let box = Surface(UIStyle.background, radius: 12)
         let fields = [(UIStyle.caption("配置文件"), configured), (selectionTitle, selected),
-                      (UIStyle.caption("最近协商"), negotiated), (UIStyle.caption("多路复用"), reuse)]
+                      (UIStyle.caption("最近协商"), negotiated), (detailTitle, detail)]
         let bar = UIStyle.row(fields.map { UIStyle.column([$0, $1], spacing: 6) }, spacing: 14)
         bar.distribution = .fillEqually
         UIStyle.pin(bar, in: box, horizontal: 16, vertical: 14)
@@ -157,17 +172,31 @@ final class PrivateServerPage: NSViewController, NSTableViewDataSource, NSTableV
             return
         }
 
+        let route = status.route
+        authentication.stringValue = route.authentication
+        authentication.toolTip = authentication.stringValue
         configured.stringValue = "network: \(status.configured)"
         configured.toolTip = "type: fastway-mtls\n\(configured.stringValue)"
         selectionTitle.stringValue = "新连接 · \(status.mode.title)"
-        selected.stringValue = status.selectedName
+        selected.stringValue = route.label
         selected.toolTip = selected.stringValue
         negotiated.stringValue = status.negotiatedName ?? "等待新连接"
         negotiated.toolTip = "最近一次成功的私人连接 · \(negotiated.stringValue)，不含测速"
-        reuse.stringValue = status.selectedRow?.multiplexed == true ? "支持" : "不支持"
+        if status.mode == .traffic {
+            detailTitle.stringValue = "最近流量类型"
+            detail.stringValue = status.lastTrafficLabel ?? "—"
+        } else {
+            detailTitle.stringValue = "多路复用"
+            detail.stringValue = status.selectedRow?.multiplexed == true ? "支持" : "不支持"
+        }
 
         let menuChanged = transport.itemArray.compactMap { $0.representedObject as? String } != rows.map(\.id)
         if menuChanged || policy == nil {
+            mode.removeAllItems()
+            for option in status.availableModes {
+                mode.addItem(withTitle: option.title)
+                mode.lastItem?.representedObject = option
+            }
             for popup in [transport, history] {
                 popup.removeAllItems()
                 for row in rows {
@@ -181,16 +210,19 @@ final class PrivateServerPage: NSViewController, NSTableViewDataSource, NSTableV
             mode.selectItem(withTitle: status.mode.title)
             transport.selectItem(at: rows.firstIndex { $0.id == status.selected } ?? 0)
         }
-        routingHint = snapshot?.mode == .direct ? "当前为直连模式，所选协议只用于主动测速。" :
-            snapshot?.standby?.state == .active ? "备用线路有活动连接，已有连接不受切换影响。" : nil
+        routingHint = switch snapshot?.mode {
+        case .direct: "当前为直连模式，所选协议只用于主动测速。"
+        case .global: "全局模式跳过直连规则。要让国内和局域网直连，请切换到规则模式。"
+        default: snapshot?.standby?.state == .active ? "备用线路有活动连接，已有连接不受切换影响。" : nil
+        }
         updatePolicy()
         reloadList()
     }
 
     private var draft: PrivateTransports.Policy? {
-        guard PrivateTransports.Mode.allCases.indices.contains(mode.indexOfSelectedItem),
+        guard let option = mode.selectedItem?.representedObject as? PrivateTransports.Mode,
               let id = transport.selectedItem?.representedObject as? String else { return nil }
-        return .init(mode: PrivateTransports.Mode.allCases[mode.indexOfSelectedItem], transport: id)
+        return .init(mode: option, transport: id)
     }
 
     @objc private func updatePolicy() {
@@ -200,10 +232,16 @@ final class PrivateServerPage: NSViewController, NSTableViewDataSource, NSTableV
         mode.isEnabled = online && !busy
         transport.isEnabled = mode.isEnabled
         apply.isEnabled = mode.isEnabled && draft != policy
-        hint.stringValue = draft.protocol == "socks4" ? "仅支持 IPv4 地址，域名连接会失败。" : draft.mode.hint
+        hint.stringValue = switch draft.protocol {
+        case "socks4": "仅支持 IPv4 地址，域名连接会失败。"
+        case "wireguard": "独立密钥，仅支持 IPv4，不启用备用。"
+        default: draft.mode.hint
+        }
         hint.toolTip = hint.stringValue
         let scope = "仅对本次会话的新连接生效。"
         let rule = switch draft.mode {
+        case .manual where draft.protocol == "wireguard": "WireGuard 通过隧道解析域名。"
+        case .traffic: "直连规则不变，无备用。普通连接收满 8 MiB 后，同域名同端口走 WireGuard 10 分钟。"
         case .default, .manual: "切换时已有连接继续使用原协议。"
         default: "依据近 30 分钟内 H2 和其他协议的完整对比结果选择，缺少结果时从 H2 开始。"
         }
@@ -251,7 +289,7 @@ final class PrivateServerPage: NSViewController, NSTableViewDataSource, NSTableV
             list.table.reloadData()
             list.table.allowsMultipleSelection = !showingHistory
             if !showingHistory {
-                let selection = previous.isEmpty ? [status.selected] : previous
+                let selection = previous.isEmpty ? Set(status.activeIDs) : previous
                 let indexes = items.indices.filter { selection.contains(items[$0].id) }
                 list.table.selectRowIndexes(IndexSet(indexes), byExtendingSelection: false)
             }
@@ -269,6 +307,8 @@ final class PrivateServerPage: NSViewController, NSTableViewDataSource, NSTableV
         all.symbolName = status.running ? "stop.fill" : "speedometer"
         all.isEnabled = canAct
         all.toolTip = status.running ? "停止测速，保留已完成的记录" : "经私人服务器测试 \(rows.count) 项，约 \(String(format: "%.2f", Double(rows.count) * 1.25)) MiB"
+        paired.isHidden = showingHistory || status.running || !status.hasPair
+        paired.isEnabled = canAct && !paired.isHidden
         compare.isHidden = status.running
         compare.isEnabled = canAct && !status.running && !ids.isEmpty
         compare.toolTip = "仅测速选中的 \(ids.count) 个协议"
@@ -277,7 +317,8 @@ final class PrivateServerPage: NSViewController, NSTableViewDataSource, NSTableV
             let reuse = PrivateComparison.percentage(row.reused, of: row.successes)
             let failure = row.lastFailure.map { "    ·    最近失败 \(PrivateComparison.failure($0))" } ?? ""
             let counts = row.attempts == 0 ? "暂无实际连接" : "实际连接成功 \(row.successes)/\(row.attempts)（\(success)）    ·    复用率 \(reuse)"
-            activity.stringValue = "\(row.label)    ·    \(counts)" + failure
+            let port = row.udpEndpoint.map { "    ·    \($0)" } ?? ""
+            activity.stringValue = "\(row.label)\(port)    ·    \(counts)" + failure
         } else {
             activity.stringValue = "已选 \(ids.count) 个协议    ·    按住 ⌘ 点选多项，双击协议查看历史。"
         }

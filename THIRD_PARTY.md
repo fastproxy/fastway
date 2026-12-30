@@ -1,21 +1,39 @@
 # Third-party software
 
-The [Fastway license](LICENSE) covers original Fastway material. It does not replace the licenses of dependencies or third-party sources. The following components need particular attention when packaging Fastway.
+[MIT + No Claude 1.0](LICENSE) covers original Fastway material. Each dependency and data file retains its own terms. Fastway does not bundle Mihomo. The optional interoperability and benchmark commands use a separate executable supplied by the tester.
 
-| Component | Used by | License and source |
+## Code and geographic data
+
+| Component | Where it is used | License and source |
 | --- | --- | --- |
-| `ssr-client-rs` 0.1.1 | `fastway-core` | [GPL-3.0-or-later](Core/vendor/ssr-client-rs/LICENSE). The [vendored copy](Core/vendor/ssr-client-rs/README.md) includes local changes. |
-| `socks5-impl` 0.10.3 | `fastway-tunnel` through `tun2proxy` 0.8.7 | [GPL-3.0-or-later](https://crates.io/crates/socks5-impl/0.10.3). See the [locked dependency graph](Tunnel/Cargo.lock). |
-| `xray-rust` | Protocol adapters in `fastway-core` | [MPL-2.0 at the pinned revision](https://github.com/aimalygin/xray-rust/blob/5696d0200062797924f8c469d39d656a34c3bbbf/LICENSE). The [Fastway compatibility crate](Core/vendor/xray-proxy-compat/) wraps the upstream proxy crate. |
+| `ipstack` 1.0.1 | Userspace TCP for the macOS TUN worker | [Apache-2.0](https://crates.io/crates/ipstack/1.0.1) |
+| `etherparse` 0.20.4 | TUN UDP packet parsing and replies | [MIT or Apache-2.0](https://crates.io/crates/etherparse/0.20.4) |
+| `hickory-proto` 0.26.4 | TUN virtual DNS messages | [MIT or Apache-2.0](https://crates.io/crates/hickory-proto/0.26.4) |
+| `shadowsocks-crypto` 0.8.0 | Shared client and gateway stream implementation | [MIT](https://crates.io/crates/shadowsocks-crypto/0.8.0) |
+| `maxminddb` 0.35.0 | Optional local Country.mmdb reader | [ISC](https://crates.io/crates/maxminddb/0.35.0). Supply your own database under its applicable terms. |
+| `xray-rust` | Protocol adapters in the core | [Source at the pinned revision](https://github.com/aimalygin/xray-rust/tree/5696d0200062797924f8c469d39d656a34c3bbbf) including [MPL-2.0](https://www.mozilla.org/en-US/MPL/2.0/) components. The [local compatibility crate](Core/vendor/xray-proxy-compat/) wraps the unmodified upstream proxy crate. |
+| `quinn-proto` | Private gateway | [Source and local changes](Server/vendor/quinn-proto/FASTWAY.md). The gateway notices include both upstream licenses and this change record. |
+| [V2Fly GeoIP](https://github.com/v2fly/geoip) | Unmodified `geoip.dat` in release apps | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). IP geolocation by [DB-IP](https://db-ip.com/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). |
+| [V2Fly domain-list-community](https://github.com/v2fly/domain-list-community) | Unmodified `dlc.dat` named `geosite.dat` | [MIT](https://github.com/v2fly/domain-list-community/blob/20261229055302/LICENSE) |
 
-## Before redistribution
+The app's `Contents/Resources/ThirdParty.txt` lists the locked crates, sources and license texts. `Contents/Resources/Rules/NOTICE.txt` lists the exact data release URLs and SHA-256 hashes. The release app includes both data licenses. Keep these notices with redistributions and make the corresponding source for covered MPL files available to recipients.
 
-[MITNC-1.0 section 2](LICENSE) excludes certain recipients. [GPLv3 sections 5, 6, and 10](https://opensource.org/license/gpl-3.0) cover distribution of combined works, corresponding source, and further restrictions. If the GPL applies to a combined work, the MITNC exclusion conflicts with those requirements. Resolve that conflict before distributing the affected binaries or a bundle containing them. Including this notice alone does not resolve it.
+## ShadowsocksR
 
-The table highlights specific dependencies. For a complete inventory, run the following command for each target you plan to distribute. Check upstream license files and notices as well as the metadata.
+Fastway implements the public SSR stream formats in [Core](Core/src/outbound/ssr.rs) with the [shared record codec](Shared/private_ss.rs). The new cipher dependencies and their selected licenses appear in each binary's notices. For AES-CFB with ticket obfuscation, the client uses the buffered interface from [RustCrypto cfb-mode 0.9.1](https://crates.io/crates/cfb-mode/0.9.1). Some legacy ciphers require the `cipher` 0.4 API, so the build also retains `cfb-mode` 0.8.2. The [kisaseed 0.1.3 manifest](https://docs.rs/crate/kisaseed/0.1.3) offers MIT or Apache-2.0. Its registry package lacks the license text, so the notice generator supplies Apache-2.0.
+
+For protocol comparison and separate loopback tests we used the [early](https://github.com/shadowsocksrr/shadowsocksr/tree/a440a726f6d3a25fe2eeac94786580f462a314a7) and [later](https://github.com/shadowsocksrr/shadowsocksr/tree/b365980a82d7309f4ed368c6bd958ee080cdd37b) Python peers. Their file headers credit clowwindy and breakwa11 under Apache-2.0. Synthetic vectors in the [authentication](Core/src/outbound/ssr/auth/tests.rs), [cipher](Core/src/outbound/ssr/cipher.rs) and [auth chain](Core/src/outbound/ssr/chain/tests.rs) tests were generated with Python, OpenSSL, PyCryptodome and those reference peers. The test adapter uses [Shadowsocks AEAD framing](https://shadowsocks.org/doc/aead.html) and [PyCryptodome](https://www.pycryptodome.org/src/cipher/chacha20_poly1305). The adapter can also serve the original Fastway `verify_simple` and `auth_simple` layouts for the separate `--fastway-legacy` check. The reference implementations, PyCryptodome, and Mihomo run outside Fastway. They are absent from the app and gateway packages.
+
+## Reproducing the checks
 
 ```sh
-for crate in Core Tunnel Server; do
-    (cd "$crate" && cargo metadata --format-version 1 --locked)
-done
+python3 -B scripts/distribution-notices.py --output app-notices.txt
+python3 -B scripts/distribution-notices.py --core --target aarch64-unknown-linux-musl --output core-notices.txt
+python3 -B scripts/distribution-notices.py --gateway --target x86_64-unknown-linux-gnu --output gateway-notices.txt
 ```
+
+Use the actual target triple for each binary. The check traverses normal and build dependencies from locked Cargo metadata with all features enabled. Unknown license identifiers, unreviewed local packages and missing notice texts stop packaging. Review the actual sources, data rights and redistribution terms for your release. Automated checks cannot settle legal questions.
+
+## Earlier versions
+
+Earlier versions linked `ssr-client-rs` and pulled `socks5-impl` through `tun2proxy`. The recipient restrictions in the Fastway license raised a [GPLv3 distribution issue](https://opensource.org/license/gpl-3.0). The current Core, Tunnel and Server builds remove those dependencies. The [historical notice and license](docs/notices/ssr-client-rs/README.md) remain available for previous versions. Rebuild all binaries and the installer together. These changes do not relicense old packages.

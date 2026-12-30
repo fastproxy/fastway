@@ -282,6 +282,11 @@ struct Vmess {
     id: String,
     aid: serde_json::Value,
     scy: String,
+    #[serde(alias = "udp-relay")]
+    udp: Option<bool>,
+    xudp: Option<bool>,
+    #[serde(rename = "packetEncoding", alias = "packet-encoding")]
+    packet_encoding: Option<String>,
     net: String,
     #[serde(rename = "type")]
     header: String,
@@ -315,6 +320,9 @@ fn vmess(json: &str, name: &str) -> Option<Node> {
         if name.is_empty() { &v.ps } else { name },
     )?;
     node.uuid = Some(v.id);
+    node.udp = v.udp;
+    node.xudp = v.xudp;
+    node.packet_encoding = v.packet_encoding;
     node.cipher = Some(v.scy).filter(|s| !s.is_empty());
     if !v.aid.is_null() && v.aid != "" {
         node.alter_id = v.aid.as_str().unwrap_or(&v.aid.to_string()).parse().ok()?;

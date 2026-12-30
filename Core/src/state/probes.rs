@@ -228,6 +228,7 @@ type SharedProbe = OnceCell<Measurement>;
 pub(super) struct ProbePool {
     tls: TlsConnector,
     permits: Semaphore,
+    download: Semaphore,
     flights: SyncMutex<HashMap<(ProbeKey, u64), Weak<SharedProbe>>>,
     jobs: SyncMutex<HashMap<String, Arc<Job>>>,
     pub changed: Arc<Notify>,
@@ -247,6 +248,7 @@ impl ProbePool {
         Ok(Self {
             tls: TlsConnector::from(Arc::new(tls)),
             permits: Semaphore::new(CONCURRENCY),
+            download: Semaphore::new(1),
             flights: SyncMutex::default(),
             jobs: SyncMutex::default(),
             changed: Arc::new(Notify::new()),
@@ -387,6 +389,42 @@ impl Catalog {
 }
 
 impl State {
+    pub async fn download(&self, group: &str, label: &str, id: u64) -> Result<f64> {
+        let _permit = self.probes.download.try_acquire()?;
+        let (node, egress, policy) = {
+            let catalog = self.catalog.read().unwrap();
+            let member = catalog
+                .groups
+                .get(group)
+                .and_then(|group| {
+                    group
+                        .members
+                        .iter()
+                        .find(|m| m.available && m.label == label)
+                })
+                .context("unknown node")?;
+            let super::catalog::Target::Node(key) = &member.target else {
+                anyhow::bail!("choose a single node");
+            };
+            let node = &catalog.nodes[key];
+            ensure!(
+                node.id == id && node.kind != "fastway-mtls",
+                "invalid download test selection"
+            );
+            (
+                node.clone(),
+                catalog.egress.clone(),
+                catalog.route_epoch.clone(),
+            )
+        };
+        tokio::select! {
+            biased;
+            _ = policy.cancelled() => anyhow::bail!("route changed"),
+            result = super::private::benchmark::node_download(&node, &egress) =>
+                result.map_err(anyhow::Error::msg),
+        }
+    }
+
     pub async fn probe(&self, group: &str, node: &str) -> Result<Option<u64>> {
         let key = {
             let catalog = self.catalog.read().unwrap();
@@ -600,7 +638,9 @@ impl State {
                 .enumerate()
                 .filter_map(|(i, c)| {
                     let node = &catalog.probes.entries[&c.key];
-                    node.mux_source.as_ref()?;
+                    node.source
+                        .as_deref()
+                        .filter(|n| MuxConnector::eligible(n))?;
                     Some((i, node.clone()))
                 })
                 .collect::<Vec<_>>();
@@ -611,10 +651,7 @@ impl State {
             .filter_map(|(i, node)| {
                 Some((
                     i,
-                    MuxConnector::new(
-                        node.mux_source.as_deref()?,
-                        Duration::from_millis(best_plain),
-                    )?,
+                    MuxConnector::new(node.source.as_deref()?, Duration::from_millis(best_plain))?,
                 ))
             })
             .take(2);
@@ -759,7 +796,7 @@ impl State {
         let mut socket = if let Some(controller) = &self.private
             && matches!(connector, Connector::FastwayMtls(_))
             && let choice = controller.choice()
-            && !choice.default
+            && !choice.follows_profile()
         {
             self.private_peers
                 .open(choice.transport, &destination, egress, &mut false)

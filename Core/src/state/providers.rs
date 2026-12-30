@@ -40,8 +40,8 @@ pub(super) struct ProviderData {
 }
 
 pub(super) struct Sources {
-    profile_dir: PathBuf,
-    state_dir: PathBuf,
+    pub(super) profile_dir: PathBuf,
+    pub(super) state_dir: PathBuf,
     // Manual updates and timers serialize per provider. A slow subscription
     // cannot hold the catalog lock or delay refreshes from another source.
     refreshes: HashMap<String, Mutex<Deadline>>,
@@ -113,14 +113,14 @@ impl Sources {
 
     async fn load_local(&self, name: &str, source: &Provider) -> Result<ProviderData> {
         if source.kind == "http"
-            && let Ok(data) = read_nodes(name, &self.cache_path(source)?, true).await
+            && let Ok(data) = read_nodes(name, source, &self.cache_path(source)?, true).await
         {
             return Ok(data);
         }
         let path = source
             .source_path(&self.profile_dir)
             .context("missing provider file")?;
-        read_nodes(name, &path, false).await
+        read_nodes(name, source, &path, false).await
     }
 
     fn cache_path(&self, provider: &Provider) -> Result<PathBuf> {
@@ -176,7 +176,13 @@ impl Sources {
             bytes.extend_from_slice(&chunk);
         }
 
-        let data = compile_nodes(name, &bytes, usage, SystemTime::now())?;
+        let data = compile_nodes(
+            name,
+            &bytes,
+            usage,
+            SystemTime::now(),
+            provider.allows_udp(),
+        )?;
         let cache = StagedCache::write(self.cache_path(provider)?, &bytes, usage).await?;
         Ok((data, Some(cache)))
     }
@@ -211,7 +217,7 @@ pub async fn subscription_catalog(
             && source.kind == "http"
             && sources.cache_path(source)? == cache.path
         {
-            read_nodes(name, &cache.temp, true).await?
+            read_nodes(name, source, &cache.temp, true).await?
         } else if let Ok(data) = sources.load_local(name, source).await {
             data
         } else {
@@ -303,7 +309,8 @@ fn defer_uncached_group_checks(
 impl State {
     /// Import validation is offline. Resolve file-backed members relative to
     /// the original profile, leaving HTTP-only names for the first live load.
-    pub async fn check(profile: CompiledProfile, directory: &Path) -> Result<()> {
+    pub async fn check(mut profile: CompiledProfile, directory: &Path) -> Result<()> {
+        profile.bind_rules(directory, None)?;
         let mut providers = BTreeMap::new();
         let mut needs_http = false;
         for (name, source) in &profile.profile.proxy_providers {
@@ -315,7 +322,7 @@ impl State {
                     .context("missing provider path")?;
                 providers.insert(
                     name.clone(),
-                    Arc::new(read_nodes(name, &path, false).await?),
+                    Arc::new(read_nodes(name, source, &path, false).await?),
                 );
             }
         }
@@ -423,7 +430,12 @@ impl State {
     }
 }
 
-async fn read_nodes(name: &str, path: &Path, cached: bool) -> Result<ProviderData> {
+async fn read_nodes(
+    name: &str,
+    source: &Provider,
+    path: &Path,
+    cached: bool,
+) -> Result<ProviderData> {
     let file = tokio::fs::File::open(path).await?;
     let meta = file.metadata().await?;
     ensure!(
@@ -451,7 +463,7 @@ async fn read_nodes(name: &str, path: &Path, cached: bool) -> Result<ProviderDat
     } else {
         None
     };
-    compile_nodes(name, data, usage, meta.modified()?)
+    compile_nodes(name, data, usage, meta.modified()?, source.allows_udp())
 }
 
 fn compile_nodes(
@@ -459,14 +471,18 @@ fn compile_nodes(
     data: &[u8],
     usage: Option<Usage>,
     updated_at: SystemTime,
+    allow_udp: bool,
 ) -> Result<ProviderData> {
-    let list = NodeList::parse(data)?;
+    let mut list = NodeList::parse(data)?;
     let provider: Arc<str> = name.into();
     let mut names = HashSet::new();
     let mut entries = Vec::with_capacity(list.proxies.len());
-    for node in &list.proxies {
+    for node in &mut list.proxies {
         crate::config::validate_name(&node.name)?;
         ensure!(names.insert(&node.name), "duplicate node in subscription");
+        if !allow_udp {
+            node.udp = Some(false);
+        }
         entries.push(Entry::new(node, Some(provider.clone())));
     }
     ensure!(
@@ -490,6 +506,11 @@ pub(super) struct StagedCache {
 
 impl StagedCache {
     async fn write(path: PathBuf, bytes: &[u8], usage: Option<Usage>) -> Result<Self> {
+        let header = serde_json::to_vec(&usage)?;
+        Self::stage(path, &[USAGE_HEADER, &header, b"\n", bytes]).await
+    }
+
+    pub(super) async fn stage(path: PathBuf, parts: &[&[u8]]) -> Result<Self> {
         let temp = path.with_extension(format!("{}.temp", uuid::Uuid::new_v4()));
         let mut file = tokio::fs::OpenOptions::new()
             .mode(0o600)
@@ -499,10 +520,9 @@ impl StagedCache {
             .await
             .context("could not create subscription cache")?;
         let staged = Self { path, temp };
-        file.write_all(USAGE_HEADER).await?;
-        file.write_all(&serde_json::to_vec(&usage)?).await?;
-        file.write_all(b"\n").await?;
-        file.write_all(bytes).await?;
+        for part in parts {
+            file.write_all(part).await?;
+        }
         file.flush().await?;
         Ok(staged)
     }
@@ -570,7 +590,7 @@ mod mtls_tests {
   - {name: Personal, type: fastway-mtls, server: 127.0.0.1, port: 443}
   - {name: Private, type: fastway-mtls, network: hysteria2, server: 127.0.0.1, port: 443}
   - {name: Other, type: http, server: 127.0.0.1, port: 1234}";
-        let provider = compile_nodes("remote", yaml, None, SystemTime::now())?;
+        let provider = compile_nodes("remote", yaml, None, SystemTime::now(), true)?;
         assert!(provider.entries[0].connector.is_none());
         assert!(provider.entries[1].connector.is_none());
         assert!(provider.entries[2].connector.is_some());

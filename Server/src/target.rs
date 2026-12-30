@@ -1,3 +1,4 @@
+use crate::private_udp::{public, valid_domain};
 use std::collections::BTreeMap;
 use std::io::{self, ErrorKind};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
@@ -93,40 +94,19 @@ enum Host<'a> {
 
 impl<'a> Target<'a> {
     pub fn parse(authority: &'a str) -> Option<Self> {
-        let (name, port) = authority.rsplit_once(':')?;
-        let port = match port {
-            "80" => 80,
-            "443" => 443,
-            _ => return None,
-        };
+        Self::parse_for(authority, |port| matches!(port, 80 | 443))
+    }
+
+    pub fn parse_for(authority: &'a str, allowed: impl FnOnce(u16) -> bool) -> Option<Self> {
+        let (name, number) = authority.rsplit_once(':')?;
+        if number.starts_with('0') || !number.as_bytes().first()?.is_ascii_digit() {
+            return None;
+        }
+        let port = number.parse::<u16>().ok().filter(|&port| allowed(port))?;
         let host = if let Ok(address) = name.parse() {
             Host::Address(address)
         } else {
-            let valid_label = |label: &str| {
-                (1..=63).contains(&label.len())
-                    && !label.starts_with('-')
-                    && !label.ends_with('-')
-                    && label
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || c == b'-')
-            };
-            let (_, suffix) = name.rsplit_once('.')?;
-            if name.len() > 253
-                || !name.split('.').all(valid_label)
-                || !suffix.bytes().any(|c| c.is_ascii_alphabetic())
-                || [
-                    "localhost",
-                    "local",
-                    "internal",
-                    "localdomain",
-                    "lan",
-                    "home",
-                    "arpa",
-                    "onion",
-                ]
-                .iter()
-                .any(|blocked| suffix.eq_ignore_ascii_case(blocked))
-            {
+            if !valid_domain(name) {
                 return None;
             }
             Host::Name(name)
@@ -135,15 +115,20 @@ impl<'a> Target<'a> {
     }
 
     pub async fn connect(&self) -> io::Result<TcpStream> {
+        let vetted = self.vetted_addresses().await?;
+        TcpStream::connect(vetted.as_slice()).await
+    }
+
+    pub async fn vetted_addresses(&self) -> io::Result<Vec<SocketAddr>> {
         let port = self.port;
-        let vetted = match self.host {
+        match self.host {
             Host::Address(ip) => {
                 let permit = LOOKUPS.try_acquire().map_err(|_| ErrorKind::WouldBlock)?;
                 spawn_blocking(move || {
                     let _permit = permit;
                     allowed_addresses(vec![SocketAddr::new(ip.into(), port)], &local_addresses()?)
                 })
-                .await??
+                .await?
             }
             Host::Name(name) => {
                 lookup_name(
@@ -151,10 +136,9 @@ impl<'a> Target<'a> {
                     |name, port| Ok((name, port).to_socket_addrs()?.collect()),
                     local_addresses,
                 )
-                .await?
+                .await
             }
-        };
-        TcpStream::connect(vetted.as_slice()).await
+        }
     }
 }
 
@@ -218,25 +202,6 @@ fn allowed_addresses(
         return Err(ErrorKind::PermissionDenied.into());
     }
     Ok(vetted)
-}
-
-fn public(ip: Ipv4Addr) -> bool {
-    !(ip.is_private()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_documentation()
-        || matches!(
-            ip.octets(),
-            [0 | 224..=255, ..]
-                | [100, 64..=127, ..]
-                | [192, 0, 0, _]
-                | [192, 31, 196, _]
-                | [192, 52, 193, _]
-                | [192, 88, 99, _]
-                | [192, 175, 48, _]
-                | [198, 18 | 19, ..]
-                | [168, 63, 129, 16]
-        ))
 }
 
 #[cfg(test)]

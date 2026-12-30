@@ -8,19 +8,19 @@ use anyhow::{Context, Result, bail, ensure};
 use bytes::Bytes;
 use http::{Method, Request, Response, StatusCode, header};
 use quinn::{
-    Connection, Endpoint, Incoming, RecvStream, SendStream, ServerConfig, TransportConfig,
+    Connection, Endpoint, Incoming, RecvStream, SendStream, ServerConfig,
     crypto::rustls::{HandshakeData, QuicServerConfig},
 };
 use rustls::pki_types::CertificateDer;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, join},
-    net::TcpStream,
     sync::Semaphore,
     task::JoinSet,
     time::{Instant, sleep, sleep_until, timeout, timeout_at},
 };
 
-use super::{DIAL, HEADER, IDLE, MAX_HEADER, PARENT_IDLE, Target, relay};
+use super::{DIAL, HEADER, IDLE, MAX_HEADER, PARENT_IDLE, Target, Upstream};
+use crate::quic::Quic;
 use crate::{HANDSHAKE, Identity, admission::Sources, tls_config};
 
 const STREAMS: u32 = 64;
@@ -31,6 +31,7 @@ const MAX_ADDRESS: u64 = 2048;
 const MAX_PADDING: u64 = 4096;
 
 pub struct Listener {
+    quic: Quic,
     endpoint: Endpoint,
     expires: Instant,
 }
@@ -55,12 +56,12 @@ pub(crate) fn deadline(cert: &CertificateDer<'_>) -> Result<Instant> {
 }
 
 impl Listener {
-    pub fn bind(address: SocketAddrV4, identity: Identity) -> Result<Self> {
+    pub fn bind(address: SocketAddrV4, identity: Identity, quic: Quic) -> Result<Self> {
         let expires = deadline(&identity.cert)?;
         let mut tls = tls_config(identity).context("Cannot load server credentials")?;
         tls.alpn_protocols = vec![b"h3".to_vec()];
         tls.max_early_data_size = 0;
-        let mut transport = TransportConfig::default();
+        let mut transport = quic.transport();
         transport
             .max_concurrent_bidi_streams(1u32.into())
             .max_concurrent_uni_streams(4u32.into())
@@ -77,7 +78,11 @@ impl Listener {
             .migration(false);
         let endpoint =
             Endpoint::server(config, address.into()).context("Cannot bind UDP listener")?;
-        Ok(Self { endpoint, expires })
+        Ok(Self {
+            quic,
+            endpoint,
+            expires,
+        })
     }
 
     pub async fn serve(
@@ -97,6 +102,7 @@ impl Listener {
                 continue;
             };
             let sessions = sessions.clone();
+            let quic = self.quic.clone();
             tokio::spawn(async move {
                 let _session = session;
                 let auth = authenticate(incoming, self.expires);
@@ -104,7 +110,12 @@ impl Listener {
                     return;
                 };
                 drop(handshake);
-                authenticated.serve(sessions).await;
+                quic.monitor(
+                    crate::private_transport::Transport::Hy2,
+                    authenticated.connection.clone(),
+                    authenticated.serve(sessions),
+                )
+                .await;
             });
         }
         Ok(())
@@ -252,7 +263,7 @@ async fn address(reader: &mut (impl AsyncRead + Unpin)) -> io::Result<String> {
 async fn stream(
     mut send: SendStream,
     mut recv: RecvStream,
-    dial: impl AsyncFnOnce(Target<'_>) -> io::Result<TcpStream>,
+    dial: impl AsyncFnOnce(Target<'_>) -> io::Result<Upstream>,
 ) -> Result<()> {
     let address = timeout(HEADER, address(&mut recv)).await?;
     let Some(target) = address.as_deref().ok().and_then(Target::parse) else {
@@ -266,9 +277,8 @@ async fn stream(
     let Ok(Ok(upstream)) = dial else {
         return deny(send).await;
     };
-    upstream.set_nodelay(true)?;
     timeout(HEADER, send.write_all(&[0, 0, 0])).await??;
-    Ok(relay(join(recv, send), upstream).await?)
+    Ok(upstream.pipe(join(recv, send)).await?)
 }
 
 async fn deny(mut send: SendStream) -> Result<()> {

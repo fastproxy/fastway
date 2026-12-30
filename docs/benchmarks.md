@@ -51,7 +51,7 @@ python3 -B Tests/Integration/measure.py "$samples"
 On macOS, use the same sample directory for the Swift decoder.
 
 ```sh
-swiftc -swift-version 6 -O -parse-as-library Sources/FastwayCore/*.swift \
+swiftc -swift-version 6 -package-name Fastway -O -parse-as-library Sources/FastwayCore/*.swift \
     Tests/Integration/SnapshotBenchmark.swift -o "$samples/decode"
 "$samples/decode" "$samples"
 ```
@@ -63,6 +63,89 @@ python3 -B scripts/verify-core.py "$FASTWAY_CORE_EXECUTABLE" --benchmark
 ```
 
 The [relay test](../scripts/verify-core.py) alternates direct TCP and SOCKS5 over loopback. Each path transfers 128 MiB five times. It reports median Gbit/s and fails on a short read. Use `--relay-buffer-kib` to compare buffer sizes on the buffered path. On Linux, direct SOCKS5 connections can use [splice](../Core/src/splice.rs) instead. An encrypted remote proxy does different work.
+
+## Routing and application UDP
+
+Use [measure_rules.py](../Tests/Integration/measure_rules.py) and [measure_compat.py](../Tests/Integration/measure_compat.py) for the same workload on two revisions. Set `OLD_CORE` and `NEW_CORE` to the release executables. The UDP comparison uses an independently installed `MIHOMO` executable as its third process. All three use temporary directories and synthetic loopback peers.
+
+```sh
+python3 -B Tests/Integration/measure_rules.py "$OLD_CORE" "$NEW_CORE" --rounds 12 --setups 40
+python3 -B Tests/Integration/measure_compat.py "$OLD_CORE" "$NEW_CORE" "$MIHOMO" \
+    --rounds 12 --mib 128 --setups 40 --packets 120
+python3 -B Tests/Integration/verify_udp_interop.py "$NEW_CORE" "$MIHOMO" --tls
+```
+
+Discard round zero. Compare the median and range of the per-round medians. Check the successful request counts, errors, and returned bytes before comparing times. The rule test expects a tagged CONNECT response from the selected node. It compares a catch-all and 20,000 ordered suffixes. Add `--baseline-rules` to include the earlier release in the indexed list and 11-process-rule tests. Rule matching happens on new flows. Process lookup cost depends on the host and its open sockets.
+
+The relay test checks the destination and payload at a synthetic SOCKS5 node. Add `--baseline-udp` to test UDP on a baseline that supports SOCKS5 UDP ASSOCIATE. A UDP sample times a 1,200-byte echo through both local hops. The Python peers contribute to the result. The separate interoperability test checks 17 configurations with the peer running and again with it stopped. `--tls` uses OpenSSL 3 and a Cargo test build to trust a temporary certificate for 11 additional TLS and QUIC configurations. In a guest without Cargo, use `--tls-test-bin PATH` in place of `--tls` and supply the Core test executable for that guest. No test changes the system trust store or enables TUN. None measures your provider's bandwidth.
+
+The stock Mihomo listeners forward the last hop through an authenticated IPv4 loopback fixture. On macOS and Linux, Mihomo's loop detector sometimes rejected a local TCP source port that matched one of its own UDP ports. On macOS a dual-stack wildcard socket also sometimes received the same port number as a bound IPv4 socket, and the reply reached the other socket. The fixture checks the destination, sends real UDP packets and verifies the reply source. It changes only the test peer's exit. Use `--mihomo-direct` to exercise the original path. The sing-box checks keep their original path. Timeouts are unchanged and case payloads are never retried.
+
+For a second reference, point `SING_BOX` at a local sing-box executable with QUIC support (tested with v1.12.14, `with_quic`). This runs the same 17 cases online and offline and nine TLS/QUIC cases. The two TUIC 4 token cases are explicitly skipped here. Use the Mihomo run above to cover them.
+
+```sh
+python3 -B Tests/Integration/verify_udp_interop.py "$NEW_CORE" "$SING_BOX" --reference sing-box --tls
+```
+
+For a local import with 11 process rules and a country rule, run [measure_migration.py](../Tests/Integration/measure_migration.py) against the core inside the release app with bundled GeoIP data.
+
+```sh
+python3 -B Tests/Integration/measure_migration.py "$OLD_CORE" "$NEW_CORE" --rounds 30 --count 40
+```
+
+Each pass starts a new process and checks 40 replies from the selected loopback proxy. Compare the same single-rule profile on both revisions. The migration profile also exercises a country lookup after 11 process misses, then checks the first and following UDP packets separately. Use `--baseline-migration` to run it on both builds when both have the required rules and geodata. The IP in CONNECT is a label for the mock proxy. Discard round zero. Report the time to the ready message and the RSS in KiB from `ps` after the TCP requests. RSS includes shared resident pages.
+
+## Public SSR
+
+Run [the independent peer check](../Tests/Integration/verify_ssr_interop.py) with the external test prerequisites listed in that file. Run it from the repository root with synthetic profiles only. The reference servers run as child processes bound to loopback. A full pass covers 2,352 combinations. The [test adapter](../Tests/Integration/ssr_matrix_peer.py) adds AEAD record handling for nonstandard combinations and fastauth handling to a legacy Python peer. Run `--fastway-legacy` separately for 336 combinations of the two historical Fastway simple formats, 28 ciphers and 6 obfuscation modes. The adapter provides the old simple frames. Use `--parameters` separately for 18 additional user, interval, host list and custom header cases. Check that the reference libraries include IDEA, SEED and the other ciphers under test. Use the same peer paths and parameters for both benchmark revisions.
+
+The command below runs one case at a time. For a concurrency check, call `exchange` from worker threads in one Python process. It takes a lock while setting up the listeners so another case cannot claim the port reserved for the child process. The lock is released before SOCKS negotiation and data transfer. Separate Python processes do not share this lock.
+
+```sh
+export FASTWAY_CORE_EXECUTABLE="$NEW_CORE"
+python3 -B Tests/Integration/verify_ssr_interop.py --legacy "$EARLY" --modern "$MODERN" --mihomo "$MIHOMO" --matrix
+python3 -B Tests/Integration/verify_ssr_interop.py --legacy "$EARLY" --modern "$MODERN" --mihomo "$MIHOMO" --parameters
+python3 -B Tests/Integration/verify_ssr_interop.py --legacy "$EARLY" --modern "$MODERN" --mihomo "$MIHOMO" --fastway-legacy
+python3 -B Tests/Integration/measure_ssr.py "$OLD_CORE" "$NEW_CORE" \
+    --legacy "$EARLY" --modern "$MODERN" --mihomo "$MIHOMO" --rounds 12 --setups 20 --mib 4
+```
+
+Use a shared mode that both clients can actually reach. The default cases exercise plain origin with no encryption, AES-128-CFB and AES-256-GCM. Each round checks the connection chain, a 32-byte echo on new connections, and exact payloads in both directions. Discard round zero and report errors separately. The external Python or Mihomo listener and the test driver's copying cost contribute to throughput.
+
+For repeated authentication, first check the default reference limit of 64 client identities. Some older clients use a fresh identity for every connection. If that limit interrupts the comparison, record the error and repeat with `--peer-clients 512` on the isolated test server. Both revisions share that limit and the same test fixture. This flag does not change Fastway's behavior.
+
+If the local responder saturates a CPU core, record a second comparison with [simultaneous downloads](../Tests/Integration/measure_ssr_pair.py). Both releases start together with independent reference processes. They exchange peers every round. Each side checks the selected route and the exact bytes received. This also measures contention for local resources, so keep the sequential results alongside it.
+
+```sh
+python3 -B Tests/Integration/measure_ssr_pair.py "$OLD_CORE" "$NEW_CORE" \
+    --legacy "$EARLY" --modern "$MODERN" --mihomo "$MIHOMO" \
+    --sessions 24 --rounds 8 --mib 16
+```
+
+The defaults cover `none/auth_aes128_md5/plain` and `aes-256-ctr/auth_aes128_sha1/plain`. Use `--case cipher/protocol/obfs` for another combination. Exclude round zero from every session. Report the median within each session, the paired change between releases, the start skew and all errors. A run using the same executable on both sides measures variation in the fixture.
+
+## Private gateway UDP and rolling upgrades
+
+Only run these tests in a disposable Linux guest with **no network device except loopback**. Provision Python, OpenSSL 3, h2 4.3.0, iproute2 and the [test dependencies](../AGENTS.md#verify-the-change) before disconnecting it. Put one synthetic public IPv4 in the guest hosts file under both `private-gateway.test` and `private-gateway.test.`. Route its /32 locally to `lo` without assigning it to an interface. Map `closed-gateway.test` to `127.0.0.1` and `mixed-gateway.test` to both addresses, with and without trailing dots. In a glibc guest, set [`multi on`](https://man7.org/linux/man-pages/man5/host.conf.5.html) in the guest's `/etc/host.conf` so the test sees both entries. Use an address reserved for the duration of the isolated test. The scripts require a local route and check that only `lo` exists. Keep the gateway's normal destination policy enabled. The unprivileged test user must be able to bind TCP and UDP port 443 on that address inside this guest.
+
+```sh
+export FASTWAY_CORE_EXECUTABLE="$NEW_CORE" FASTWAY_SERVER_EXECUTABLE="$NEW_SERVER"
+python3 -B Tests/Integration/verify_private_udp.py
+python3 -B Tests/Integration/verify_private_quic_loss.py
+python3 -B Tests/Integration/measure_gateway.py "$OLD_CORE" "$OLD_SERVER" "$NEW_CORE" "$NEW_SERVER" --rolling
+python3 -B Tests/Integration/measure_gateway.py "$OLD_CORE" "$OLD_SERVER" "$NEW_CORE" "$NEW_SERVER" \
+    --sessions 12 --rounds 8 --setups 20 --packets 100 --mib 4
+```
+
+The [QUIC loss test](../Tests/Integration/verify_private_quic_loss.py) runs against the new client and server. After the handshake, the loopback fixture forwards all outer datagrams, then drops every 100th and then every 20th in each direction. For each stage and each of five private QUIC transports it checks 128 distinct 2 KiB application echoes, the original route, source and byte counts. It does not retry application messages or modify the host network. This checks delivery under periodic loss. It does not measure latency.
+
+The rolling test uses build 32 as the older peer. For each of 21 pins it verifies TCP before and after a UDP attempt with only one end upgraded. The ordinary comparison alternates pairs of matching binaries. Each session starts fresh processes and alternates which revision starts first. Check the actual private transport and both directions of a transfer. By default, both peers finish all TCP measurements on a transport before the new pair measures UDP. Report the first datagram on a new association separately from subsequent 1,200-byte echoes. Discard round zero in each session. Compare on one CPU architecture with the same guest configuration, allowing any builds to finish first.
+
+Build 34 keeps separate connections for application TCP and UDP on private H2 and QUIC transports. The verification script checks the first connection and subsequent reuse for each traffic type. The first UDP destination includes a separate authentication handshake. QUIC streams sharing one connection can have correlated throughput. Include multiple independent sessions, then repeat with identical binaries on both sides to measure variation. Use `--tcp-only` to leave UDP disabled at both ends. Use `--interleave-udp` for a separate run where the second pair also handles UDP between successive TCP rounds. That run measures a mixed workload.
+
+## TUN packet worker
+
+On macOS, run `(cd Tunnel && cargo run --release --locked --example measure_packets)`. A Unix datagram pair preserves IP packet boundaries and a local peer checks the original addresses, virtual DNS name and payload. The test discards 64 warm-up replies, then reports the median and 95th percentile in microseconds for 1,024 queries or 1,200-byte echoes per transport. It times the packet worker and test peers together, without administrator access, a system tunnel or an upstream proxy.
 
 ## Private gateway connection reuse
 
@@ -79,6 +162,36 @@ NEW_CORE="$PWD/Core/target/release/fastway-core"
 ```
 
 Each round alternates client order, opens a new target and checks the CONNECT destination and four echoed bytes. The first round includes cold startup. `dial_ms` ends when the proxy confirms CONNECT. `total_ms` includes the echo. `transports` counts cumulative client connections to the loopback link. The link delays bytes in each direction by half the requested round trip. The local TCP handshake, DNS and remote server processing do not incur simulated delay. Compare with `--rtt-ms 0` to isolate local costs. These numbers cannot predict internet throughput or blocking.
+
+## Concurrent private H2 tunnels
+
+The updated pool keeps using an authenticated connection while it has room. The previous pool could start a second gateway handshake with eight tunnels open. Both release builds include the same local 0.3.1 changes on `18813d8`. The source fingerprints are `af61da641542` before and `cf09cb05ddc0` after. Run `shasum -a 256` on the 211 input files under `Core`, `Server` and `Shared` using repository-relative paths. Sort the output lines by byte value, hash them with SHA-256 and take the first 12 digits.
+
+Point `H2_BEFORE` and `H2_AFTER` to the two H2-capable release clients. Use the Python environment above and run from the repository root.
+
+```sh
+for rtt in 40 120; do
+  for n in 7 8 12 24; do
+    .build/h2-tests/bin/python -B Tests/Integration/measure_private.py \
+      "$H2_BEFORE" "$H2_AFTER" --burst "$n" --rtt-ms "$rtt" --rounds 7 || exit 1
+  done
+done
+```
+
+Each round starts a fresh core for each build and alternates their order. One tunnel stays open after its echo. The clock runs from releasing the concurrent requests to receiving the last 1 KiB echo from distinct synthetic targets. All 1,428 timed tunnels and 112 warmups passed the destination, H2 negotiation and payload checks with zero errors. The delay applies only to data after TCP setup. Times are medians in milliseconds with the full range. Savings are medians of paired percentages.
+
+| RTT | New tunnels | Previous H2 | Updated H2 | Saved | Faster rounds |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 40 ms | 7 | 109.66 (99.55–122.57) | 112.85 (106.13–126.82) | −3.5% | 1/7 |
+| 40 ms | 8 | 157.19 (113.52–162.95) | 116.07 (107.28–130.67) | 18.9% | 6/7 |
+| 40 ms | 12 | 162.78 (149.19–175.66) | 116.16 (110.95–120.57) | 28.6% | 7/7 |
+| 40 ms | 24 | 163.57 (154.89–178.64) | 128.06 (115.58–137.49) | 22.8% | 7/7 |
+| 120 ms | 7 | 276.73 (268.84–292.63) | 274.49 (265.65–281.20) | 1.6% | 4/7 |
+| 120 ms | 8 | 284.82 (271.30–426.73) | 273.90 (263.92–281.01) | 6.5% | 6/7 |
+| 120 ms | 12 | 407.32 (401.78–414.11) | 274.91 (257.53–289.39) | 32.4% | 7/7 |
+| 120 ms | 24 | 407.27 (397.30–419.78) | 286.41 (259.92–295.85) | 29.5% | 7/7 |
+
+With seven new tunnels both builds used one gateway connection. With eight, the previous pool opened a second connection in five rounds at 40 ms and three at 120 ms, depending on whether it could acquire the setup lock. With 12 or 24, it opened two every time. The updated pool used one throughout. The [Chrome follow-up](private-browser-study.md#private-h2-follow-up) includes TCP setup, concurrent loads, uploads, downloads and traffic measurements.
 
 ## Optional live HTTPS measurements
 

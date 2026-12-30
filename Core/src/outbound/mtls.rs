@@ -1,3 +1,4 @@
+mod datagram;
 mod encrypted;
 mod extended_http;
 pub(super) mod hysteria2;
@@ -5,6 +6,7 @@ mod legacy;
 mod multi_quic;
 mod multi_tcp;
 mod peers;
+mod wireguard;
 pub(crate) use peers::PrivatePeers;
 pub(super) mod multiplex;
 mod pacing;
@@ -85,7 +87,7 @@ pub(crate) struct Client {
     server_name: ServerName<'static>,
     tls: Arc<ClientConfig>,
     pinned: Option<Transport>,
-    pool: Option<Box<multiplex::Pool>>,
+    pool: Option<Box<datagram::Sessions<multiplex::Pool>>>,
     pacing: pacing::Pacing,
 }
 
@@ -139,10 +141,10 @@ impl Client {
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_root_certificates(roots)
             .with_client_auth_cert(vec![cert], key.into())?;
+        config.resumption = rustls::client::Resumption::disabled();
+        config.enable_early_data = false;
         if let Some(kind) = pinned {
             config.alpn_protocols = vec![kind.alpn().to_vec()];
-            config.resumption = rustls::client::Resumption::disabled();
-            config.enable_early_data = false;
         } else {
             config.alpn_protocols = vec![b"http/1.1".to_vec()];
             if multiplex {
@@ -168,8 +170,21 @@ impl Client {
         waited: &mut bool,
     ) -> Result<BoxStream, Failure> {
         validate_target(target)?;
+        self.open_stream(target, dialer, resolver, auth_budget, waited)
+            .await
+    }
+
+    async fn open_stream(
+        &self,
+        target: &Destination,
+        dialer: &Arc<TransportDialer>,
+        resolver: &dyn DnsResolver,
+        auth_budget: Option<Duration>,
+        waited: &mut bool,
+    ) -> Result<BoxStream, Failure> {
         if let Some(pool) = &self.pool {
             return pool
+                .for_target(target)
                 .open(self, target, dialer, resolver, auth_budget, waited)
                 .await;
         }
@@ -216,23 +231,21 @@ impl Client {
                         _ => Kind::Rejected,
                     })
                 })?;
-            let (config, auth) = if self.pinned.is_some() {
-                let mut config = self.tls.as_ref().clone();
-                let auth = Arc::new(peers::ClientAuth::new(
-                    config.client_auth_cert_resolver.clone(),
-                ));
-                config.client_auth_cert_resolver = auth.clone();
-                (Arc::new(config), Some(auth))
-            } else {
-                (self.tls.clone(), None)
-            };
-            let tls = TlsConnector::from(config).connect(self.server_name.clone(), socket);
+            let mut config = self.tls.as_ref().clone();
+            let auth = Arc::new(peers::ClientAuth::new(
+                config.client_auth_cert_resolver.clone(),
+            ));
+            config.client_auth_cert_resolver = auth.clone();
+            let tls =
+                TlsConnector::from(Arc::new(config)).connect(self.server_name.clone(), socket);
             let client = timeout_at(end, tls)
                 .await
                 .map_err(|_| Failure::Tls(elapsed))?
                 .map_err(|e| Failure::Tls(Kind::transport(e.kind())))?;
-            if let (Some(kind), Some(auth)) = (self.pinned, auth)
-                && (!auth.selected() || client.get_ref().1.alpn_protocol() != Some(kind.alpn()))
+            if !auth.selected()
+                || self
+                    .pinned
+                    .is_some_and(|kind| client.get_ref().1.alpn_protocol() != Some(kind.alpn()))
             {
                 return Err(Failure::Tls(Kind::Rejected));
             }
@@ -291,7 +304,7 @@ fn credential(dir: &Path, name: &str) -> Result<File> {
             && meta.uid() == unsafe { libc::geteuid() },
         "unsafe credential"
     );
-    if name == "client.key" {
+    if matches!(name, "client.key" | "wireguard.key" | "wireguard.json") {
         ensure!(
             meta.nlink() == 1 && matches!(meta.mode() & 0o7777, 0o400 | 0o600),
             "unsafe key"

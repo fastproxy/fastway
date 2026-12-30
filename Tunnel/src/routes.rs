@@ -1,4 +1,5 @@
-use std::{io, process::Command, time::Duration};
+use super::TunnelExit;
+use std::{process::Command, time::Duration};
 
 const CAPTURE: [(&str, &str); 4] = [
     ("-inet", "0.0.0.0/1"),
@@ -7,28 +8,27 @@ const CAPTURE: [(&str, &str); 4] = [
     ("-inet6", "8000::/1"),
 ];
 
-pub fn install(interface: &str) -> io::Result<()> {
+pub fn install(interface: &str) -> Result<(), TunnelExit> {
     for (family, prefix) in CAPTURE {
-        super::service::route(&["add", family, "-net", prefix, "-interface", interface])?;
+        super::service::route(&["add", family, "-net", prefix, "-interface", interface])
+            .map_err(|_| TunnelExit::RouteInstall)?;
     }
     verify(interface)
 }
 
-fn verify(interface: &str) -> io::Result<()> {
+fn verify(interface: &str) -> Result<(), TunnelExit> {
     let output = Command::new("/usr/sbin/netstat")
         .env_clear()
         .arg("-rn")
-        .output()?;
+        .output()
+        .map_err(|_| TunnelExit::RouteRead)?;
     if !output.status.success() || !output.stderr.is_empty() {
-        return Err(io::Error::other(format!(
-            "route readback failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
+        return Err(TunnelExit::RouteRead);
     }
     check_table(&String::from_utf8_lossy(&output.stdout), interface)
 }
 
-fn check_table(table: &str, interface: &str) -> io::Result<()> {
+fn check_table(table: &str, interface: &str) -> Result<(), TunnelExit> {
     let mut found = [false; CAPTURE.len()];
     for line in table.lines() {
         let mut fields = line.split_whitespace();
@@ -47,35 +47,24 @@ fn check_table(table: &str, interface: &str) -> io::Result<()> {
             continue;
         }
         if flags.contains(['R', 'B']) || fields.next() != Some(interface) {
-            return Err(io::Error::other(format!(
-                "{} is not routed to {interface}",
-                CAPTURE[index].1
-            )));
+            return Err(TunnelExit::RouteConflict);
         }
         found[index] = true;
     }
-    if let Some(i) = found.iter().position(|ok| !ok) {
-        return Err(io::Error::other(format!(
-            "missing {} route on {interface}",
-            CAPTURE[i].1
-        )));
+    if found.contains(&false) {
+        return Err(TunnelExit::RouteMissing);
     }
     Ok(())
 }
 
-pub async fn monitor(interface: String, stop: fastway_tunnel::CancellationToken) {
+pub async fn monitor(interface: String) -> TunnelExit {
     loop {
-        tokio::select! {
-            _ = stop.cancelled() => return,
-            _ = tokio::time::sleep(Duration::from_secs(10)) => {}
-        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
         let name = interface.clone();
-        let checked = tokio::task::spawn_blocking(move || verify(&name)).await;
-        if !matches!(checked, Ok(Ok(()))) {
-            // Closing the device and the dynamic store also withdraws DNS.
-            eprintln!("Tunnel route verification failed: {checked:?}");
-            stop.cancel();
-            return;
+        match tokio::task::spawn_blocking(move || verify(&name)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(cause)) => return cause,
+            Err(_) => return TunnelExit::RouteRead,
         }
     }
 }
@@ -102,13 +91,16 @@ default 192.0.2.1 UGScg en0
         )
         .unwrap();
         for line in TABLE.lines().skip(2) {
-            assert!(check_table(&TABLE.replace(line, ""), "utun7").is_err());
-            assert!(
+            assert_eq!(
+                check_table(&TABLE.replace(line, ""), "utun7"),
+                Err(TunnelExit::RouteMissing)
+            );
+            assert_eq!(
                 check_table(
                     &TABLE.replace(line, &line.replace("utun7", "utun17")),
                     "utun7"
-                )
-                .is_err()
+                ),
+                Err(TunnelExit::RouteConflict)
             );
         }
     }

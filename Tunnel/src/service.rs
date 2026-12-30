@@ -1,5 +1,6 @@
 //! Socket-activated macOS service. The privileged supervisor owns the scoped
 //! routes; the packet worker drops to the authenticated user's uid and gid.
+use super::TunnelExit;
 use std::{
     ffi::CString,
     io::{self, Read, Write},
@@ -12,7 +13,7 @@ use std::{
             net::{UnixListener, UnixStream},
         },
     },
-    process::{Command, Stdio},
+    process::{Command, ExitCode, Output, Stdio},
     time::Duration,
 };
 
@@ -192,6 +193,19 @@ impl Drop for Gateway {
     }
 }
 
+fn install_gateways() -> Result<(Gateway, Option<Gateway>), TunnelExit> {
+    let mut v4 =
+        Gateway::discover("-inet", "0.0.0.0/0").map_err(|_| TunnelExit::GatewayUnavailable)?;
+    let mut v6 = Gateway::discover("-inet6", "::/0")
+        .ok()
+        .filter(|gw| gw.iface == v4.iface);
+    v4.install().map_err(|_| TunnelExit::RouteInstall)?;
+    if let Some(gw) = &mut v6 {
+        gw.install().map_err(|_| TunnelExit::RouteInstall)?;
+    }
+    Ok((v4, v6))
+}
+
 fn handle(stream: &mut UnixStream, owner: u32) -> io::Result<()> {
     let (uid, gid) = credentials(stream)?;
     if uid != owner || uid == 0 || gid == 0 || std::fs::metadata("/dev/console")?.uid() != uid {
@@ -201,7 +215,7 @@ fn handle(stream: &mut UnixStream, owner: u32) -> io::Result<()> {
     let mut request = [0; 10];
     stream.read_exact(&mut request)?;
     if request == [0; 10] {
-        return stream.write_all(b"fastway-tun/1");
+        return stream.write_all(b"fastway-tun/2");
     }
     let pid = i32::from_be_bytes(request[..4].try_into().unwrap());
     let port = u16::from_be_bytes(request[4..6].try_into().unwrap());
@@ -236,14 +250,10 @@ fn handle(stream: &mut UnixStream, owner: u32) -> io::Result<()> {
             "proxy port does not belong to the session engine",
         ));
     }
-    let mut v4 = Gateway::discover("-inet", "0.0.0.0/0")?;
-    let mut v6 = Gateway::discover("-inet6", "::/0")
-        .ok()
-        .filter(|gw| gw.iface == v4.iface);
-    v4.install()?;
-    if let Some(gw) = &mut v6 {
-        gw.install()?;
-    }
+    let (v4, v6) = match install_gateways() {
+        Ok(gateways) => gateways,
+        Err(cause) => return report_exit(stream, cause as u8),
+    };
     let out = Command::new(HELPER)
         .env_clear()
         .current_dir("/")
@@ -257,12 +267,32 @@ fn handle(stream: &mut UnixStream, owner: u32) -> io::Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .output()?;
-    if !out.status.success() {
-        return Err(io::Error::other(
-            String::from_utf8_lossy(&out.stderr).trim().to_string(),
-        ));
-    }
-    Ok(())
+    drop(v6);
+    drop(v4);
+    report_worker(stream, out)
+}
+
+fn report_worker(stream: &mut UnixStream, out: Output) -> io::Result<()> {
+    let code = match out.status.code() {
+        None => TunnelExit::WorkerSignalled as u8,
+        Some(1) if !out.stderr.is_empty() => {
+            return Err(io::Error::other(
+                String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            ));
+        }
+        Some(code)
+            if (TunnelExit::RouteInstall as i32..=TunnelExit::LeaseEnded as i32)
+                .contains(&code) =>
+        {
+            code as u8
+        }
+        _ => TunnelExit::WorkerExited as u8,
+    };
+    report_exit(stream, code)
+}
+
+fn report_exit(stream: &mut UnixStream, code: u8) -> io::Result<()> {
+    stream.write_all(&[0, code])
 }
 
 pub fn serve(owner: u32) -> io::Result<()> {
@@ -293,29 +323,98 @@ pub fn check() -> io::Result<()> {
     stream.write_all(&[0; 10])?;
     let mut reply = [0; 13];
     stream.read_exact(&mut reply)?;
-    if &reply != b"fastway-tun/1" {
+    if &reply != b"fastway-tun/2" {
         return Err(io::Error::other("unexpected TUN service version"));
     }
     Ok(())
 }
 
-pub fn connect(pid: i32, port: u16, lease: i32) -> io::Result<()> {
+pub fn connect(pid: i32, port: u16, lease: i32) -> io::Result<ExitCode> {
     let mut stream = trusted_socket()?;
     stream.write_all(&pid.to_be_bytes())?;
     stream.write_all(&port.to_be_bytes())?;
     stream.write_all(&lease.to_be_bytes())?;
     stream.shutdown(Shutdown::Write)?;
-    let mut reason = String::new();
-    stream.take(1024).read_to_string(&mut reason)?;
-    if !reason.is_empty() {
-        return Err(io::Error::other(reason.trim().to_owned()));
+    read_reply(stream)
+}
+
+fn read_reply(stream: UnixStream) -> io::Result<ExitCode> {
+    let mut reply = Vec::new();
+    stream.take(1024).read_to_end(&mut reply)?;
+    match reply.as_slice() {
+        [0, code]
+            if (TunnelExit::GatewayUnavailable as u8..=TunnelExit::WorkerExited as u8)
+                .contains(code) =>
+        {
+            Ok(ExitCode::from(*code))
+        }
+        [] => Ok(ExitCode::SUCCESS),
+        _ => Err(io::Error::other(
+            String::from_utf8_lossy(&reply).trim().to_owned(),
+        )),
     }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launcher_receives_only_known_worker_causes() {
+        use std::{os::unix::process::ExitStatusExt, process::ExitStatus};
+        let packet_failure = |kind: io::ErrorKind| TunnelExit::packets(Err(kind.into()));
+        let exits = [
+            (TunnelExit::RouteInstall, 19),
+            (TunnelExit::RouteRead, 20),
+            (TunnelExit::RouteMissing, 21),
+            (TunnelExit::RouteConflict, 22),
+            (TunnelExit::RegistrationClosed, 23),
+            (packet_failure(io::ErrorKind::UnexpectedEof), 24),
+            (packet_failure(io::ErrorKind::WriteZero), 25),
+            (packet_failure(io::ErrorKind::Other), 26),
+            (TunnelExit::CoreExited, 27),
+            (TunnelExit::LeaseEnded, 28),
+        ]
+        .map(|(cause, code)| ((cause as i32) << 8, code));
+        let unexpected = [(libc::SIGTERM, 29), (101 << 8, 30), (0, 30)];
+        for (status, expected) in exits.into_iter().chain(unexpected) {
+            let (client, mut server) = UnixStream::pair().unwrap();
+            report_worker(
+                &mut server,
+                Output {
+                    status: ExitStatus::from_raw(status),
+                    stdout: Vec::new(),
+                    stderr: b"untrusted diagnostic".to_vec(),
+                },
+            )
+            .unwrap();
+            drop(server);
+            assert_eq!(read_reply(client).unwrap(), ExitCode::from(expected));
+        }
+    }
+
+    #[test]
+    fn physical_route_failures_reach_the_launcher() {
+        for (cause, expected) in [
+            (TunnelExit::GatewayUnavailable, 18),
+            (TunnelExit::RouteInstall, 19),
+        ] {
+            let (client, mut server) = UnixStream::pair().unwrap();
+            report_exit(&mut server, cause as u8).unwrap();
+            drop(server);
+            assert_eq!(read_reply(client).unwrap(), ExitCode::from(expected));
+        }
+    }
+
+    #[test]
+    fn diagnostics_and_malformed_replies_never_set_a_worker_status() {
+        for data in [b"20\n".as_slice(), &[0], &[0, 31], &[0, 21, b'\n']] {
+            let (client, mut server) = UnixStream::pair().unwrap();
+            server.write_all(data).unwrap();
+            drop(server);
+            assert!(read_reply(client).is_err());
+        }
+    }
 
     #[test]
     fn mismatched_account_cannot_start_session() {

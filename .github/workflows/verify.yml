@@ -21,60 +21,56 @@ jobs:
               cargo test --locked
             )
           done
-      - name: Build and verify the signed app bundle
-        run: SIGNING_IDENTITY=- ./scripts/build-app.sh release
+      - name: Build and verify the app and expanded local installer
+        env:
+          SIGNING_IDENTITY: "-"
+        run: |
+          ./scripts/build-app.sh release
+          (cd Tunnel && cargo run --release --locked --example measure_packets)
+          ./scripts/package-app.sh
+          pkgutil --expand-full dist/*.pkg "$RUNNER_TEMP/fastway-package"
+          echo "FASTWAY_CORE_EXECUTABLE=$RUNNER_TEMP/fastway-package/Payload/Fastway.app/Contents/MacOS/fastway-core" >> "$GITHUB_ENV"
+          python3 -B scripts/distribution-notices.py --gateway --output "$RUNNER_TEMP/gateway-notices.txt"
       - name: Exercise the app and the recovery model without changing network settings
         run: |
-          export FASTWAY_CORE_EXECUTABLE="$PWD/Core/target/release/fastway-core"
           swift test -c release --scratch-path .build/ReleaseTests
           swift test
           bash Tests/Recovery/test.sh
       - name: Check the local proxy and subscription timer
         run: |
-          python3 -B Tests/Integration/test_core.py -v
-          python3 -B Tests/Integration/test_failover.py -v
-          python3 -B scripts/verify-core.py Core/target/release/fastway-core --verify-refresh
+          python3 -B scripts/verify-core.py "$FASTWAY_CORE_EXECUTABLE" --verify-refresh
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Exercise both ends of the private proxy on loopback
+      - name: Exercise imports, local relays and the private gateway on loopback
         run: |
           export OPENSSL="$(brew --prefix openssl@3)/bin/openssl"
           (cd Server && cargo build --locked --release)
           python3 -m pip install 'h2==4.3.0'
-          python3 -B Tests/Integration/test_private_proxy.py -v
-          python3 -B Tests/Integration/test_private_h2.py -v
-          python3 -B Tests/Integration/test_private_hysteria2.py -v
-          python3 -B Tests/Integration/test_private_standby.py -v
-          python3 -B Tests/Integration/test_private_admission.py -v
-          python3 -B Tests/Integration/test_private_transports.py -v
+          python3 -B -c 'import ssl; assert ssl.HAS_TLSv1_3'
+          python3 -B -m unittest discover -s Tests/Integration -v
 
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - name: Check Pi migration with simulated services
+      - name: Check shell scripts
         run: |
           for script in scripts/*.sh Tests/Recovery/test.sh; do bash -n "$script"; done
-          python3 -B Tests/Integration/test_pi.py -v
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Exercise Linux relays and control API on loopback
         run: |
-          (cd Core && cargo build --locked --release)
+          (cd Core && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && cargo build --locked --release)
+          python3 -B scripts/distribution-notices.py --core --output "$RUNNER_TEMP/core-notices.txt"
+          python3 -B scripts/distribution-notices.py --gateway --output "$RUNNER_TEMP/gateway-notices.txt"
           (cd Server && cargo test --locked && cargo build --locked --release)
           python3 -B scripts/verify-core.py Core/target/release/fastway-core
-          python3 -B Tests/Integration/test_core.py -v
-          python3 -B Tests/Integration/test_failover.py -v
           python3 -m pip install 'h2==4.3.0'
-          python3 -B Tests/Integration/test_private_proxy.py -v
-          python3 -B Tests/Integration/test_private_h2.py -v
-          python3 -B Tests/Integration/test_private_hysteria2.py -v
-          python3 -B Tests/Integration/test_private_standby.py -v
-          python3 -B Tests/Integration/test_private_admission.py -v
-          python3 -B Tests/Integration/test_private_transports.py -v
+          python3 -B -c 'import ssl; assert ssl.HAS_TLSv1_3'
+          python3 -B -m unittest discover -s Tests/Integration -v
 
   arm64:
     runs-on: ubuntu-24.04
@@ -94,5 +90,6 @@ jobs:
         run: |
           for target in aarch64-unknown-linux-gnu aarch64-unknown-linux-musl; do
             cargo zigbuild --release --locked --target "$target"
+            python3 -B ../scripts/distribution-notices.py --core --target "$target"
             file "target/$target/release/fastway-core" | grep 'ARM aarch64'
           done

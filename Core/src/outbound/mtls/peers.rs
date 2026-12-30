@@ -16,11 +16,12 @@ use tokio::{
 
 use super::{
     BoxStream, Client, Destination, Failure, Transport, encrypted, extended_http, hysteria2,
-    legacy, load_identity, multi_quic, multi_tcp, validate_target,
+    legacy, load_identity, multi_quic, multi_tcp, validate_target, wireguard,
 };
 use crate::{
     config::{Node, Profile},
     egress::Egress,
+    outbound::datagram::Datagram,
     private_transport::Listener,
 };
 
@@ -60,31 +61,33 @@ enum Peer {
     Tcp(Client),
     Hy2(hysteria2::Client),
     Quic(multi_quic::Client),
+    WireGuard(wireguard::Client),
 }
 
 impl Peer {
-    fn load(kind: Transport, node: &Node, port: u16) -> Result<Self> {
+    fn load(kind: Transport, node: &Node, peers: &PrivatePeers) -> Result<Self> {
         match kind.listener() {
             Listener::Primary if kind == Transport::Hy2 => {
-                let canonical = Node {
-                    name: node.name.clone(),
-                    kind: node.kind.clone(),
-                    server: node.server.clone(),
-                    port: node.port,
-                    network: Some("hysteria2".into()),
-                    ..Node::default()
-                };
-                hysteria2::Client::load(&canonical).map(Self::Hy2)
+                let ip = node.server.parse()?;
+                let port = peers.hy2_port.unwrap_or(node.port);
+                hysteria2::Client::new(SocketAddrV4::new(ip, port), load_identity(ip, node.port)?)
+                    .map(Self::Hy2)
             }
             Listener::Primary => {
                 Client::build(node, node.port, kind == Transport::H2, Some(kind)).map(Self::Tcp)
             }
-            Listener::Tcp => Client::build(node, port, false, Some(kind)).map(Self::Tcp),
+            Listener::Tcp => {
+                Client::build(node, peers.multi_port, false, Some(kind)).map(Self::Tcp)
+            }
+            Listener::WireGuard => {
+                let port = peers.wireguard_port.ok_or(Failure::Unavailable)?;
+                wireguard::Client::new(node, port).map(Self::WireGuard)
+            }
             Listener::Quic => {
                 let ip = node.server.parse()?;
                 multi_quic::Client::new(
                     kind,
-                    SocketAddrV4::new(ip, port),
+                    SocketAddrV4::new(ip, peers.quic_port),
                     load_identity(ip, node.port)?,
                 )
                 .map(Self::Quic)
@@ -99,7 +102,10 @@ const HANDSHAKES: usize = 6;
 
 pub(crate) struct PrivatePeers {
     node: Option<Box<Node>>,
-    port: u16,
+    multi_port: u16,
+    quic_port: u16,
+    hy2_port: Option<u16>,
+    wireguard_port: Option<u16>,
     peers: [OnceLock<Option<Box<Peer>>>; Transport::ALL.len()],
     handshakes: Semaphore,
 }
@@ -108,10 +114,39 @@ impl PrivatePeers {
     pub(crate) fn new(profile: &Profile) -> Self {
         Self {
             node: profile.paired_h2().cloned().map(Box::new),
-            port: profile.x_fastway_multi_port.unwrap_or(8443),
+            multi_port: profile.multi_port(),
+            quic_port: profile.quic_port(),
+            hy2_port: profile.x_fastway_hy2_port,
+            wireguard_port: profile.x_fastway_wireguard_port,
             peers: Default::default(),
             handshakes: Semaphore::new(HANDSHAKES),
         }
+    }
+
+    fn peer(&self, kind: Transport) -> Result<&Peer, Failure> {
+        let node = self.node.as_deref().ok_or(Failure::Unavailable)?;
+        self.peers[kind as usize]
+            .get_or_init(|| Peer::load(kind, node, self).ok().map(Box::new))
+            .as_deref()
+            .ok_or(Failure::Unavailable)
+    }
+
+    pub(crate) fn wireguard_port(&self) -> Option<u16> {
+        // Do not publish a selectable route if this device has no usable
+        // identity. Loading only reads the files; the first flow starts I/O.
+        self.wireguard_port
+            .filter(|_| self.peer(Transport::WireGuard).is_ok())
+    }
+
+    pub(crate) async fn datagram(
+        &self,
+        target: &Destination,
+        egress: &Egress,
+    ) -> Result<Box<dyn Datagram>> {
+        let Peer::WireGuard(client) = self.peer(Transport::WireGuard)? else {
+            anyhow::bail!("private UDP unavailable");
+        };
+        client.datagram(target, egress).await
     }
 
     pub(crate) async fn open(
@@ -121,23 +156,32 @@ impl PrivatePeers {
         egress: &Egress,
         waited: &mut bool,
     ) -> Result<(BoxStream, bool), Failure> {
-        validate_target(target)?;
+        if kind != Transport::WireGuard {
+            validate_target(target)?;
+        }
         if kind == Transport::Socks4 && target.ip.is_none() {
             return Err(Failure::Unavailable);
         }
-        let node = self.node.as_deref().ok_or(Failure::Unavailable)?;
-        let peer = self.peers[kind as usize]
-            .get_or_init(|| Peer::load(kind, node, self.port).ok().map(Box::new))
-            .as_deref()
-            .ok_or(Failure::Unavailable)?;
+        self.open_stream(kind, target, egress, waited).await
+    }
+
+    pub(super) async fn open_stream(
+        &self,
+        kind: Transport,
+        target: &Destination,
+        egress: &Egress,
+        waited: &mut bool,
+    ) -> Result<(BoxStream, bool), Failure> {
+        let peer = self.peer(kind)?;
         let dialer = &egress.dialer;
         let resolver = egress.resolver.as_ref();
         match peer {
+            Peer::WireGuard(client) => client.open(target, egress).await,
             Peer::Hy2(client) => client.open(target, dialer, waited).await,
             Peer::Quic(client) => client.connect(target, dialer, waited).await,
             Peer::Tcp(client) if kind == Transport::H2 => {
                 let stream = client
-                    .connect(target, dialer, resolver, None, waited)
+                    .open_stream(target, dialer, resolver, None, waited)
                     .await?;
                 let reused = stream.h2_reused();
                 Ok((stream, reused))
@@ -169,7 +213,7 @@ impl PrivatePeers {
                         Naive | TrustTunnel => extended_http::connect(kind, tls, target).await,
                         Snell | Mieru => legacy::connect(kind, tls, target).await,
                         Ssh => crate::outbound::ssh::paired(tls, target).await,
-                        H2 | H1 | Hy2 | H3 | Tuic | Tuic4 | Hysteria => {
+                        H2 | H1 | Hy2 | H3 | Tuic | Tuic4 | Hysteria | WireGuard => {
                             anyhow::bail!("wrong listener")
                         }
                     }

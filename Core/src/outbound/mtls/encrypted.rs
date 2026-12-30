@@ -7,10 +7,7 @@ use tokio_rustls::client::TlsStream;
 use xray_proxy::{shadowsocks, vmess};
 
 use super::{BoxStream, Destination};
-use crate::private_transport::Transport;
-
-#[path = "../../../../Shared/private_ss.rs"]
-mod private_ss;
+use crate::{outbound::private_ss, private_transport::Transport};
 
 pub(super) async fn connect(
     kind: Transport,
@@ -41,10 +38,8 @@ async fn open(
             )?)
         }
         Transport::Ssr => {
-            let target = target.ssr_target();
-            let mut addr = vec![target.atyp()];
-            addr.extend(target.addr_bytes());
-            addr.extend(target.port().to_be_bytes());
+            let mut addr = Vec::new();
+            target.append_socks_address(&mut addr);
             let mut stream = private_ss::stream(socket, &key, true)?;
             stream.write_all(&addr).await?;
             Box::new(stream)

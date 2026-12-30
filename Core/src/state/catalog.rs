@@ -1,6 +1,7 @@
 use super::{
     ROUTE_ATTEMPTS, Route,
     prepare::Slots,
+    private::Choice,
     probes::{ProbeHistory, ProbeIndex, ProbeKey, ProbeSpec},
     providers::ProviderData,
     service::ServicePlan,
@@ -9,9 +10,11 @@ use crate::{
     config::{CompiledProfile, Group, Mode, Node},
     egress::Egress,
     outbound::{Connector, MuxConnector},
+    private_transport::Transport,
 };
 use anyhow::{Context, Result, ensure};
 use arrayvec::ArrayVec;
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{
@@ -35,8 +38,10 @@ pub(super) struct Entry {
     pub protocol_version: Option<u8>,
     pub network: Option<&'static str>,
     pub endpoint: (String, u16),
+    transport_identity: [u8; 32],
     pub connector: Option<Connector>,
-    pub mux_source: Option<Box<Node>>,
+    pub source: Option<Box<Node>>,
+    pub udp: bool,
 }
 
 impl Entry {
@@ -68,7 +73,42 @@ impl Entry {
         } else {
             Connector::from_node(node).ok()
         };
+        let udp = connector.is_some() && crate::outbound::datagram::supported(node);
+        // Credentials may rotate. A change to transport or server trust
+        // settings, even at the same address, needs a fresh user choice.
+        let plugin = |options: &Option<Box<crate::config::PluginOptions>>| {
+            options.as_ref().map(|p| (p.tls, p.skip_cert_verify))
+        };
+        let mut transport = Sha256::new();
+        serde_json::to_writer(
+            &mut transport,
+            &(
+                (
+                    &node.network,
+                    &node.ports,
+                    &node.cipher,
+                    &node.protocol,
+                    &node.encryption,
+                ),
+                (
+                    node.tls,
+                    node.tls13,
+                    node.h3,
+                    node.skip_cert_verify,
+                    node.disable_sni,
+                ),
+                (&node.servername, &node.server_fingerprint, &node.host_key),
+                node.reality_opts.as_ref().map(|r| &r.public_key),
+                (
+                    &node.plugin,
+                    plugin(&node.plugin_opts),
+                    plugin(&node.obfs_opts),
+                ),
+            ),
+        )
+        .expect("transport settings serialize to a digest");
         Arc::new(Self {
+            udp,
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             key: NodeKey {
                 provider,
@@ -87,8 +127,10 @@ impl Entry {
                 NETWORKS.iter().copied().find(|&name| name == configured)
             }),
             endpoint: (host, node.port),
-            mux_source: (connector.is_some() && MuxConnector::eligible(node))
-                .then(|| Box::new(node.clone())),
+            transport_identity: transport.finalize().into(),
+            source: ((udp && !node.uses_local_identity())
+                || (connector.is_some() && MuxConnector::eligible(node)))
+            .then(|| Box::new(node.clone())),
             connector,
         })
     }
@@ -117,8 +159,10 @@ pub(super) struct Member {
 }
 
 pub(super) struct GroupState {
+    index: usize,
     pub members: Vec<Member>,
     pub fixed: Option<usize>,
+    pub binding: Option<String>,
     automatic_leaf_group: bool,
     candidates: ArrayVec<usize, ROUTE_ATTEMPTS>,
     fallback: Option<Target>,
@@ -160,6 +204,8 @@ pub(super) struct Catalog {
     pub generation: u64,
     pub revision: u64,
     pub rules_revision: u64,
+    pub route_epoch: tokio_util::sync::CancellationToken,
+    pub rule_errors: HashSet<String>,
     pub mode: Mode,
     pub global: Option<Target>,
     pub inline: Arc<[Arc<Entry>]>,
@@ -174,7 +220,7 @@ pub(super) struct Catalog {
     pub service: Option<ServicePlan>,
     pub private_spares: Slots,
     pub private_epoch: u64,
-    private_pinned: bool,
+    private_pin: Option<Choice>,
     pub warning: Option<&'static str>,
     pub provider_errors: BTreeMap<String, &'static str>,
 }
@@ -183,7 +229,17 @@ pub(super) struct Catalog {
 #[error("the update would invalidate a fixed route")]
 pub(super) struct InvalidPin;
 
+impl Drop for Catalog {
+    fn drop(&mut self) {
+        self.route_epoch.cancel();
+    }
+}
+
 impl Catalog {
+    pub fn invalidate_routes(&mut self) {
+        std::mem::take(&mut self.route_epoch).cancel();
+    }
+
     pub(super) fn inline_entries(profile: &CompiledProfile) -> Result<Arc<[Arc<Entry>]>> {
         profile
             .profile
@@ -244,6 +300,8 @@ impl Catalog {
         );
         let network_changed = previous.is_some_and(|old| !Arc::ptr_eq(&old.egress, &egress));
         let mut catalog = Self {
+            route_epoch: tokio_util::sync::CancellationToken::new(),
+            rule_errors: previous.map(|c| c.rule_errors.clone()).unwrap_or_default(),
             generation: previous.map_or(1, |old| old.generation + u64::from(network_changed)),
             revision: previous.map_or(1, |old| old.revision + 1),
             rules_revision: previous.map_or(1, |old| {
@@ -271,7 +329,7 @@ impl Catalog {
             service: None,
             private_spares: Slots::default(),
             private_epoch: previous.map_or(0, |old| old.private_epoch),
-            private_pinned: previous.is_some_and(|old| old.private_pinned),
+            private_pin: previous.and_then(|old| old.private_pin),
             probes: ProbeIndex::default(),
             global: None,
             warning: None,
@@ -291,6 +349,14 @@ impl Catalog {
             .probes
             .add_unassigned(&catalog.nodes, catalog.generation)?;
         if let Some(old) = previous {
+            for (name, group) in &old.groups {
+                if let Some(binding) = &group.binding {
+                    ensure!(
+                        catalog.fixed_identity(name).as_ref() == Some(binding),
+                        InvalidPin
+                    );
+                }
+            }
             if !network_changed {
                 for (key, history) in &old.history {
                     if catalog.probes.contains(key) {
@@ -344,6 +410,18 @@ impl Catalog {
                     || self.groups.get(name).is_some_and(|g| g.primary().is_some())
             }
         }
+    }
+
+    fn starts_direct(&self, target: &Target) -> bool {
+        let Target::Named(name) = target else {
+            return false;
+        };
+        name == "DIRECT"
+            || self
+                .groups
+                .get(name)
+                .and_then(GroupState::primary)
+                .is_some_and(|next| self.starts_direct(next))
     }
 
     fn build_group(
@@ -402,6 +480,11 @@ impl Catalog {
                 probe,
             });
         }
+        let first = members.iter().position(|m| m.available);
+        ensure!(
+            !first.is_some_and(|i| i > 0 && self.starts_direct(&members[i].target)),
+            "unavailable members would select DIRECT"
+        );
         let fallback = config
             .empty_fallback
             .as_deref()
@@ -425,19 +508,17 @@ impl Catalog {
         let mut candidates = ArrayVec::new();
         // Seed the previous primary for tolerance and make the group's
         // availability visible to parents before all groups are ranked.
-        if let Some(i) = old
-            .and_then(GroupState::primary)
-            .and_then(find)
-            .or_else(|| members.iter().position(|m| m.available))
-        {
+        if let Some(i) = old.and_then(GroupState::primary).and_then(find).or(first) {
             candidates.push(i);
         }
         Ok(GroupState {
+            index: idx,
             automatic_leaf_group: config.kind == "url-test"
                 && members.iter().any(|m| m.available)
                 && members.iter().all(|m| matches!(m.target, Target::Node(_))),
             members,
             fixed,
+            binding: old.and_then(|g| g.binding.clone()),
             candidates,
             fallback,
         })
@@ -445,11 +526,41 @@ impl Catalog {
 
     pub fn set_mode(&mut self, mode: Mode) {
         if self.mode != mode {
+            self.invalidate_routes();
             self.mode = mode;
             self.service = None;
             self.private_spares = Slots::default();
             self.revision += 1;
         }
+    }
+
+    pub(super) fn pin_identity(&self, group: &str, member: &Member) -> Option<String> {
+        let Target::Node(key) = &member.target else {
+            return None;
+        };
+        let entry = self.nodes.get(key)?;
+        if !member.available || entry.kind == "fastway-mtls" || group == "GLOBAL" {
+            return None;
+        }
+        // Node IDs change on refresh. Bind saved choices to the original
+        // source and endpoint without serializing credentials or the URL.
+        let binding = serde_json::to_vec(&(
+            "fastway-selection-v1",
+            group,
+            key.provider.as_deref(),
+            key.name.as_ref(),
+            &entry.endpoint,
+            &entry.kind,
+            entry.protocol_version,
+            entry.transport_identity,
+        ))
+        .ok()?;
+        Some(format!("{:x}", Sha256::digest(binding)))
+    }
+
+    pub(super) fn fixed_identity(&self, group: &str) -> Option<String> {
+        let state = self.groups.get(group)?;
+        self.pin_identity(group, state.members.get(state.fixed?)?)
     }
 
     pub fn select(&mut self, name: &str, label: Option<&str>) -> Result<()> {
@@ -469,7 +580,7 @@ impl Catalog {
                 .position(|g| g.config.name == name)
                 .context("unknown group")?;
             let group = self.groups.get_mut(name).context("unknown group")?;
-            group.fixed = label
+            let fixed = label
                 .map(|label| {
                     group
                         .members
@@ -478,23 +589,28 @@ impl Catalog {
                         .context("unknown or unsupported group member")
                 })
                 .transpose()?;
+            if group.fixed != fixed {
+                group.binding = None;
+            }
+            group.fixed = fixed;
             if self.profile.groups[idx].config.service_checks {
                 self.service = None;
             }
             self.update_ranking(idx);
         }
+        self.invalidate_routes();
         self.warning = None;
         self.private_spares = Slots::default();
         self.revision += 1;
         Ok(())
     }
 
-    pub fn sync_private(&mut self, choice: super::private::Choice) {
+    pub fn sync_private(&mut self, choice: Choice) {
         if self.private_epoch == choice.epoch {
             return;
         }
         self.private_epoch = choice.epoch;
-        self.private_pinned = !choice.default;
+        self.private_pin = (!choice.follows_profile()).then_some(choice);
         self.private_spares = Slots::default();
         self.history.clear();
         for idx in 0..self.profile.groups.len() {
@@ -528,20 +644,12 @@ impl Catalog {
             .enumerate()
             .filter(|(_, m)| m.available)
         {
-            if config.kind == "select" || self.private_pinned {
+            if config.kind == "select" || self.private_pin.is_some() {
                 group.candidates.push(i);
                 return current != Some(i);
             }
             let delay = quality(member);
-            let score = if config.kind == "fallback" {
-                u64::from(delay == Some(None))
-            } else {
-                match delay {
-                    Some(Some(ms)) => ms,
-                    None => u64::MAX - 1,
-                    Some(None) => u64::MAX,
-                }
-            };
+            let score = priority(&config.kind, delay);
             let at = best.partition_point(|&(other, _)| other <= score);
             if at < ROUTE_ATTEMPTS {
                 if best.is_full() {
@@ -575,6 +683,111 @@ impl Catalog {
             .is_some_and(GroupState::has_automatic_alternatives)
     }
 
+    fn private_udp(&self, node: &Entry, wireguard: bool) -> bool {
+        if !wireguard {
+            return node.udp;
+        }
+        node.kind == "fastway-mtls"
+            && node.key.provider.is_none()
+            && self.profile.profile.x_fastway_wireguard_port.is_some()
+            && self
+                .profile
+                .profile
+                .paired_h2()
+                .is_some_and(crate::outbound::datagram::allows_wireguard)
+    }
+
+    pub(super) fn node_udp(&self, node: &Entry) -> bool {
+        if node.kind != "fastway-mtls" {
+            return node.udp;
+        }
+        match self.private_pin {
+            Some(choice) if choice.by_traffic() => node.udp || self.private_udp(node, true),
+            Some(choice) if choice.transport == Transport::WireGuard => {
+                self.private_udp(node, true)
+            }
+            _ => node.udp,
+        }
+    }
+
+    pub(super) fn udp_route(&self, target: &Target, wireguard: bool) -> Option<Route> {
+        self.packet_target(target, wireguard, &mut HashMap::new())
+    }
+
+    fn packet_target<'a>(
+        &'a self,
+        target: &'a Target,
+        wireguard: bool,
+        resolved: &mut HashMap<&'a str, Option<Route>>,
+    ) -> Option<Route> {
+        let name = match target {
+            Target::Node(key) => {
+                let node = &self.nodes[key];
+                if node.kind == "fastway-mtls" {
+                    return Some(if self.private_udp(node, wireguard) {
+                        Route::Node(node.clone())
+                    } else {
+                        Route::Reject
+                    });
+                }
+                return node.udp.then(|| Route::Node(node.clone()));
+            }
+            Target::Named(name) => name.as_str(),
+        };
+        match name {
+            "DIRECT" => return Some(Route::Direct),
+            "REJECT" | "REJECT-DROP" => return Some(Route::Reject),
+            _ => {}
+        }
+        if let Some(route) = resolved.get(name) {
+            return route.clone();
+        }
+        let group = &self.groups[name];
+        let config = &self.profile.groups[group.index].config;
+        if config.disable_udp {
+            return Some(Route::Reject);
+        }
+        let first = group.primary()?;
+        if let Some(route) = self.packet_target(first, wireguard, resolved) {
+            return Some(route);
+        }
+        if group.fixed.is_some() || self.private_pin.is_some() {
+            return Some(Route::Reject);
+        }
+        let kind = &config.kind;
+        if kind == "select" {
+            return None;
+        }
+        let mut best = None;
+        for member in &group.members {
+            if !member.available || &member.target == first {
+                continue;
+            }
+            let delay = member
+                .probe
+                .as_ref()
+                .and_then(|key| self.history.get(key))
+                .map(ProbeHistory::score);
+            let score = priority(kind, delay);
+            if best.as_ref().is_some_and(|(current, _)| *current <= score) {
+                continue;
+            }
+            if let Some(route) = self.packet_target(&member.target, wireguard, resolved) {
+                let route = match route {
+                    Route::Direct => Route::Reject,
+                    other => other,
+                };
+                best = Some((score, route));
+                if score == 0 {
+                    break;
+                }
+            }
+        }
+        let route = best.map(|(_, route)| route);
+        resolved.insert(name, route.clone());
+        route
+    }
+
     pub fn routes(&self, target: &Target, output: &mut ArrayVec<Route, ROUTE_ATTEMPTS>) {
         if output.is_full() {
             return;
@@ -597,6 +810,18 @@ impl Catalog {
                     }
                 }
             },
+        }
+    }
+}
+
+fn priority(kind: &str, delay: Option<Option<u64>>) -> u64 {
+    if kind == "fallback" {
+        u64::from(delay == Some(None))
+    } else {
+        match delay {
+            Some(Some(ms)) => ms,
+            None => u64::MAX - 1,
+            Some(None) => u64::MAX,
         }
     }
 }
@@ -667,6 +892,41 @@ proxy-groups:
         }
         catalog.update_ranking(0);
         catalog.groups["G"].candidates.to_vec()
+    }
+
+    #[tokio::test]
+    async fn udp_uses_the_first_eligible_policy_without_crossing_a_pin_or_direct_boundary() {
+        for kind in ["url-test", "fallback"] {
+            for (last, expected_node) in [("D", true), ("DIRECT", false), ("REJECT", false)] {
+                let mut catalog = parse_catalog(&format!(
+                    r#"
+proxies:
+  - {{name: A, type: http, server: 127.0.0.1, port: 1}}
+  - {{name: B, type: http, server: 127.0.0.1, port: 2}}
+  - {{name: C, type: http, server: 127.0.0.1, port: 3}}
+  - {{name: D, type: socks5, server: 127.0.0.1, port: 4, udp: true}}
+proxy-groups:
+  - {{name: G, type: {kind}, proxies: [A, B, C, {last}]}}
+"#
+                ));
+                let route =
+                    |catalog: &Catalog| catalog.udp_route(catalog.resolve("G").unwrap(), false);
+                assert_eq!(catalog.groups["G"].current(), Some("A"));
+                if expected_node {
+                    assert!(
+                        matches!(route(&catalog), Some(Route::Node(n)) if n.key.name.as_ref() == "D")
+                    );
+                } else {
+                    assert!(matches!(route(&catalog), Some(Route::Reject)));
+                }
+                catalog.select("G", Some("A")).unwrap();
+                assert!(matches!(route(&catalog), Some(Route::Reject)));
+                if last == "DIRECT" {
+                    catalog.select("G", Some("DIRECT")).unwrap();
+                    assert!(matches!(route(&catalog), Some(Route::Direct)));
+                }
+            }
+        }
     }
 
     #[tokio::test]

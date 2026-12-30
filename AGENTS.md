@@ -11,6 +11,11 @@ Fastway includes a native macOS proxy client, a Rust forwarding core, and an opt
 | Recovery after the app exits | `Sources/FastwayRecovery/`, `Tests/Recovery/` |
 | Profile parsing, subscription formats, routing, and probes | `Core/src/config.rs`, `Core/src/subscription.rs`, `Core/src/subscription/formats.rs`, `Core/src/state/` |
 | TCP relay, outbound protocols, and control API | `Core/src/proxy.rs`, `Core/src/outbound.rs`, `Core/src/control.rs` |
+| Application UDP and TUN flows | `Core/src/proxy/udp.rs`, `Core/src/state/datagrams.rs`, `Core/src/tun.rs`, `Shared/tun_flow.rs`, `Tunnel/src/packets.rs` |
+| Local configuration imports, rule data and process matching | `Sources/FastwayCore/ProfileImport.swift`, `Sources/FastwayScript/`, `Core/src/import.rs`, `Core/src/ruledata/`, `Core/src/process/` |
+| Private transport selection and traffic classification | `Core/src/state/private.rs`, `Core/src/state/private/traffic.rs`, `Sources/Fastway/PrivateServerPage.swift` |
+| TUN recovery and local event history | `Sources/Fastway/TunnelRecovery.swift`, `Sources/FastwayCore/TunnelEvents.swift`, `Tests/FastwayTests/TunnelRecoveryTests.swift` |
+| Packaging, bundled rule data and notices | `scripts/package-app.sh`, `scripts/package-linux.py`, `scripts/bundle-rules.py`, `scripts/distribution-notices.py` |
 | Privileged macOS helper, routes, and DNS | `Tunnel/src/` |
 | Private gateway and device identities | `Server/src/`, `scripts/issue-identity.sh`, `scripts/deploy-server.py`, `deploy/` |
 | Private Hysteria 2 client, listener, and loopback tests | `Core/src/outbound/mtls/hysteria2.rs`, `Server/src/tunnel/hysteria2.rs`, `Tests/Integration/test_private_hysteria2.py` |
@@ -23,6 +28,9 @@ The Swift package and the three Rust crates build separately. Run Cargo inside t
 - Keep the mixed proxy on loopback. Protect TCP control with its session token and Unix control with restrictive file permissions. These controls protect different endpoints.
 - Preserve TLS 1.3 mutual authentication and server IP verification for `fastway-mtls`. Keep keys out of profiles. Never load a device identity from a subscription.
 - Keep `type: hysteria2` separate from `type: fastway-mtls` with `network: hysteria2`. Private Hysteria 2 requires one local node and disallows standby and TCP fallback. When the profile omits groups, create a manual `select` group. Verify certificate expiry, session replacement with an active stream, and failure without replay.
+- Keep WireGuard pairing local and separate from TLS credentials. Apply traffic-based routing only to new flows that match the private route. Preserve explicit direct and reject rules in rule mode.
+- Check UDP forwarding independently of the transport used to reach the node. For private TLS transports, require both the node opt-in and a gateway destination port allowed by the operator.
+- Run local import scripts only after explicit selection. Keep the preview separate from saving the profile. Never execute scripts from subscriptions.
 - Preserve the server's destination checks after DNS resolution. A certificate error or an authenticated CONNECT denial must not trigger standby. Test expiry on both new and active connections.
 - Respect explicit rules, pinned nodes, and ordered fallback. Do not silently switch to `DIRECT`. A second dial can disclose the destination. Send application bytes only to the winning path and never replay a request.
 - Bound concurrent work, retries, probes, connection pools, and idle time. Document changes to which hosts receive traffic and how to opt out. Do not promise anonymity, uninterrupted access, or protection from bans.
@@ -49,6 +57,7 @@ for crate in Core Tunnel Server; do
 done
 SIGNING_IDENTITY=- ./scripts/build-app.sh release
 (cd Server && cargo build --release --locked)
+SIGNING_IDENTITY=- ./scripts/package-app.sh
 export FASTWAY_CORE_EXECUTABLE="$PWD/Core/target/release/fastway-core"
 swift test
 swift test -c release --scratch-path .build/ReleaseTests
@@ -57,6 +66,8 @@ python3 -B -c 'import ssl; assert ssl.HAS_TLSv1_3'
 python3 -B -m unittest discover -s Tests/Integration -v
 python3 -B scripts/verify-core.py "$FASTWAY_CORE_EXECUTABLE" --verify-refresh
 ```
+
+CI also expands the installer and runs integration tests with its bundled core. To check packaging changes, follow the macOS steps in [verify.yml](.github/workflows/verify.yml). Keep the bundled rule hashes, dependency notices and license checks intact. See [offline builds](docs/guide.md) for the rule cache settings.
 
 Set `OPENSSL` to the OpenSSL 3 executable when needed. If the TLS 1.3 check fails, switch to a Python build with TLS 1.3 support. The `OPENSSL` variable does not change Python's SSL library.
 

@@ -49,6 +49,7 @@ public struct EngineSnapshot: Decodable, Sendable {
         public let kind: String
         public let current: String?
         public let fixed: String?
+        public let fixedIdentity: String?
         public let website: String?
         public let multiplexed: Bool?
         public let nodes: [Node]
@@ -60,6 +61,7 @@ public struct EngineSnapshot: Decodable, Sendable {
     public struct Node: Decodable, Sendable, Equatable {
         public let nodeId: UInt64?
         public let protocolVersion: Int?
+        public let udp: Bool?
         public let network: String?
         public let name: String
         public let kind: String
@@ -198,7 +200,17 @@ public struct EngineClient: Sendable {
         }
     }
 
-    @MainActor func setEgress(_ tunnel: TunnelSession?) async throws {
+    func restore(_ selections: [String: SavedSelection]) async throws {
+        _ = try await request(["selections", "restore"], method: "PUT", data: JSONEncoder().encode(selections))
+    }
+
+    func bindSelection(in group: String, identity: String, remember: Bool) async throws {
+        struct Binding: Encodable { let identity: String; let remember: Bool }
+        let body = try JSONEncoder().encode(Binding(identity: identity, remember: remember))
+        _ = try await request(["groups", group, "selection"], method: "PATCH", data: body)
+    }
+
+    func setEgress(_ tunnel: TunnelNetwork?) async throws {
         if let tunnel {
             struct Network: Encodable { let interface: String; let servers: [String] }
             let body = try JSONEncoder().encode(Network(interface: tunnel.interface, servers: tunnel.servers))
@@ -235,6 +247,13 @@ public struct EngineClient: Sendable {
     public func probe(node: String, group: String) async throws -> UInt64? {
         let response = try await request(["groups", group, "nodes", node, "probe"], method: "PUT", timeout: 25)
         return try JSONDecoder().decode(Probe.self, from: response).delay
+    }
+
+    public func measureDownload(node: String, group: String, id: UInt64) async throws -> Double {
+        struct Measurement: Decodable { let mbps: Double }
+        let path = ["groups", group, "nodes", node, "download"]
+        let response = try await request(path, method: "POST", data: JSONEncoder().encode(["nodeId": id]), timeout: 18)
+        return try JSONDecoder().decode(Measurement.self, from: response).mbps / 8
     }
 
     private struct Job: Decodable {

@@ -160,3 +160,36 @@ async fn redirects_wrong_lengths_or_unwritten_uploads_never_count_as_goodput() {
         assert!(result.is_err(), "{response:?}");
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn node_download_measures_one_complete_verified_transfer() {
+    for length in [DOWNLOAD, DOWNLOAD - 1] {
+        let (tls, listener) = endpoints(HOST);
+        let (client, server) = duplex(65536);
+        let transfer = download_on(&tls, Box::new(client));
+        let respond = async {
+            let stream = listener.accept(server).await.unwrap();
+            assert_eq!(stream.get_ref().1.server_name(), Some(HOST));
+            let mut socket = BufReader::new(stream);
+            let request = read_head(&mut socket).await;
+            assert!(request.starts_with("get /__down?bytes=1048576 http/1.1\r\n"));
+            assert!(request.contains("host: speed.cloudflare.com\r\n"));
+            assert!(!request.contains("authorization"));
+            sleep(Duration::from_millis(500)).await;
+            socket
+                .write_all(
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n").as_bytes(),
+                )
+                .await
+                .unwrap();
+            socket.write_all(&vec![0; length]).await.unwrap();
+            socket.flush().await.unwrap();
+        };
+        let (result, ()) = tokio::join!(transfer, respond);
+        if length == DOWNLOAD {
+            assert_eq!(result, Ok(16.777216));
+        } else {
+            assert_eq!(result, Err("transfer"));
+        }
+    }
+}

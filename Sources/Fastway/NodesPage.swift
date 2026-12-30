@@ -11,13 +11,15 @@ final class NodesPage: NSViewController, NSTableViewDataSource, NSTableViewDeleg
     private let mode = UIStyle.caption()
     private let progress = UIStyle.caption()
     private let automatic = ActionButton("恢复自动", symbol: "arrow.triangle.2.circlepath")
-    private let probe = ActionButton("全部测速", symbol: "speedometer", style: .primary)
+    private let remember = ActionButton("记住节点", symbol: "pin")
+    private let probe = ActionButton("批量测延迟", symbol: "speedometer", style: .primary)
     private let list = ListPane(label: "代理节点", rowHeight: 52,
-                                header: ListPane.heading(["节点名称", "协议与传输", "延迟", "操作"], widths: NodeCell.widths))
+                                header: ListPane.heading(["节点名称", "协议与传输", "延迟与下载", "操作"], widths: NodeCell.widths))
     private var rows: [EngineSnapshot.Node] = []
     private var groupName: String?
     private var renderedGroup: String?
     private var renderedOnline = false
+    private var renderedTransport: PrivateTransports.Route?
     private var revision: UInt64?
     private var lastQuery = ""
     private var lastOrder = -1
@@ -46,14 +48,26 @@ final class NodesPage: NSViewController, NSTableViewDataSource, NSTableViewDeleg
             guard let self, let groupName else { return }
             model.choose(nil, group: groupName)
         }
+        remember.pressed = { [weak self] in
+            guard let self else { return }
+            if model.connection == .disconnected {
+                let alert = NSAlert()
+                alert.messageText = "清除所有策略组的固定记录？"
+                alert.informativeText = "下次连接将按配置选择节点。"
+                alert.addButton(withTitle: "清除记录")
+                alert.addButton(withTitle: "取消")
+                guard alert.runModal() == .alertFirstButtonReturn, model.connection == .disconnected else { return }
+            }
+            model.toggleRememberedSelection(group)
+        }
         probe.pressed = { [weak self] in
             guard let self, let groupName else { return }
             model.probe(group: groupName)
         }
-        let heading = UIStyle.header("代理节点", detail: count, actions: [progress, automatic, probe])
+        let heading = UIStyle.header("代理节点", detail: count, actions: [progress, remember, automatic, probe])
         UIStyle.popup(groups, label: "策略组", target: self, action: #selector(switchGroup))
         UIStyle.popup(order, label: "节点排序", target: self, action: #selector(update))
-        order.addItems(withTitles: ["默认顺序", "延迟优先", "名称排序"])
+        order.addItems(withTitles: ["默认顺序", "延迟优先", "名称排序", "下载优先"])
         UIStyle.search(search, label: "搜索节点", placeholder: "名称、协议或传输", delegate: self)
         let filters = UIStyle.row([UIStyle.caption("策略组", size: 13), groups, mode, NSView(), search, order])
         groups.widthAnchor.constraint(equalTo: filters.widthAnchor, multiplier: 0.25).isActive = true
@@ -73,7 +87,10 @@ final class NodesPage: NSViewController, NSTableViewDataSource, NSTableViewDeleg
         let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let current = model.catalogVersion
         let online = model.connection == .connected
+        let status = online ? model.privateServer?.snapshot : nil
+        let active = status.flatMap { $0.mode == .traffic || $0.selected != $0.configured ? $0.route : nil }
         if revision != current || renderedOnline != online || groupName != renderedGroup
+            || renderedTransport != active
             || lastQuery != query || order.indexOfSelectedItem != lastOrder {
             let names = model.catalog?.groups.map(\.name) ?? []
             if names != groups.itemTitles {
@@ -90,7 +107,9 @@ final class NodesPage: NSViewController, NSTableViewDataSource, NSTableViewDeleg
             let prior = !changedFilter && rows.indices.contains(list.table.selectedRow) ? rows[list.table.selectedRow] : nil
             let group = self.group
             let nodes = group?.nodes ?? []
-            rows = Self.filtered(nodes, query: query, order: order.indexOfSelectedItem)
+            renderedTransport = active
+            rows = Self.filtered(nodes, query: query, order: order.indexOfSelectedItem,
+                                 downloads: model.downloads, transport: active)
             revision = current
             renderedOnline = online
             renderedGroup = groupName
@@ -119,22 +138,36 @@ final class NodesPage: NSViewController, NSTableViewDataSource, NSTableViewDeleg
             }
         }
         let testing = groupName.map(model.isProbing) ?? false
+        let saved = group.map(model.session.remembers) ?? false
+        remember.isHidden = online ? group?.fixedIdentity == nil : !model.session.hasRememberedSelections
+        remember.isEnabled = !model.connection.changing && !model.profileBusy && !model.savingSelection
+        remember.title = online ? (saved ? "取消记住" : "记住节点") : "清除固定记录"
+        remember.symbolName = online && !saved ? "pin" : "pin.slash"
+        remember.toolTip = online ? "下次连接时恢复这个策略组的固定节点。换节点或恢复自动后清除记录。" : "清除所有已记住的节点"
         automatic.isHidden = group?.fixed == nil
-        automatic.isEnabled = model.connection == .connected
+        automatic.isEnabled = model.connection == .connected && !model.savingSelection
         probe.isEnabled = testing || (model.connection == .connected && group?.nodes.isEmpty == false)
-        probe.title = testing ? "取消测速" : "全部测速"
+        probe.title = testing ? "取消测延迟" : "批量测延迟"
         probe.symbolName = testing ? "stop.fill" : "speedometer"
         progress.stringValue = groupName.flatMap { model.probeProgress[$0] }.map { "已测 \($0)" } ?? ""
         progress.isHidden = progress.stringValue.isEmpty
     }
 
-    static func filtered(_ nodes: [EngineSnapshot.Node], query: String, order: Int) -> [EngineSnapshot.Node] {
+    static func filtered(_ nodes: [EngineSnapshot.Node], query: String, order: Int,
+                         downloads: [UInt64: AppModel.Download] = [:],
+                         transport: PrivateTransports.Route? = nil) -> [EngineSnapshot.Node] {
         let matching = query.isEmpty ? nodes : nodes.filter {
             $0.name.localizedCaseInsensitiveContains(query) || $0.matchesProtocol(query)
+                || ($0.kind == "fastway-mtls" && transport?.summary.localizedCaseInsensitiveContains(query) == true)
         }
         switch order {
         case 1: return matching.sorted { ($0.delay ?? .max) < ($1.delay ?? .max) }
         case 2: return matching.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        case 3:
+            func speed(_ node: EngineSnapshot.Node) -> Double {
+                node.nodeId.flatMap { downloads[$0]?.speed } ?? -1
+            }
+            return matching.sorted { speed($0) > speed($1) }
         default: return matching
         }
     }
@@ -156,6 +189,15 @@ final class NodesPage: NSViewController, NSTableViewDataSource, NSTableViewDeleg
         model.choose(node.name, group: groupName)
     }
 
+    static func downloadConfirmation(_ name: String) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = "测试「\(name)」的下载速度？"
+        alert.informativeText = "仅通过这个节点向 speed.cloudflare.com 请求 1 MiB 数据，会消耗订阅流量。结果只代表本次请求，不会切换节点或改变分流。"
+        alert.addButton(withTitle: "测试下载")
+        alert.addButton(withTitle: "取消")
+        return alert
+    }
+
     func controlTextDidChange(_ notification: Notification) { update() }
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { DataRow() }
@@ -164,7 +206,16 @@ final class NodesPage: NSViewController, NSTableViewDataSource, NSTableViewDeleg
         guard rows.indices.contains(row) else { return nil }
         let node = rows[row]
         let cell = tableView.makeView(withIdentifier: NodeCell.id, owner: self) as? NodeCell ?? NodeCell()
-        cell.update(node, online: model.connection == .connected, group: group)
+        cell.update(node, online: model.connection == .connected, group: group,
+                    transport: node.kind == "fastway-mtls" ? renderedTransport : nil,
+                    result: node.nodeId.flatMap { model.downloads[$0] }, busy: model.measuringDownload)
+        cell.download.pressed = { [weak self] in
+            guard let self, let groupName else { return }
+            let generation = model.generation
+            let alert = Self.downloadConfirmation(node.name)
+            guard alert.runModal() == .alertFirstButtonReturn, generation == model.generation else { return }
+            model.measureDownload(node, group: groupName)
+        }
         cell.pin.pressed = { [weak self] in self?.choose(node) }
         cell.probe.pressed = { [weak self] in
             guard let self, let groupName else { return }
@@ -177,7 +228,7 @@ final class NodesPage: NSViewController, NSTableViewDataSource, NSTableViewDeleg
 @MainActor
 private final class NodeCell: ListCell {
     static let id = NSUserInterfaceItemIdentifier("node-row")
-    static let widths: [CGFloat?] = [nil, 126, 122, 150]
+    static let widths: [CGFloat?] = [nil, 126, 122, 154]
     private let region = UIStyle.label(size: 12, weight: .medium, color: UIStyle.muted)
     private let name = UIStyle.label(size: 14)
     private let badge = UIStyle.label(size: 11, weight: .semibold, color: UIStyle.green)
@@ -185,8 +236,10 @@ private final class NodeCell: ListCell {
     private let network = UIStyle.caption(size: 11)
     private let bars = UIStyle.icon("chart.bar.fill", size: 12)
     private let delay = UIStyle.label(weight: .medium, monospaced: true)
+    private let rate = UIStyle.caption(size: 11)
+    let download = ActionButton("下载", style: .quiet)
     let pin = ActionButton("固定", symbol: "pin", style: .link)
-    let probe = ActionButton("测速", symbol: "speedometer", style: .quiet)
+    let probe = ActionButton("延迟", style: .quiet)
 
     init() {
         super.init(frame: .zero)
@@ -196,15 +249,16 @@ private final class NodeCell: ListCell {
         region.font = .monospacedSystemFont(ofSize: 12, weight: .medium)
         region.widthAnchor.constraint(equalToConstant: 26).isActive = true
         let node = UIStyle.row([region, name, badge, NSView()], spacing: 8)
-        let time = UIStyle.row([bars, delay, NSView()], spacing: 7)
-        for button in [probe, pin] { button.compact = true }
-        let actions = UIStyle.row([probe, pin, NSView()], spacing: 4)
+        let time = UIStyle.column([UIStyle.row([bars, delay, NSView()], spacing: 7), rate], spacing: 2)
+        for button in [probe, download, pin] { button.compact = true }
+        let actions = UIStyle.row([probe, download, pin, NSView()], spacing: 4)
         let transport = UIStyle.column([kind, network], spacing: 2)
         setContents(ListPane.columns([node, transport, time, actions], widths: Self.widths))
     }
     required init?(coder: NSCoder) { nil }
 
-    func update(_ node: EngineSnapshot.Node, online: Bool, group: EngineSnapshot.Group?) {
+    func update(_ node: EngineSnapshot.Node, online: Bool, group: EngineSnapshot.Group?,
+                transport: PrivateTransports.Route?, result: AppModel.Download?, busy: Bool) {
         let current = online && node.name == group?.current
         let fixed = online && node.name == group?.fixed
         let website = online && group?.usesSeparateWebsite == true && node.name == group?.website
@@ -217,11 +271,17 @@ private final class NodeCell: ListCell {
         name.textColor = current || website ? UIStyle.green : node.available ? UIStyle.ink : UIStyle.muted
         badge.isHidden = !current && !website
         badge.stringValue = fixed ? "已固定" : website ? "官网" : group?.usesSeparateWebsite == true ? "主线" : "当前"
-        kind.stringValue = node.protocolName
-        network.stringValue = node.networkLabel ?? ""
-        network.isHidden = node.network == nil
-        kind.toolTip = node.protocolHelp
-        network.toolTip = kind.toolTip
+        kind.stringValue = transport?.label ?? node.protocolName
+        network.stringValue = transport?.detail ?? node.packetLabel ?? ""
+        network.isHidden = network.stringValue.isEmpty
+        kind.toolTip = transport.map { "新连接    \($0.summary)\n配置文件\n\(node.protocolHelp)" } ?? node.protocolHelp
+        network.toolTip = node.udp == true ? "该配置支持转发应用 UDP，实际可用性取决于节点和网络。" : kind.toolTip
+        rate.stringValue = result?.text ?? ""
+        rate.isHidden = result == nil
+        rate.toolTip = "本次连接中通过该节点下载 1 MiB 的实测速率，不含握手时间。"
+        download.isEnabled = online && !busy && node.available && node.nodeId != nil && node.kind != "fastway-mtls"
+        download.setAccessibilityLabel("测试下载 \(node.name)")
+        download.toolTip = node.kind == "fastway-mtls" ? "请在服务器页对比私人协议" : "通过该节点测试下载速率（1 MiB）"
         if let ms = node.delay {
             delay.stringValue = "\(ms) ms"
             delay.textColor = ms < 120 ? UIStyle.green : ms < 260 ? UIStyle.warning : UIStyle.danger

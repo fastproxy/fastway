@@ -1,5 +1,6 @@
 # Local builds and tools
 .build/
+/.codex-attachments/
 .swiftpm/
 DerivedData/
 xcuserdata/

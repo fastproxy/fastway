@@ -224,7 +224,11 @@ impl Drop for Lease {
 }
 
 fn eligible(target: &Destination) -> bool {
-    if !target.canonical_host || !matches!(target.port, 80 | 443) {
+    matches!(target.port, 80 | 443) && public_target(target)
+}
+
+pub(crate) fn public_target(target: &Destination) -> bool {
+    if !target.canonical_host {
         return false;
     }
     if let Some(ip) = target.ip {
@@ -265,7 +269,7 @@ fn eligible(target: &Destination) -> bool {
         )
 }
 
-pub(super) fn public_ipv4(ip: Ipv4Addr) -> bool {
+pub(crate) fn public_ipv4(ip: Ipv4Addr) -> bool {
     !(ip.is_private()
         || ip.is_loopback()
         || ip.is_link_local()

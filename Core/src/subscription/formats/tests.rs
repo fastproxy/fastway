@@ -445,3 +445,36 @@ fn quantumult_alpn_and_snell_variants() {
         crate::outbound::Connector::from_node(&node).unwrap();
     }
 }
+
+#[test]
+fn preserves_udp_opt_out_and_explicit_encapsulation_for_each_format() {
+    use crate::outbound::datagram::supported;
+
+    for node in [
+        one("proxies: [{name: local, type: socks5, server: node.test, port: 1080, udp: false}]"),
+        one("socks5://node.test:1080?udp=0"),
+        one("[Proxy]\nlocal = socks5, node.test, 1080, udp-relay=false"),
+    ] {
+        assert_eq!(node.udp, Some(false));
+        assert!(!supported(&node));
+    }
+    let vmess = STANDARD.encode(format!(
+        r#"{{"add":"node.test","id":"{ID}","port":443,"udp":false,"packetEncoding":"xudp"}}"#
+    ));
+    let node = one(&format!("vmess://{vmess}"));
+    assert_eq!(node.packet_encoding.as_deref(), Some("xudp"));
+    assert!(!supported(&node));
+    let node = one(&format!("tuic://{ID}:p@node.test:443?udp_relay_mode=quic"));
+    assert_eq!(node.udp_relay_mode.as_deref(), Some("quic"));
+    assert!(supported(&node));
+    let node = one(&format!("vless://{ID}@node.test:443?packetEncoding=xudp"));
+    assert_eq!(node.packet_encoding.as_deref(), Some("xudp"));
+    assert!(supported(&node));
+    let node = one(
+        "proxies: [{name: test, type: socks5, server: node.test, port: 1080, udp-over-tcp: {enabled: true, version: 2}}]",
+    );
+    assert!(!supported(&node));
+    let node = one("socks5://node.test:1080?udp=true&uot=1");
+    assert!(!supported(&node));
+    assert!(NodeList::parse(b"socks5://node.test:1080?udp=1&udp-relay=0").is_err());
+}

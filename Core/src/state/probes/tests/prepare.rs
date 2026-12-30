@@ -45,7 +45,12 @@ async fn real_socks_reply_warms_only_one_matching_flow_and_reports_its_route() -
     let state = planned(&listener, true, true).await?;
     let proxy = TcpListener::bind("127.0.0.1:0").await?;
     let addr = proxy.local_addr()?;
-    let server = tokio::spawn(crate::proxy::serve(proxy, state.clone(), 4, 4096));
+    let server = tokio::spawn(crate::proxy::serve(
+        proxy,
+        state.clone(),
+        Arc::new(tokio::sync::Semaphore::new(4)),
+        4096,
+    ));
     let mut client = TcpStream::connect(addr).await?;
     client
         .write_all(b"\x05\x01\x00\x05\x01\x00\x03\x0bchatgpt.com\x01\xbb")

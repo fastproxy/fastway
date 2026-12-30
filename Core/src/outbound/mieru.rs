@@ -2,7 +2,7 @@
 mod wire;
 
 use anyhow::{Context, Result, ensure};
-use bytes::{BufMut, BytesMut};
+use bytes::BytesMut;
 use rand::Rng;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
@@ -113,10 +113,8 @@ impl Client {
             },
             UP,
         );
-        let target = target.ssr_target();
-        let mut request = vec![5, 1, 0, target.atyp()];
-        request.extend_from_slice(&target.addr_bytes());
-        request.put_u16(target.port());
+        let mut request = vec![5, 1, 0];
+        target.append_socks_address(&mut request);
         let mut wire = BytesMut::from(&nonce[..]);
         tx.segment(OPEN, &request, &mut wire)?;
         stream.write_all(&wire).await?;
@@ -156,6 +154,7 @@ mod tests {
     use super::wire::{HEADER, OPENED, TAG};
     use super::*;
     use crate::outbound::Connector;
+    use bytes::BufMut;
     use serde_json::json;
     use std::time::Duration;
     use tokio::{net::TcpListener, time::timeout};

@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import hashlib
 import json
+import runpy
 import select
 import shutil
 import socket
@@ -58,6 +59,14 @@ class SwitchPeer(MultiplexPeer):
                         sock.sendall(data)
         except (OSError, h2.exceptions.StreamClosedError):
             pass
+
+
+class ServerAuthOnlyPeer(socketserver.BaseRequestHandler):
+    def handle(self):
+        self.request.settimeout(3)
+        with self.server.tls.wrap_socket(self.request, server_side=True) as sock:
+            self.server.hits.append((sock.selected_alpn_protocol(), sock.recv(1)))
+            self.server.finish.set()
 
 
 class BlockedPeer(socketserver.BaseRequestHandler):
@@ -189,7 +198,7 @@ class PrivateTransports(GatewayTestCase):
         self.assertFalse(row(status, "h2")["history"])
         self.assertIsNone(status.get("negotiated"))
 
-    def peer(self, *, legacy_only=False, preconnect=False, standby=True):
+    def listener(self, *, legacy_only=False):
         mock = self.ctx.enter_context(server(SwitchPeer))
         mock.protocols, mock.responses, mock.legacy = [], {}, []
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -199,6 +208,10 @@ class PrivateTransports(GatewayTestCase):
         tls.load_cert_chain(self.pair / "server/server.crt", self.pair / "server/server.key")
         tls.set_alpn_protocols(["http/1.1"] if legacy_only else ["h2", "http/1.1"])
         mock.tls = tls
+        return mock
+
+    def peer(self, *, legacy_only=False, preconnect=False, standby=True):
+        mock = self.listener(legacy_only=legacy_only)
         if standby:
             self.start(mock.port, preconnect=preconnect)
         else:
@@ -214,6 +227,21 @@ class PrivateTransports(GatewayTestCase):
         sock.sendall(b"ping")
         self.assertEqual(verify.receive(sock, 4), b"ping")
         return sock
+
+    @unittest.skipUnless(h2, "requires Python h2")
+    def test_generated_gateway_profile_shares_authenticated_connections(self):
+        mock = self.listener()
+        self.install(mock.port)
+        render = runpy.run_path("scripts/deploy-server.py")["client_profile"]
+        self.engine = Engine(self.root, {}, {})
+        self.engine.config.write_text(render(LOCAL, mock.port))
+        self.engine.start(self.ctx)
+        targets = ["first.example.test:443", "second.example.test:443"]
+        for target in targets:
+            self.echo(target)
+        self.assertEqual(mock.protocols, ["h2"])
+        self.assertEqual(mock.hits, targets)
+        self.assertEqual(self.request()["negotiated"], "h2")
 
     @unittest.skipUnless(h2, "requires Python h2")
     def test_switch_bypasses_prepared_h2_and_keeps_the_existing_transfer(self):
@@ -238,6 +266,27 @@ class PrivateTransports(GatewayTestCase):
         for sock in (first, second):
             sock.sendall(b"held")
             self.assertEqual(verify.receive(sock, 4), b"held")
+
+    def test_default_rejects_missing_device_certificate_request_before_application_data(self):
+        mock = self.ctx.enter_context(server(ServerAuthOnlyPeer))
+        self.start(mock.port)
+        for attempt, protocol in enumerate(("h2", "http/1.1"), 1):
+            with self.subTest(protocol=protocol):
+                tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                tls.minimum_version = ssl.TLSVersion.TLSv1_3
+                tls.num_tickets = 0
+                tls.load_cert_chain(self.pair / "server/server.crt", self.pair / "server/server.key")
+                tls.set_alpn_protocols([protocol])
+                mock.tls = tls
+                mock.hits.clear()
+                mock.finish.clear()
+                self.refused("private.test:443")
+                self.assertTrue(mock.finish.wait(timeout=3))
+                self.assertEqual(mock.hits, [(protocol, b"")])
+                quality = self.engine.status()["quality"]
+                self.assertEqual(quality["tlsFailures"], attempt)
+                self.assertEqual(quality["connectFailures"], 0)
+                self.assertFalse(self.backup.hits)
 
     @unittest.skipUnless(h2, "requires Python h2")
     def test_manual_h2_refuses_implicit_h1_even_after_legacy_negotiation(self):

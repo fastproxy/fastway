@@ -3,6 +3,7 @@ import FastwayCore
 
 enum Defaults {
     static let showMenuSpeed = "showMenuSpeed"
+    static let automaticallyRecoverTunnel = "Fastway.AutomaticallyRecoverTUN"
     static let appearance = "appearance"
 }
 
@@ -194,7 +195,8 @@ final class SettingsPage: NSViewController, NSTextFieldDelegate {
         } else {
             profileHint.stringValue = "正在使用此配置。断开连接后可更换配置或编辑订阅。"
         }
-        importer.isEnabled = model.canChangeProfile
+        importer.title = model.importing ? "取消导入" : "导入配置…"
+        importer.isEnabled = model.canChangeProfile || model.importing
         speed.state = UserDefaults.standard.bool(forKey: Defaults.showMenuSpeed) ? .on : .off
         if editingSave && !model.profileBusy { editingSave = false }
         address.isEditable = model.canChangeProfile && !usesStandby

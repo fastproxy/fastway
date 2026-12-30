@@ -134,6 +134,11 @@ extension EngineSnapshot.Node {
 
     var networkLabel: String? { network.map { "network: \($0)" } }
 
+    var packetLabel: String? {
+        guard udp == true else { return networkLabel }
+        return network.map { "\($0) · UDP 转发" } ?? "UDP 转发"
+    }
+
     var protocolSummary: String {
         kind == "fastway-mtls" && network == "h2" ? "H2 (HTTP/2) · mTLS" : protocolName
     }
@@ -153,6 +158,7 @@ extension EngineSnapshot.Node {
         kind.localizedCaseInsensitiveContains(query)
             || protocolName.localizedCaseInsensitiveContains(query)
             || networkLabel?.localizedCaseInsensitiveContains(query) == true
+            || (udp == true && "UDP 转发".localizedCaseInsensitiveContains(query))
             || (network == "h2" && query.lowercased() == "http/2")
             || ((kind == "hysteria2" || network == "hysteria2") && query.lowercased() == "hy2")
     }

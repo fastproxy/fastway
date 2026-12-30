@@ -5,7 +5,7 @@ use super::{
     probes::ProbeKey,
 };
 use crate::{
-    config::Mode,
+    config::{Input, Mode, Network},
     outbound::{Destination, MuxConnector},
 };
 use arrayvec::ArrayVec;
@@ -174,12 +174,19 @@ impl Catalog {
     }
 
     fn uses_group(&self, host: &str, name: &str) -> bool {
+        let input = Input {
+            host,
+            port: 443,
+            ip: None,
+            network: Network::Tcp,
+            executable: None,
+            resolved: None,
+        };
         for rule in &self.profile.rules {
-            if rule.needs_resolution() {
-                return false;
-            }
-            if rule.matches(host, 443, None, &[]) {
-                return rule.target == name;
+            match rule.evaluate(&input, &self.profile.sets) {
+                Ok(true) => return rule.target == name,
+                Ok(false) => continue,
+                Err(_) => return false,
             }
         }
         self.profile.default_group() == name

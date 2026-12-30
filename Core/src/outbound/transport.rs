@@ -7,14 +7,7 @@ pub(super) fn validate_options(node: &Node) -> Result<()> {
     // the fast path. Only metadata and optional performance/UDP hints may be ignored.
     for option in node.extra.keys() {
         match option.as_str() {
-            "udp"
-            | "udp-relay"
-            | "udp-over-tcp"
-            | "udp-over-tcp-version"
-            | "uot"
-            | "packet-encoding"
-            | "packet-addr"
-            | "xudp"
+            "udp-over-tcp-version"
             | "tfo"
             | "tcp-fast-open"
             | "fast-open"
@@ -22,12 +15,7 @@ pub(super) fn validate_options(node: &Node) -> Result<()> {
             | "icon"
             | "test-url"
             | "server-check-url" => {}
-            "udp-relay-mode"
-            | "max-udp-relay-packet-size"
-            | "reduce-rtt"
-            | "max-open-streams"
-            | "heartbeat-interval"
-            | "request-timeout"
+            "reduce-rtt" | "max-open-streams" | "heartbeat-interval" | "request-timeout"
                 if kind == "tuic" => {}
             "idle-session-check-interval" | "idle-session-timeout" | "min-idle-session"
                 if kind == "anytls" => {}
@@ -98,7 +86,12 @@ pub(super) fn validate_options(node: &Node) -> Result<()> {
             "unexpected upstream username"
         );
     }
-    if node.token.is_some() || node.congestion_controller.is_some() || node.disable_sni {
+    if node.token.is_some()
+        || node.congestion_controller.is_some()
+        || node.disable_sni
+        || node.udp_relay_mode.is_some()
+        || node.max_udp_relay_packet_size.is_some()
+    {
         ensure!(kind == "tuic", "unexpected TUIC options");
     }
     if node.auth.is_some() || node.auth_str.is_some() {

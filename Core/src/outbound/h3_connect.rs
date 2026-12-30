@@ -1,17 +1,20 @@
 use anyhow::{Result, ensure};
 use bytes::{Buf, Bytes};
 use futures_util::{Sink, sink};
-use quinn::{TransportConfig, crypto::rustls::HandshakeData, rustls::RootCertStore};
+use quinn::{crypto::rustls::HandshakeData, rustls::RootCertStore};
 use std::{
     io,
     pin::Pin,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     task::{Context, Poll, ready},
     time::Duration,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
-    time::timeout,
+    time::{Instant, timeout},
 };
 use tokio_util::task::AbortOnDropHandle;
 use xray_proxy::outbound::Http2ConnectRequest;
@@ -42,7 +45,7 @@ impl Client {
                 && node.alpn.as_ref().is_none_or(|alpn| alpn == &["h3"]),
             "HTTP/3 CONNECT requires verified QUIC and h3"
         );
-        let mut transport = TransportConfig::default();
+        let mut transport = quic::transport();
         transport.max_idle_timeout(Some(Duration::from_secs(60).try_into()?));
         Ok(Self {
             server: quic::Server::new(node, roots, b"h3", transport)?,
@@ -79,9 +82,38 @@ type Sender = h3::client::SendRequest<headers::Connect<h3_quinn::OpenStreams>, B
 
 pub(super) struct Session {
     connection: quinn::Connection,
-    _driver: AbortOnDropHandle<()>,
+    driver: AbortOnDropHandle<()>,
+    activity: Activity,
+    retired: AtomicBool,
     sender: tokio::sync::Mutex<Sender>,
     pending: headers::Pending,
+}
+
+struct Activity {
+    started: Instant,
+    last_second: AtomicU64,
+}
+
+impl Activity {
+    fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            last_second: AtomicU64::new(0),
+        }
+    }
+
+    fn record(&self) {
+        let now = self.started.elapsed().as_secs();
+        if now > self.last_second.load(Ordering::Relaxed) {
+            self.last_second.fetch_max(now, Ordering::Relaxed);
+        }
+    }
+
+    fn idle(&self) -> Duration {
+        self.started.elapsed().saturating_sub(Duration::from_secs(
+            self.last_second.load(Ordering::Relaxed),
+        ))
+    }
 }
 
 struct PendingRequest<'a>(&'a headers::Pending);
@@ -106,10 +138,22 @@ impl Session {
         }));
         Ok(Arc::new(Self {
             connection,
-            _driver: driver,
+            driver,
+            activity: Activity::new(),
+            retired: AtomicBool::new(false),
             sender: tokio::sync::Mutex::new(sender),
             pending,
         }))
+    }
+
+    pub(super) fn reusable(&self, idle_limit: Duration) -> bool {
+        !self.driver.is_finished()
+            && !self.retired.load(Ordering::Acquire)
+            && self.activity.idle() < idle_limit
+    }
+
+    pub(super) fn retire(&self) {
+        self.retired.store(true, Ordering::Release);
     }
 
     async fn send_connect(
@@ -132,6 +176,7 @@ impl Session {
         let mut stream = self.send_connect(&request).await?;
         let response = stream.recv_response().await?;
         policy.check(&response)?;
+        self.activity.record();
         let (send, recv) = stream.split();
         let upload = sink::unfold(send, |mut send, data| async move {
             match data {
@@ -142,7 +187,7 @@ impl Session {
             Ok::<_, io::Error>(send)
         });
         Ok(policy.tunnel(Box::new(Tunnel {
-            _session: self.clone(),
+            session: self.clone(),
             recv,
             buffer: Bytes::new(),
             upload: Box::pin(upload),
@@ -153,7 +198,7 @@ impl Session {
 }
 
 struct Tunnel {
-    _session: Arc<Session>,
+    session: Arc<Session>,
     recv: h3::client::RequestStream<headers::Receive, Bytes>,
     buffer: Bytes,
     upload: Pin<Box<dyn Sink<Option<Bytes>, Error = io::Error> + Send>>,
@@ -194,6 +239,7 @@ impl AsyncRead for Tunnel {
         }
         let take = self.buffer.len().min(buf.remaining());
         buf.put_slice(&self.buffer.split_to(take));
+        self.session.activity.record();
         Poll::Ready(Ok(()))
     }
 }
@@ -216,6 +262,7 @@ impl AsyncWrite for Tunnel {
             .as_mut()
             .start_send(Some(Bytes::copy_from_slice(&buf[..len])))?;
         self.advance_upload_without_waiting(cx)?;
+        self.session.activity.record();
         Poll::Ready(Ok(len))
     }
 

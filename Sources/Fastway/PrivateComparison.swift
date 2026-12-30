@@ -41,8 +41,9 @@ struct PrivateComparison: Equatable {
                 return Self(id: history.id, label: date, selected: false, sample: sample)
             }
         }
+        let active = snapshot.activeIDs
         let rows = snapshot.rows.map {
-            Self(id: $0.id, label: $0.label, selected: $0.id == snapshot.selected, sample: $0.history.last)
+            Self(id: $0.id, label: $0.label, selected: active.contains($0.id), sample: $0.history.last)
         }
         return order == .original ? rows : rows.sorted { order.value($0.sample) > order.value($1.sample) }
     }
@@ -100,7 +101,7 @@ final class ComparisonCell: ListCell {
         marker.isHidden = !row.selected
         name.textColor = row.selected ? UIStyle.green : UIStyle.ink
         name.stringValue = row.label
-        name.toolTip = row.selected ? "\(row.label) · 新连接使用此协议" : row.label
+        name.toolTip = row.selected ? "\(row.label) · 当前策略使用此协议" : row.label
         name.setAccessibilityLabel(name.toolTip)
         for (index, value) in [sample?.downloadMbps, sample?.uploadMbps, sample?.ttfbMs, sample?.jitterMs].enumerated() {
             values[index].stringValue = value.map { String(format: index < 2 ? "%.2f" : "%.0f", $0) } ?? "—"

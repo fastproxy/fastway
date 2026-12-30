@@ -79,7 +79,15 @@ impl Client {
         Self::with_roots(node, quic::roots())
     }
 
-    fn with_roots(node: &Node, roots: Arc<RootCertStore>) -> Result<Self> {
+    pub(super) fn with_roots(node: &Node, roots: Arc<RootCertStore>) -> Result<Self> {
+        Self::with_transport(node, roots, quic::transport())
+    }
+
+    pub(super) fn with_transport(
+        node: &Node,
+        roots: Arc<RootCertStore>,
+        mut transport: TransportConfig,
+    ) -> Result<Self> {
         ensure!(
             matches!(node.network.as_deref(), None | Some("quic"))
                 && node.reality_opts.is_none()
@@ -88,7 +96,6 @@ impl Client {
             "unsupported TUIC transport"
         );
         let credentials = Credentials::from_node(node)?;
-        let mut transport = TransportConfig::default();
         transport.congestion_controller_factory(match node.congestion_controller.as_deref() {
             None | Some("cubic") => Arc::new(CubicConfig::default()),
             Some("bbr") => Arc::new(BbrConfig::default()),
@@ -101,16 +108,23 @@ impl Client {
         })
     }
 
+    pub(super) async fn authenticate(
+        &self,
+        dialer: &TransportDialer,
+        resolver: &dyn DnsResolver,
+    ) -> Result<(Connection, u8)> {
+        let connection = self.server.connect(dialer, resolver).await?;
+        self.credentials.authenticate(&connection).await?;
+        Ok((connection, self.credentials.version()))
+    }
+
     pub(super) async fn connect(
         &self,
         target: &Destination,
         dialer: &TransportDialer,
         resolver: &dyn DnsResolver,
     ) -> Result<BoxStream> {
-        let connection = self.server.connect(dialer, resolver).await?;
-        self.credentials.authenticate(&connection).await?;
-
-        let version = self.credentials.version();
+        let (connection, version) = self.authenticate(dialer, resolver).await?;
         let (mut send, mut recv) = connection.open_bi().await?;
         send.write_all(&connect_header(version, target)).await?;
         // Only v4 acknowledges Connect. In v5 the next byte is application data.
@@ -128,7 +142,7 @@ impl Client {
     }
 }
 
-async fn heartbeats(connection: Connection, version: u8) {
+pub(super) async fn heartbeats(connection: Connection, version: u8) {
     loop {
         sleep(HEARTBEAT).await;
         if version == 4 {

@@ -47,6 +47,8 @@ pub struct GroupStatus {
     current: Option<String>,
     fixed: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    fixed_identity: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     website: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     multiplexed: Option<bool>,
@@ -61,6 +63,8 @@ pub struct NodeStatus {
     protocol_version: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     network: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    udp: Option<bool>,
     name: String,
     kind: String,
     delay: Option<u64>,
@@ -110,7 +114,7 @@ impl State {
                 "name":entry.key.name.as_ref(),
                 "type":entry.kind,
                 "alive":delay.is_some(),
-                "udp":false,
+                "udp":entry.udp,
                 "history": delay.map(|value| vec![serde_json::json!({"delay":value})]).unwrap_or_default(),
             })
         }).collect();
@@ -152,7 +156,15 @@ impl State {
             rules_revision: catalog.rules_revision,
             warning: catalog
                 .warning
-                .or_else(|| catalog.provider_errors.values().next().copied()),
+                .or_else(|| catalog.provider_errors.values().next().copied())
+                .or_else(|| {
+                    (!catalog.rule_errors.is_empty()
+                        && catalog
+                            .profile
+                            .remote_rules()
+                            .any(|name| catalog.rule_errors.contains(name)))
+                    .then_some("规则集更新失败，已保留上次验证通过的分流规则。")
+                }),
             groups: changed.then(|| catalog.group_status()),
             providers: changed.then(|| catalog.provider_status()),
             unsupported_count: changed.then(|| {
@@ -213,6 +225,9 @@ impl Catalog {
                             kind: node.map_or_else(|| "内置".into(), |n| n.kind.clone()),
                             protocol_version: node.and_then(|n| n.protocol_version),
                             network: node.and_then(|n| n.network),
+                            udp: node
+                                .filter(|n| self.node_udp(n) && !group.config.disable_udp)
+                                .map(|_| true),
                             delay: history.and_then(|h| h.latest()),
                             tested: history.is_some(),
                             available: m.available,
@@ -225,6 +240,7 @@ impl Catalog {
                     kind: group.config.kind.clone(),
                     current: self.current(name).map(str::to_owned),
                     fixed: selection.fixed_label().map(str::to_owned),
+                    fixed_identity: self.fixed_identity(name),
                     website: service.and_then(|(website, _)| website.map(str::to_owned)),
                     multiplexed: service.map(|(_, enabled)| enabled),
                     nodes,

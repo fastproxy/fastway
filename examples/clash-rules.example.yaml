@@ -1,0 +1,17 @@
+proxies:
+  - {name: Local, type: socks5, server: 127.0.0.1, port: 1081, udp: true}
+proxy-groups:
+  - name: Default
+    type: select
+    proxies: [Local]
+rule-providers:
+  internal:
+    type: inline
+    behavior: domain
+    payload: ['+.corp.test']
+rules:
+  - PROCESS-NAME,ExampleVPN,REJECT
+  - RULE-SET,internal,REJECT
+  - GEOIP,private,REJECT,no-resolve
+  - NETWORK,udp,Default
+  - MATCH,Default

@@ -170,7 +170,7 @@ final class FastwayWindow: NSWindowController, NSWindowDelegate {
     func focusSubscription() { settings.focusSubscription() }
 
     func update() {
-        if model.connection == .connected, selectedPage == .connection || selectedPage == .server {
+        if model.connection == .connected, selectedPage == .connection || selectedPage == .server || selectedPage == .nodes {
             model.privateServer?.refresh()
         }
         switch selectedPage {
@@ -262,7 +262,7 @@ private final class Sidebar: NSViewController, NSTableViewDelegate, NSTableViewD
         let state = model.connection
         let color = state.changing ? UIStyle.warning : state == .connected ? UIStyle.green : UIStyle.faint
         if connection.accessibilityLabel() != state.title {
-            connection.stringValue = state.changing ? String(state.button.prefix(3)) : state.title
+            connection.stringValue = state == .recovering ? "恢复中" : state.changing ? String(state.button.prefix(3)) : state.title
             connection.setAccessibilityLabel(state.title)
             connection.textColor = color
             indicator.fill = color

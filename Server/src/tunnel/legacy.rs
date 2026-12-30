@@ -21,7 +21,7 @@ use tokio_util::{
     io::{SinkWriter, StreamReader},
 };
 
-use super::{DIAL, HEADER, Target, relay};
+use super::{DIAL, HEADER, Target, Upstream};
 use crate::private_transport::Transport;
 
 pub(crate) async fn serve(kind: Transport, tls: TlsStream<TcpStream>) -> Result<()> {
@@ -44,23 +44,22 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             let (authority, pending) = timeout(HEADER, Snell::request(socket, password)).await??;
             let upstream = connect(&authority).await?;
             let client = timeout(HEADER, pending.accept(password)).await??;
-            relay(client, upstream).await?;
+            upstream.pipe(client).await?;
         }
         Transport::Mieru => {
             let (authority, pending) = timeout(HEADER, Mieru::request(socket, password)).await??;
             let upstream = connect(&authority).await?;
             let client = timeout(HEADER, pending.accept()).await??;
-            relay(client, upstream).await?;
+            upstream.pipe(client).await?;
         }
         _ => bail!("invalid paired transport"),
     }
     Ok(())
 }
 
-async fn connect(authority: &str) -> Result<TcpStream> {
+async fn connect(authority: &str) -> Result<Upstream> {
     let target = Target::parse(authority).context("invalid paired destination")?;
     let upstream = timeout(DIAL, target.connect()).await??;
-    upstream.set_nodelay(true)?;
     Ok(upstream)
 }
 

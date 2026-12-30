@@ -12,11 +12,6 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde_json::{Value, json};
-use ssr_client_rs::{
-    config::SsrClientConfig,
-    crypto::{CipherType, ObfsType, ProtocolType, TargetAddr as SsrTarget},
-    local::SsrClient,
-};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf},
     net::TcpStream,
@@ -54,7 +49,7 @@ impl dyn Stream {
 
 pub type BoxStream = Box<dyn Stream>;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Destination {
     pub host: String,
     pub port: u16,
@@ -99,16 +94,27 @@ impl Destination {
         )
     }
 
-    fn ssr_target(&self) -> SsrTarget {
+    pub(crate) fn append_socks_address(&self, out: &mut Vec<u8>) {
         match self.ip {
-            Some(IpAddr::V4(ip)) => SsrTarget::IPv4(ip.octets(), self.port),
-            Some(IpAddr::V6(ip)) => SsrTarget::IPv6(ip.octets(), self.port),
-            None => SsrTarget::Domain(self.host.as_str().into(), self.port),
+            Some(IpAddr::V4(ip)) => {
+                out.push(1);
+                out.extend_from_slice(&ip.octets());
+            }
+            Some(IpAddr::V6(ip)) => {
+                out.push(4);
+                out.extend_from_slice(&ip.octets());
+            }
+            None => {
+                out.extend_from_slice(&[3, self.host.len() as u8]);
+                out.extend_from_slice(self.host.as_bytes());
+            }
         }
+        out.extend_from_slice(&self.port.to_be_bytes());
     }
 }
 
 mod anytls;
+pub(crate) mod datagram;
 mod h2_connect;
 mod h3_connect;
 mod hysteria;
@@ -116,11 +122,14 @@ mod hysteria2;
 mod mieru;
 mod mtls;
 mod naive;
+#[path = "../../Shared/private_ss.rs"]
+mod private_ss;
 mod quic;
 mod simple_obfs;
 mod snell;
 mod socks4;
 mod ssh;
+mod ssr;
 mod tuic;
 mod verified_tls;
 pub(crate) use mtls::{Failure as MtlsFailure, PrivatePeers};
@@ -136,7 +145,7 @@ pub enum Connector {
     PrivateHy2(Box<mtls::hysteria2::Client>),
     Xray(Box<TcpOutbound>),
     Mux(Arc<MuxConnector>),
-    Ssr(SsrClient, Destination),
+    Ssr(Box<ssr::Client>, Destination),
     SimpleObfs(simple_obfs::Client, Destination),
     Mieru(mieru::Client, Destination),
     Snell(snell::Client, Destination),
@@ -207,44 +216,16 @@ impl Connector {
         // Classic Shadowsocks stream methods use SSR's origin/plain wire format.
         if node.kind == "ssr"
             || node.kind == "ss"
-                && matches!(
-                    node.cipher.as_deref(),
-                    Some(
-                        "aes-128-cfb"
-                            | "aes-192-cfb"
-                            | "aes-256-cfb"
-                            | "aes-128-ctr"
-                            | "aes-192-ctr"
-                            | "aes-256-ctr"
-                            | "chacha20"
-                            | "chacha20-ietf"
-                            | "salsa20"
-                            | "rc4-md5"
-                    )
-                )
+                && node
+                    .cipher
+                    .as_deref()
+                    .is_some_and(|name| private_ss::CLASSIC_METHODS.contains(&name))
         {
             ensure!(
                 raw_tcp(node) && !node.tls && node.reality_opts.is_none() && node.alpn.is_none(),
                 "unsupported SSR transport"
             );
-            let config = SsrClientConfig {
-                server: node.server.clone(),
-                server_port: node.port,
-                password: node
-                    .password
-                    .clone()
-                    .filter(|s| !s.is_empty())
-                    .context("missing proxy password")?,
-                method: CipherType::from_name(
-                    node.cipher.as_deref().context("SSR cipher is missing")?,
-                )?,
-                protocol: ProtocolType::from_name(node.protocol.as_deref().unwrap_or("origin"))?,
-                protocol_param: node.protocol_param.clone().unwrap_or_default(),
-                obfs: ObfsType::from_name(node.obfs.as_deref().unwrap_or("plain"))?,
-                obfs_param: node.obfs_param.clone().unwrap_or_default(),
-                ..Default::default()
-            };
-            return Ok(Self::Ssr(SsrClient::new(config), server));
+            return Ok(Self::Ssr(Box::new(ssr::Client::new(node)?), server));
         }
         if node.kind == "vless"
             && raw_tcp(node)
@@ -374,14 +355,10 @@ impl Connector {
                 let socket = dial_direct(server, dialer, resolver).await?;
                 timeout(Duration::from_secs(8), client.connect(socket, destination)).await??
             }
-            Self::Ssr(client, server) => Box::new(
-                client
-                    .open_session_over(
-                        dial_direct(server, dialer, resolver).await?,
-                        destination.ssr_target(),
-                    )
-                    .await?,
-            ),
+            Self::Ssr(client, server) => {
+                let socket = dial_direct(server, dialer, resolver).await?;
+                timeout(Duration::from_secs(8), client.open(socket, destination)).await??
+            }
             Self::VlessTcp { address, id } => {
                 let mut stream = dial_direct(address, dialer, resolver).await?;
                 let header = encode_request_header(&VlessRequest {

@@ -4,6 +4,8 @@
 
 **Keep developing `fastway-mtls` and prefer HTTP/2 CONNECT for daily use.** Fastway manages device pairing, destination authorization, connection reuse, and recovery. It uses TLS 1.3 and standard transports. The measurements support further work on connection management. They give no reason to design a new cipher or wire format.
 
+The [H2 follow-up](#private-h2-follow-up) separates the benefit of switching from H1 from the gains for existing H2 users.
+
 The study ranks paths by the time to complete the same work. Privacy and bandwidth decide close results. Each candidate must preserve authentication, routing rules, and recovery. H1, H2, and H3 refer to HTTP/1.1, HTTP/2, and HTTP/3. The names in these tests describe [Fastway's paired implementations](../Shared/private_transport.rs). Subscription clients and upstream programs need separate measurements.
 
 | Workload or goal | Choice and tradeoff |
@@ -132,3 +134,103 @@ The criteria below are proposals for a future evaluation. The app retains its [e
 1. Preserve TLS 1.3 mutual authentication, the private CA, server IP verification, and [destination checks after resolution](../Server/src/target.rs). Honor rules and pinned nodes. A certificate failure or authenticated denial must never trigger standby. Never silently go direct or replay a request.
 2. Keep disclosure timing and recovery policy equal. Measure first connections, reuse, pages, downloads, and uploads separately. Send each request only over its selected path. Keep the [connection pool](../Core/src/outbound/mtls/multiplex.rs) limits on concurrency and idle time.
 3. Start with 7 paired rounds on the same authorized route. Consider a new default after at least 6 wins, median savings above 10%, a shorter total time, and no regression in the slowest round or failure count. For close results, favor less speculative disclosure, fewer extra connections, and lower traffic overhead.
+
+## Private H2 follow-up
+
+**Use H2 for newly generated profiles.** Existing H2 users benefit most when opening many connections or moving large files over high-bandwidth links with high latency. Profiles that omit `network` still use H1. Add `network: h2` to the private node to retain existing rules and standby policy. Manually pinning a transport disables standby.
+
+This follow-up used Chrome 159 and [two builds from the same baseline](benchmarks.md#concurrent-private-h2-tunnels). We rechecked the earlier Safari data offline. Safari did not run the updated build. Each group used seven independent Chrome launches, interleaving the same tasks within each round. The test gateway mapped synthetic targets to a local HTTPS site. The H1 template enabled site preconnection, but the synthetic host was ineligible. Other browser paths disabled it. No path used a prepared site connection. The browser stopped the clock after reading the response, then verified the digest. The site checked upload lengths and digests. Each new TCP connection incurred an extra RTT, with TCP acknowledgments still local. Internet speed and packet loss remain untested in this comparison.
+
+### Which requests got faster
+
+The first two rows start from the previous H1 template. All other rows start from the previous H2. Times are medians and full ranges in milliseconds. Savings are medians of the paired percentages. Negative values mean a slowdown. Rows from separate experiments cannot be added.
+
+| Workload | RTT / Mbit/s | Previous | Updated H2 | Saved | Wins |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Eight tasks from H1 | 40 ms / 100 | 1096.3 (1057.0–1117.9) | 926.3 (878.0–942.5) | 15.5% | 7/7 |
+| Eight tasks from H1 | 120 ms / 40 | 2870.6 (2841.2–2899.1) | 2387.2 (2340.3–2397.5) | 17.3% | 7/7 |
+| Eight tasks from H2 | 40 ms / 100 | 928.4 (884.5–946.0) | 926.3 (878.0–942.5) | 0.4% | 5/7 |
+| Eight tasks from H2 | 120 ms / 40 | 2373.8 (2340.8–2412.1) | 2387.2 (2340.3–2397.5) | −0.1% | 3/7 |
+| 12 new ports at once | 40 ms / 100 | 220.7 (217.4–228.8) | 173.3 (166.1–186.3) | 21.8% | 7/7 |
+| 12 new ports at once | 120 ms / 40 | 630.5 (623.7–636.1) | 446.2 (434.3–462.2) | 29.0% | 7/7 |
+| 12 new ports at once | 120 ms / 100 | 626.0 (620.9–628.2) | 424.0 (419.4–429.9) | 32.3% | 7/7 |
+| 24 new ports at once | 40 ms / 100 | 247.4 (239.6–261.9) | 203.8 (199.0–218.4) | 16.9% | 7/7 |
+| 24 new ports at once | 120 ms / 100 | 627.8 (619.8–636.3) | 444.9 (432.6–466.3) | 28.9% | 7/7 |
+| Then download 10 × 512 KiB | 40 ms / 100 | 585.0 (578.8–600.1) | 588.5 (573.4–592.9) | −1.1% | 3/7 |
+| Then download 10 × 512 KiB | 120 ms / 100 | 817.2 (812.7–832.4) | 820.1 (815.9–854.2) | −0.4% | 2/7 |
+| 1 MiB download | 120 ms / 100 | 279.2 (275.6–280.8) | 209.4 (209.2–214.9) | 24.0% | 7/7 |
+| 1 MiB download | 120 ms / 40 | 340.7 (336.1–364.5) | 339.5 (336.3–345.8) | <0.1% | 4/7 |
+| 4 MiB download | 120 ms / 100 | 810.4 (801.9–814.1) | 678.1 (673.8–683.1) | 16.0% | 7/7 |
+| 4 MiB download | 120 ms / 40 | 976.4 (972.6–980.5) | 974.6 (972.3–982.6) | −0.2% | 2/7 |
+| 4 MiB upload | 120 ms / 100 | 808.2 (804.5–829.5) | 683.8 (679.8–690.7) | 15.5% | 7/7 |
+| 4 MiB upload | 120 ms / 40 | 970.6 (969.1–972.6) | 971.9 (970.5–973.0) | −0.1% | 0/7 |
+
+The eight everyday tasks follow the earlier workload. H1 used six gateway connections. Both H2 builds used one. Starting with a warm connection, opening 12 or 24 new ports added a second connection on the previous H2. The updated pool reused the first. For all six tasks together, including the 12 ports, cold start, reuse, page, download and upload, paired median savings were 6.5%, 9.0% and 13.7% in the order shown. Ten parallel downloads took slightly longer. Single transfers had no consistent gain at 40 Mbit/s.
+
+The [client](../Core/src/outbound/mtls/multiplex.rs) counts pending and active tunnels together. It admits up to 96 per connection and applies a lower [peer limit](https://www.rfc-editor.org/rfc/rfc9113.html#section-5.1.2) to new streams once received. The pool keeps at most two accepting connections. A lost TCP packet can delay several streams.
+
+[Both receivers](../Shared/private_transport.rs) increased the per-stream window from 1 MiB to 1280 KiB and kept the 4 MiB connection window. Updating the client affects downloads. Updating the gateway affects uploads. The upload test gave the inner site an 8 MiB window. For each build and direction, we stopped reads on one, two or three streams five times each. All 60 small requests got the right reply within 900 ms. With an experimental 2 MiB client window and three stalled streams, all five probes had to wait for one stalled stream to close.
+
+### Seven transports on the same build
+
+A separate run used the same updated core for all eight tasks. Only the gateway used BBR. Times are medians and full ranges in milliseconds.
+
+| Transport | 40 ms / 100 Mbit/s | 120 ms / 40 Mbit/s |
+| --- | ---: | ---: |
+| H2 | 944.9 (912.7–1028.1) | 2425.4 (2381.6–2444.1) |
+| TUIC v5 BBR | 929.4 (882.4–944.9) | 2381.8 (2333.5–2404.7) |
+| H3 BBR | 935.5 (877.3–949.9) | 2394.0 (2338.8–2450.8) |
+| H3 CUBIC | 1111.1 (1069.0–1250.6) | 2940.3 (2863.6–3266.7) |
+| H1 | 1130.5 (1090.8–1154.0) | 2915.4 (2869.9–2937.1) |
+| Naive | 1123.2 (1082.6–1144.7) | 2907.1 (2869.5–2933.5) |
+| VLESS | 1131.5 (1087.3–1146.7) | 2899.0 (2866.6–2938.4) |
+
+TUIC v5 BBR beat H2 in all 14 rounds. Its paired median savings relative to H2 were 3.3% and 2.0%, with about 4% more bidirectional payload. H3 BBR won six rounds and four rounds respectively. These options require a separate UDP listener, and manual selection changes standby behavior. The gains fall below the suggested 10% threshold above.
+
+With 12 concurrent ports, a page, a 1 MiB download and a 256 KiB upload among the six tasks, H2 finished first in all 21 rounds across three links. Each row below compares the same work across seven interleaved rounds in the follow-up experiments.
+
+| Task and simulated link | H2 | TUIC v5 BBR | H3 BBR |
+| --- | ---: | ---: | ---: |
+| Six tasks · 40 ms / 100 Mbit/s | 698.3 (685.6–813.4) | 858.5 (832.1–955.5) | 854.9 (841.1–941.8) |
+| Six tasks · 120 ms / 40 Mbit/s | 1897.7 (1863.6–1924.3) | 2338.5 (2314.1–2374.4) | 2363.5 (2331.3–2388.3) |
+| Six tasks · 120 ms / 100 Mbit/s | 1678.6 (1646.2–1692.5) | 2298.3 (2260.8–2337.0) | 2341.3 (2311.3–2364.3) |
+| Cold start · 120 ms / 100 Mbit/s | 629.3 (625.9–633.7) | 507.9 (499.5–508.6) | 504.5 (500.9–510.0) |
+| 256 KiB upload · 120 ms / 100 Mbit/s | 146.6 (145.6–150.1) | 582.2 (571.3–617.0) | 589.8 (570.5–609.8) |
+| 4 MiB upload · 120 ms / 100 Mbit/s | 686.5 (679.7–708.2) | 747.0 (734.8–783.1) | 758.9 (742.8–886.0) |
+| 4 MiB download · 120 ms / 100 Mbit/s | 680.9 (676.3–693.5) | 870.0 (865.5–962.7) | 879.3 (863.3–976.5) |
+
+Both BBR paths opened the first site sooner. The extra upload time exceeded the savings on the first visit. TCP acknowledgments stayed local while QUIC acknowledgments crossed the delayed queues. The comparison cannot isolate the effect of congestion control.
+
+### Visible traffic differences
+
+The test reused site connections at 40 ms and 100 Mbit/s. Each path ran 105 mixed tasks and a separate set of 140 regular requests. Each regular pair carried the same response continuously and with pauses. D measures the distance between the empirical distributions of a single metric and the first direct Chrome H2 control, from 0 to 1.
+
+| Tasks | Path | Up D | Down D | Total D | Span D |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Mixed | Direct repeat | 0.010 | 0.000 | 0.010 | 0.057 |
+| Mixed | Previous H2 | 0.133 | 0.019 | 0.029 | 0.152 |
+| Mixed | Updated H2 | 0.133 | 0.019 | 0.029 | 0.181 |
+| Regular | Direct repeat | 0.000 | 0.000 | 0.007 | 0.064 |
+| Regular | Previous H2 | 0.950 | 0.071 | 0.071 | 0.200 |
+| Regular | Updated H2 | 0.950 | 0.071 | 0.071 | 0.186 |
+
+Regular requests sent a median of 63 upstream bytes when direct and 94 with either H2 build. The updated H2 had a slightly larger span D in the mixed tasks. In another comparison, upstream D for H2, Naive and VLESS was 0.124, 0.152 and 0.105 on mixed tasks and 0.900 for all three on regular requests. Fewer handshakes reduce some overhead. The measurements still show differences from direct browser traffic. D cannot predict a detection rate.
+
+The UDP comparison used native Chrome H3 on a dedicated loopback port and rejected TCP fallback. Each path used seven independent launches with the same 15 mixed tasks after the first connection and about 500 ms between tasks. The private paths carried browser connections to the H2 site. Direct H3 used a separate site with identical bodies. Site implementations and acknowledgment behavior differ.
+
+| Against native H3 | Up D | Down D | Total D | Span D |
+| --- | ---: | ---: | ---: | ---: |
+| Native H3 repeat | 0.038 | 0.010 | 0.019 | 0.086 |
+| H3 CUBIC | 0.324 | 0.029 | 0.029 | 0.114 |
+| H3 BBR | 0.343 | 0.029 | 0.019 | 0.381 |
+| TUIC v5 BBR | 0.343 | 0.029 | 0.019 | 0.371 |
+
+### Device authentication and site preconnection
+
+When a peer presented a server certificate without requesting the device credential, the previous default client could begin sending application protocol bytes. The updated client checks [device certificate selection](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.4.2.3) on every private TCP connection and disables resumption and early data. We ran seven trials each for H1 and H2, both default and pinned. All 14 previous default trials sent application bytes. None of the 28 updated trials did. Neither build reached standby. The check confirms client selection only. The [gateway](../Server/src/main.rs) still has to validate the device independently.
+
+[Generated profiles](../scripts/deploy-server.py) retain site preconnection. After a real reply the core may send an extra CONNECT to an [eligible site](../deploy/private-proxy.en.md#what-the-gateway-covers). It sends no page content ahead of time, but the gateway sees the destination and the site may receive an extra connection. Set the top-level `x-fastway-preconnect` to `false` to turn this off while retaining H2 reuse.
+
+The updated client loaded the generated profile and made four local echo requests. The second repeated the first destination after allowing time for preconnection. In seven rounds at 120 ms, the repeat took 136.3 (129.5–153.7) ms with preconnection and 266.9 (259.0–281.5) ms without. Four-request totals were 1081.3 (1058.5–1094.3) and 1225.0 (1175.8–1256.4) ms respectively. Both used one gateway connection. Enabling preconnection sent five CONNECTs for four requests. Disabling it sent four. No real sites were contacted. This experiment cannot estimate the everyday hit rate.
+
+This follow-up covered 6,055 Chrome tasks and 13,461 verified HTTP response bodies. All path and body checks passed without simulator queue overflows. Requests within a launch share connections, so the body count does not measure independent sample size. The totals exclude the earlier 0.3.0 study.

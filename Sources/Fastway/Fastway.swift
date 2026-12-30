@@ -54,7 +54,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model else { return .terminateNow }
-        if model.connection.changing || model.profileBusy { return .terminateCancel }
+        if !model.connection.canInterrupt || model.profileBusy { return .terminateCancel }
         do {
             try model.finishForQuit()
             return .terminateNow
@@ -139,14 +139,26 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("显示主窗口", #selector(showMainWindow)))
         let state = model.connection
         let toggleTitle = state == .disconnected && model.session.requiresCleanup ? "恢复系统代理" : state.button
-        menu.addItem(item(toggleTitle, #selector(toggleConnection), state: state == .connected, enabled: model.canToggleConnection))
+        menu.addItem(item(toggleTitle, #selector(toggleConnection(_:)), value: model.connectionActionID,
+                          state: state == .connected, enabled: model.canToggleConnection))
         menu.addItem(item(state == .switchingTransport ? "正在切换连接方式…" : "TUN 模式", #selector(toggleTunnel),
                           state: model.usesTunnel, enabled: model.canChangeTransport))
-        if model.profileName == nil && model.canChangeProfile {
+        menu.addItem(item("TUN 自动恢复", #selector(toggleTunnelRecovery), state: model.automaticallyRecoverTunnel))
+        let events = model.session.store.tunnelEvents
+        let history = item("TUN 事件记录", nil, enabled: !events.isEmpty)
+        history.submenu = NSMenu(title: history.title)
+        history.submenu?.autoenablesItems = false
+        for record in events.reversed() {
+            history.submenu?.addItem(item(record.title, nil, enabled: false))
+        }
+        menu.addItem(history)
+        if model.importing {
+            menu.addItem(item("取消导入", #selector(importProfile)))
+        } else if model.profileName == nil && model.canChangeProfile {
             menu.addItem(item("导入配置…", #selector(importProfile)))
         }
 
-        if let snapshot = model.snapshot {
+        if state == .connected, let snapshot = model.snapshot {
             menu.addItem(.separator())
             if let standby = snapshot.standby, standby.state == .active {
                 menu.addItem(item("旧订阅正在转发 \(standby.activeCount) 条连接", nil, enabled: false))
@@ -167,7 +179,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         submenu.addItem(item("自动选择", #selector(chooseNode(_:)), value: [group.name], state: group.fixed == nil))
                     }
                     let testing = model.isProbing(group.name)
-                    submenu.addItem(item(testing ? "取消测速" : "全部测速", #selector(probeGroup(_:)), value: group.name,
+                    submenu.addItem(item(testing ? "取消测延迟" : "批量测延迟", #selector(probeGroup(_:)), value: group.name,
                                          enabled: testing || !group.nodes.isEmpty))
                     if !group.nodes.isEmpty { submenu.addItem(.separator()) }
                     for node in group.nodes {
@@ -219,7 +231,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func focusSearch() { windowController.focusSearch() }
     @objc private func showSettings() { windowController.activate(.settings); showWindow() }
-    @objc private func toggleConnection() { model.toggleConnection() }
+    @objc private func toggleConnection(_ item: NSMenuItem) {
+        guard item.representedObject as? Int == model.connectionActionID else { return }
+        model.toggleConnection()
+    }
+    @objc private func toggleTunnelRecovery() { model.automaticallyRecoverTunnel.toggle() }
     @objc private func toggleTunnel() { model.setTunnelEnabled(!model.usesTunnel) }
 
     @objc private func quit() { NSApp.terminate(nil) }
@@ -259,22 +275,80 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func importProfile() {
-        guard model.canChangeProfile, openPanel == nil else { return }
+        if model.importing {
+            model.cancelImport()
+            return
+        }
+        guard model.canChangeProfile, openPanel == nil, let window = windowController.window else { return }
         showWindow()
         let panel = NSOpenPanel()
         panel.title = "导入代理配置"
         panel.prompt = "导入"
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
         panel.allowedContentTypes = [UTType(filenameExtension: "yaml"), UTType(filenameExtension: "yml"), .json].compactMap { $0 }
+        let useScript = Self.scriptOption()
+        panel.accessoryView = useScript
+        panel.isAccessoryViewDisclosed = true
         openPanel = panel
-        guard let window = windowController.window else { return }
         panel.beginSheetModal(for: window) { [weak self, weak panel] result in
             guard let self else { return }
+            let url = panel?.url
             openPanel = nil
-            if result == .OK, let url = panel?.url {
-                model.importProfile(url)
+            guard result == .OK, let url else { return }
+            if useScript.state == .on {
+                chooseScript(for: url, in: window)
+            } else {
+                validateImport(url, script: nil)
             }
         }
+    }
+
+    static func scriptOption() -> NSButton {
+        let option = NSButton(checkboxWithTitle: "选择本地 Clash Verge 脚本（仅本次导入）", target: nil, action: nil)
+        option.sizeToFit()
+        return option
+    }
+
+    private func chooseScript(for url: URL, in window: NSWindow) {
+        let panel = NSOpenPanel()
+        panel.title = "选择可信的本地 JavaScript"
+        panel.message = "脚本可读取配置中的密码和订阅地址。仅允许更改分流规则和策略组。请仅运行已检查的 .js 文件。不会下载远程脚本。"
+        panel.prompt = "运行并预览"
+        panel.allowedContentTypes = [.javaScript]
+        openPanel = panel
+        panel.beginSheetModal(for: window) { [weak self, weak panel] result in
+            guard let self else { return }
+            let script = panel?.url
+            openPanel = nil
+            guard result == .OK, let script else { return }
+            validateImport(url, script: script)
+        }
+    }
+
+    private func validateImport(_ url: URL, script: URL?) {
+        model.importProfile(url, script: script) { preview in
+            guard script != nil || !preview.warnings.isEmpty else { return true }
+            return Self.confirmation(preview, scripted: script != nil).runModal() == .alertFirstButtonReturn
+        } onFailure: { message in
+            let alert = NSAlert()
+            alert.messageText = "请检查配置"
+            alert.informativeText = message
+            alert.runModal()
+        }
+    }
+
+    static func confirmation(_ preview: ImportPreview, scripted: Bool) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = scripted ? "导入脚本生成的配置？" : "检查配置兼容性"
+        var details = "本地配置含 \(preview.proxies) 个节点、\(preview.groups) 个策略组、\(preview.rules) 条规则（未下载订阅）。"
+        if scripted {
+            details += "\n将保存本次运行的结果。连接和刷新订阅时不会再次运行脚本。"
+        }
+        if !preview.warnings.isEmpty {
+            details += "\n\n" + preview.warnings.joined(separator: "\n")
+        }
+        alert.informativeText = details
+        alert.addButton(withTitle: "导入")
+        alert.addButton(withTitle: "取消")
+        return alert
     }
 }

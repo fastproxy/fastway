@@ -1,14 +1,21 @@
 mod config;
 mod control;
 mod egress;
+mod import;
 mod outbound;
 #[path = "../../Shared/private_transport.rs"]
 pub mod private_transport;
+#[path = "../../Shared/private_udp.rs"]
+mod private_udp;
+mod process;
 mod proxy;
+mod ruledata;
 #[cfg(target_os = "linux")]
 mod splice;
 mod state;
 mod subscription;
+#[cfg(target_os = "macos")]
+mod tun;
 
 use std::{
     net::Ipv4Addr,
@@ -24,7 +31,7 @@ use tokio::{
     signal::unix::{SignalKind, signal},
 };
 
-const USAGE: &str = "fastway-core --config PATH [--state-dir PATH] [--asset-dir PATH] [--proxy-port PORT] [--control-port PORT] [--control-socket PATH] [--max-connections COUNT] [--relay-buffer-kib SIZE] [--supervised | --check | --subscription-settings | --subscription-catalog [--provider NAME] | --set-subscription MINUTES [--provider NAME]]";
+const USAGE: &str = "fastway-core --config PATH [--state-dir PATH] [--asset-dir PATH] [--proxy-port PORT] [--control-port PORT] [--control-socket PATH] [--max-connections COUNT] [--relay-buffer-kib SIZE] [--supervised | --check | --check-import [--scripted ORIGINAL] | --profile-json | --subscription-settings | --subscription-catalog [--provider NAME] | --set-subscription MINUTES [--provider NAME]]";
 
 struct Options {
     config: PathBuf,
@@ -37,6 +44,9 @@ struct Options {
     relay_buffer_kib: usize,
     supervised: bool,
     check: bool,
+    check_import: bool,
+    scripted: Option<PathBuf>,
+    profile_json: bool,
     subscription_interval: Option<u64>,
     read_subscriptions: bool,
     subscription_catalog: bool,
@@ -58,6 +68,9 @@ impl Options {
             relay_buffer_kib: 64,
             supervised: false,
             check: false,
+            check_import: false,
+            scripted: None,
+            profile_json: false,
             subscription_interval: None,
             read_subscriptions: false,
             subscription_catalog: false,
@@ -95,6 +108,9 @@ impl Options {
                 }
                 "--supervised" => options.supervised = true,
                 "--check" | "-t" => options.check = true,
+                "--check-import" => options.check_import = true,
+                "--scripted" => options.scripted = Some(value()?.into()),
+                "--profile-json" => options.profile_json = true,
                 "--subscription-settings" => options.read_subscriptions = true,
                 "--subscription-catalog" => options.subscription_catalog = true,
                 "--provider" => {
@@ -112,6 +128,26 @@ impl Options {
             }
         }
         options.config = config.context("a configuration path is required")?;
+        ensure!(
+            options.scripted.is_none() || options.check_import,
+            "--scripted requires --check-import"
+        );
+        ensure!(
+            [
+                options.check,
+                options.check_import,
+                options.profile_json,
+                options.supervised,
+                options.read_subscriptions,
+                options.subscription_catalog,
+                options.subscription_interval.is_some()
+            ]
+            .into_iter()
+            .filter(|b| *b)
+            .count()
+                <= 1,
+            "incompatible operation flags"
+        );
         ensure!(
             (1..=16_384).contains(&options.max_connections),
             "max connections must be 1–16384"
@@ -141,6 +177,17 @@ async fn run() -> Result<()> {
     let Some(options) = Options::parse()? else {
         return Ok(());
     };
+    if options.profile_json {
+        return import::export(&options.config);
+    }
+    if options.check_import {
+        return import::check(
+            &options.config,
+            options.asset_dir.as_deref(),
+            options.scripted.as_deref(),
+        )
+        .await;
+    }
     if options.read_subscriptions {
         return subscription::settings(&options.config);
     }
@@ -207,6 +254,19 @@ async fn run() -> Result<()> {
         )
         .await?,
     );
+    let permits = Arc::new(tokio::sync::Semaphore::new(options.max_connections));
+    #[cfg(target_os = "macos")]
+    let _tun = options
+        .supervised
+        .then(|| {
+            tun::listen(
+                proxy_port,
+                state.clone(),
+                permits.clone(),
+                options.relay_buffer_kib * 1024,
+            )
+        })
+        .transpose()?;
     state.start_background();
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -233,7 +293,7 @@ async fn run() -> Result<()> {
         json!({"proxyPort": proxy_port, "controlPort": control_port})
     );
     tokio::select! {
-        result = proxy::serve(listener, state, options.max_connections, options.relay_buffer_kib * 1024) => result?,
+        result = proxy::serve(listener, state, permits, options.relay_buffer_kib * 1024) => result?,
         _ = terminate.recv() => {},
         _ = interrupt.recv() => {},
         _ = parent_closed(options.supervised) => {}

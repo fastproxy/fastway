@@ -18,7 +18,7 @@ impl reqwest::dns::Resolve for HttpDns {
     }
 }
 
-struct NoFallback;
+pub(crate) struct NoFallback;
 #[async_trait::async_trait]
 impl DnsResolver for NoFallback {
     async fn resolve(
@@ -43,6 +43,22 @@ pub struct Egress {
     pub dialer: Arc<TransportDialer>,
     pub resolver: Arc<CachingDnsResolver>,
     pub client: reqwest::Client,
+    interface: Option<String>,
+}
+
+impl Egress {
+    pub(crate) fn rules_client(&self) -> Result<reqwest::Client> {
+        let mut builder = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(12))
+            .redirect(reqwest::redirect::Policy::none());
+        if let Some(iface) = &self.interface {
+            builder = builder
+                .interface(iface)
+                .dns_resolver(Arc::new(HttpDns(self.resolver.clone())));
+        }
+        Ok(builder.build()?)
+    }
 }
 
 pub fn initial() -> Result<Egress> {
@@ -63,7 +79,7 @@ pub fn configure(network: Option<PhysicalNetwork>) -> Result<Egress> {
     let mut dialer = TransportDialer::system()?;
     let mut dns: Arc<dyn DnsResolver> = Arc::new(SystemDnsResolver);
     let mut http = reqwest::Client::builder();
-    let bound = network.is_some();
+    let interface = network.as_ref().map(|net| net.interface.clone());
     if let Some(PhysicalNetwork {
         interface: iface,
         servers,
@@ -96,10 +112,11 @@ pub fn configure(network: Option<PhysicalNetwork>) -> Result<Egress> {
         http = http.interface(&iface);
     }
     let cache = Arc::new(CachingDnsResolver::with_ttl(dns, Duration::from_secs(30)));
-    if bound {
+    if interface.is_some() {
         http = http.dns_resolver(Arc::new(HttpDns(cache.clone())));
     }
     Ok(Egress {
+        interface,
         dialer: Arc::new(dialer),
         resolver: cache,
         client: http

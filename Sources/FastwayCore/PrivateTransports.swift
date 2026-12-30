@@ -2,7 +2,7 @@ import Foundation
 
 public struct PrivateTransports: Decodable, Equatable, Sendable {
     public enum Mode: String, Codable, CaseIterable, Sendable {
-        case `default`, manual, smart, fastest, latency, stable
+        case `default`, manual, traffic, smart, fastest, latency, stable
     }
 
     public struct Policy: Encodable, Equatable, Sendable {
@@ -27,6 +27,7 @@ public struct PrivateTransports: Decodable, Equatable, Sendable {
         public let id: String
         public let label: String
         public let multiplexed: Bool
+        public let udpPort: UInt16?
         public let attempts: Int
         public let successes: Int
         public let reused: Int
@@ -49,6 +50,7 @@ public struct PrivateTransports: Decodable, Equatable, Sendable {
     public let configured: String
     public let selected: String
     public let negotiated: String?
+    public let trafficClass: String?
     public let mode: Mode
     public let running: Bool
     public let completed: Int

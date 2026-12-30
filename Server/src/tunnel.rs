@@ -5,11 +5,12 @@ use std::{
 
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, split},
+    net::TcpStream,
     sync::Notify,
     time::timeout,
 };
 
-use crate::target::Target;
+pub(crate) mod datagram;
 
 mod encrypted;
 mod extended_http;
@@ -26,6 +27,46 @@ const IDLE: Duration = Duration::from_secs(300);
 const PARENT_IDLE: Duration = Duration::from_secs(90);
 const MAX_HEADER: u64 = 8192;
 
+enum Target<'a> {
+    Web(crate::target::Target<'a>),
+    Datagram(&'static datagram::Service),
+}
+
+enum Upstream {
+    Tcp(TcpStream),
+    Udp(datagram::Flow<'static>),
+}
+
+impl<'a> Target<'a> {
+    fn parse(authority: &'a str) -> Option<Self> {
+        if let Some(service) = datagram::Service::get(authority) {
+            return Some(Self::Datagram(service));
+        }
+        crate::target::Target::parse(authority).map(Self::Web)
+    }
+
+    async fn connect(self) -> io::Result<Upstream> {
+        match self {
+            Self::Web(target) => Upstream::tcp(target.connect().await?),
+            Self::Datagram(service) => Ok(Upstream::Udp(service.acquire()?)),
+        }
+    }
+}
+
+impl Upstream {
+    fn tcp(socket: TcpStream) -> io::Result<Self> {
+        socket.set_nodelay(true)?;
+        Ok(Self::Tcp(socket))
+    }
+
+    async fn pipe(self, client: impl AsyncRead + AsyncWrite + Unpin) -> io::Result<()> {
+        match self {
+            Self::Tcp(socket) => relay(client, socket).await,
+            Self::Udp(flow) => flow.serve(client).await,
+        }
+    }
+}
+
 pub(crate) async fn serve_private(
     kind: crate::private_transport::Transport,
     tls: tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
@@ -37,7 +78,7 @@ pub(crate) async fn serve_private(
         Naive | TrustTunnel => extended_http::serve(kind, tls).await,
         Snell | Mieru => legacy::serve(kind, tls).await,
         Ssh => private_ssh::serve(tls).await,
-        H2 | H1 | Hy2 | H3 | Tuic | Tuic4 | Hysteria => anyhow::bail!("wrong listener"),
+        H2 | H1 | Hy2 | H3 | Tuic | Tuic4 | Hysteria | WireGuard => anyhow::bail!("wrong listener"),
     }
 }
 
@@ -96,7 +137,6 @@ pub async fn serve(client: impl AsyncRead + AsyncWrite + Unpin) -> io::Result<()
         }
         _ => return reject(&mut client, "502 Bad Gateway").await,
     };
-    upstream.set_nodelay(true)?;
     timeout(HEADER, async {
         client
             .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
@@ -104,7 +144,7 @@ pub async fn serve(client: impl AsyncRead + AsyncWrite + Unpin) -> io::Result<()
         client.flush().await
     })
     .await??;
-    relay(client, upstream).await
+    upstream.pipe(client).await
 }
 
 async fn reject(client: &mut (impl AsyncWrite + Unpin), status: &str) -> io::Result<()> {
