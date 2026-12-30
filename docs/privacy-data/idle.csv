@@ -1,0 +1,7 @@
+seconds,baseline_packets,baseline_bytes,privacy_wg_packets,privacy_wg_bytes,privacy_h3_packets,privacy_h3_bytes
+15,1,60,1,60,0,0
+60,1,60,1,60,0,0
+95,1,60,4,216,2,170
+125,1,60,4,216,2,170
+155,1,60,4,216,2,170
+195,1,60,4,216,2,170

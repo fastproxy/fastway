@@ -4,6 +4,8 @@
 
 This setup pairs one Mac with a Linux server that has a public IPv4 address. Fastway uses TLS 1.3 mutual authentication before sending HTTP CONNECT on the default TCP service. The client verifies the IP in the server certificate. Each side trusts a separate issuer for its peer.
 
+For `fwp-wg` or `fwp-h3`, use the [dedicated gateway procedure](privacy.en.md). The H2 deployment script and its transport menu configure the existing listeners.
+
 ## What the gateway covers
 
 - Each service admits up to 32 pending handshakes, with at most eight per source IP. Devices behind one public address share that limit. Authentication, failure, cancellation, or an eight-second timeout releases the slot. The primary and Hysteria 2 services have independent limits. The multi-protocol service shares one budget across TCP and UDP.

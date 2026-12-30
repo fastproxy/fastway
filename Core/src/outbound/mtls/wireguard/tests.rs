@@ -32,6 +32,7 @@ fn keys_have_one_canonical_encoding_and_no_extra_lines() {
 struct Answer {
     calls: AtomicUsize,
     ips: Vec<[u8; 4]>,
+    tls: bool,
 }
 
 #[async_trait]
@@ -40,11 +41,17 @@ impl DnsQueryTransport for Answer {
         &self,
         server: &NameServer,
         transport: DnsQueryTransportKind,
-        _: DnsQueryMetadata<'_>,
+        metadata: DnsQueryMetadata<'_>,
         query: &[u8],
     ) -> io::Result<Vec<u8>> {
-        assert_eq!(server, &NameServer::Socket((dns::SERVER, 53).into()));
-        assert_eq!(transport, DnsQueryTransportKind::Udp);
+        assert_eq!(metadata.dispatch, xray_transport::DnsQueryDispatch::Routed);
+        let (port, kind) = if self.tls {
+            (853, DnsQueryTransportKind::Tls)
+        } else {
+            (53, DnsQueryTransportKind::Udp)
+        };
+        assert_eq!(server, &NameServer::Socket((dns::SERVER, port).into()));
+        assert_eq!(transport, kind);
         assert_eq!(&query[query.len() - 4..], &[0, 1, 0, 1]);
         self.calls.fetch_add(1, Ordering::Relaxed);
         let mut response = query.to_vec();
@@ -62,6 +69,22 @@ impl DnsQueryTransport for Answer {
 async fn checks_every_dns_address_before_opening_a_single_destination() -> Result<()> {
     let server = IpAddr::from([9, 9, 9, 9]);
     let target = Destination::new("www.example.org", 8443)?;
+    let strict: dns::Metadata =
+        serde_json::from_str(r#"{"ip":"1.1.1.1","tls-name":"dns.example.org","trust":"public"}"#)?;
+    let classic = dns::Upstream::Classic(dns::SERVER);
+    let strict = strict.prepare(server, Path::new(""))?;
+    for (upstream, tls) in [(classic, false), (strict, true)] {
+        check_answers(&upstream, tls, server, &target).await?;
+    }
+    Ok(())
+}
+
+async fn check_answers(
+    upstream: &dns::Upstream,
+    tls: bool,
+    server: IpAddr,
+    target: &Destination,
+) -> Result<()> {
     for other in [
         [127, 0, 0, 1],
         [169, 254, 169, 254],
@@ -71,20 +94,22 @@ async fn checks_every_dns_address_before_opening_a_single_destination() -> Resul
         [198, 18, 0, 1],
         [224, 1, 1, 1],
     ] {
-        let dns = dns::resolver(Arc::new(Answer {
+        let dns = upstream.resolver(Arc::new(Answer {
             calls: 0.into(),
             ips: vec![[8, 8, 8, 8], other],
+            tls,
         }));
-        assert!(destination(&target, server, &dns).await.is_err());
+        assert!(destination(target, server, &dns).await.is_err());
     }
     let exchange = Arc::new(Answer {
         calls: 0.into(),
         ips: vec![[8, 8, 8, 8]],
+        tls,
     });
-    let dns = dns::resolver(exchange.clone());
+    let dns = upstream.resolver(exchange.clone());
     for _ in 0..2 {
         assert_eq!(
-            destination(&target, server, &dns).await?,
+            destination(target, server, &dns).await?,
             SocketAddr::from(([8, 8, 8, 8], 8443))
         );
     }
@@ -120,6 +145,7 @@ async fn lazy_reuse_is_scoped_to_egress_and_idle_cleanup_spares_open_flows() -> 
                 keepalive: 0,
             }],
         },
+        protection: None,
         session: Arc::default(),
         opening: Semaphore::new(8),
     };
@@ -127,17 +153,17 @@ async fn lazy_reuse_is_scoped_to_egress_and_idle_cleanup_spares_open_flows() -> 
     for host in ["127.0.0.1", "::1", "router.local", "192.168.0.1"] {
         assert!(
             client
-                .route(&Destination::new(host, 53)?, &first)
+                .route(&Destination::new(host, 53)?, &first.dialer)
                 .await
                 .is_err()
         );
     }
     assert!(client.session.lock().await.is_none());
-    let (old, reused) = client.session(&first).await?;
+    let (old, reused) = client.session(&first.dialer).await?;
     assert!(!reused);
-    assert!(client.session(&first).await?.1);
+    assert!(client.session(&first.dialer).await?.1);
     let next = crate::egress::configure(None)?;
-    let (current, reused) = client.session(&next).await?;
+    let (current, reused) = client.session(&next.dialer).await?;
     assert!(!reused && !old.tunnel.is_live());
     let flow = current.tunnel.open_udp(([8, 8, 8, 8], 53).into()).await?;
     let monitor = current.tunnel.clone();
@@ -176,12 +202,27 @@ fn accepts_only_one_key_and_a_pinned_peer() -> Result<()> {
             "127.0.0.1:51821".parse().unwrap(),
             secret.as_bytes(),
             json.as_bytes(),
+            Path::new(""),
         )
     };
-    let config = parse(&format!("{key}\n"), &metadata)?;
+    let (config, _) = parse(&format!("{key}\n"), &metadata)?;
     assert_eq!(config.peers.len(), 1);
     assert_eq!(config.peers[0].keepalive, 0);
     assert_eq!(config.mtu, 1360);
+    let explicit = metadata.replace('{', r#"{"dns":"192.0.1.53","#);
+    assert!(matches!(
+        parse(&key, &explicit)?.1,
+        Some(dns::Upstream::Classic(ip)) if ip == Ipv4Addr::new(192, 0, 1, 53)
+    ));
+    for blocked in [
+        "127.0.0.1",
+        "10.0.0.1",
+        "169.254.169.254",
+        "192.0.2.7",
+        "::1",
+    ] {
+        assert!(parse(&key, &explicit.replace("192.0.1.53", blocked)).is_err());
+    }
     for bad in [
         STANDARD.encode([0u8; 32]),
         format!("{key}\n{key}"),
@@ -201,6 +242,63 @@ fn accepts_only_one_key_and_a_pinned_peer() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn strict_dns_requires_exact_metadata_and_dedicated_local_trust() -> Result<()> {
+    use std::{fs, os::unix::fs::symlink};
+
+    let (secret, metadata) = identity();
+    let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir(&dir)?;
+    let parse = |dns: &str| {
+        let json = metadata.replace('{', &format!(r#"{{"dns":{dns},"#));
+        configuration(
+            "9.9.9.9:51821".parse().unwrap(),
+            secret.as_bytes(),
+            json.as_bytes(),
+            &dir,
+        )
+    };
+    let public = r#"{"ip":"1.1.1.1","tls-name":"dns.example.org","trust":"public"}"#;
+    assert!(matches!(parse(public)?.1, Some(dns::Upstream::Tls { .. })));
+    for invalid in [
+        public.replace("public", "auto"),
+        public.replace("1.1.1.1", "9.9.9.9"),
+        public.replace("1.1.1.1", "192.168.1.2"),
+        public.replace("1.1.1.1", "dns.example.org"),
+        public.replace("dns.example.org", "1.1.1.1"),
+        public.replace("dns.example.org", "*.example.org"),
+        public.replace("dns.example.org", "dns..org"),
+        public.replace(r#","trust":"public""#, ""),
+        public.replace('{', r#"{"port":853,"#),
+        public.replace('{', r#"{"ip":"2.2.2.2","#),
+        r#"["1.1.1.1","dns.example.org","public"]"#.into(),
+    ] {
+        assert!(parse(&invalid).is_err(), "{invalid}");
+    }
+
+    let private = public.replace("public", "private");
+    let cert = rcgen::generate_simple_self_signed(vec!["dns.example.org".into()])?;
+    let pem = format!(
+        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+        STANDARD.encode(cert.cert.der())
+    );
+    fs::write(dir.join("server-ca.crt"), &pem)?;
+    assert!(parse(&private).is_err());
+    let ca = dir.join("dns-ca.crt");
+    symlink("server-ca.crt", &ca)?;
+    assert!(parse(&private).is_err());
+    fs::remove_file(&ca)?;
+    fs::write(&ca, pem.repeat(2))?;
+    assert!(parse(&private).is_err());
+    fs::write(&ca, pem)?;
+    assert!(matches!(
+        parse(&private)?.1,
+        Some(dns::Upstream::Tls { .. })
+    ));
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
 struct Reject(AtomicBool);
 
 impl SocketProtector for Reject {
@@ -215,18 +313,28 @@ async fn one_device_per_network_and_no_unprotected_retry() -> Result<()> {
     let peer = UdpSocket::bind("127.0.0.1:0").await?;
     let (secret, metadata) = identity();
     let client = Client {
-        config: configuration(peer.local_addr()?, secret.as_bytes(), metadata.as_bytes())?,
+        config: configuration(
+            peer.local_addr()?,
+            secret.as_bytes(),
+            metadata.as_bytes(),
+            Path::new(""),
+        )?
+        .0,
+        protection: None,
         session: Arc::default(),
         opening: Semaphore::new(8),
     };
     let egress = crate::egress::configure(None)?;
-    let (first, second) = tokio::join!(client.session(&egress), client.session(&egress));
+    let (first, second) = tokio::join!(
+        client.session(&egress.dialer),
+        client.session(&egress.dialer)
+    );
     let (a, reused_a) = first?;
     let (b, reused_b) = second?;
     assert_ne!(reused_a, reused_b);
     assert!(Arc::ptr_eq(&a, &b));
     let target = Destination::new("1.1.1.1", 53)?;
-    let relay = client.datagram(&target, &egress).await?;
+    let relay = client.datagram(&target, &egress.dialer).await?;
     assert!(relay.send(&[0; 1360]).await.is_err());
     relay.send(b"loopback only").await?;
     let mut packet = [0; 1500];
@@ -237,12 +345,12 @@ async fn one_device_per_network_and_no_unprotected_retry() -> Result<()> {
     let reject = Arc::new(Reject(AtomicBool::new(false)));
     let mut blocked = crate::egress::configure(None)?;
     blocked.dialer = Arc::new(TransportDialer::system()?.with_socket_protector(reject.clone()));
-    assert!(client.session(&blocked).await.is_err());
+    assert!(client.session(&blocked.dialer).await.is_err());
     assert!(reject.0.load(Ordering::Relaxed));
     assert!(!a.tunnel.is_live());
     assert!(
         client
-            .session(&egress)
+            .session(&egress.dialer)
             .await
             .is_ok_and(|(_, reused)| !reused)
     );

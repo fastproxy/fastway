@@ -1,0 +1,5 @@
+mode,requests,hello,tls,dns853,udp53,tcp53,a,aaaa,target,delivered
+classic,4,0,0,0,8,0,4,4,3,3
+strict,4,1,1,6,0,0,3,3,3,3
+wrong,1,48,0,0,0,0,0,0,0,0
+expired,1,48,0,0,0,0,0,0,0,0

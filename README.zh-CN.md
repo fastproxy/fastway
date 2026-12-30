@@ -45,6 +45,10 @@ Linux 上的 SOCKS5 直连 TCP 可用 `splice` 在内核中转发。加密连接
 
 ## 私人网关
 
+开发版提供两种[固定隐私模式](deploy/privacy.md)。高性能隐私模式使用 `network: fwp-wg`，HTTP/3 MASQUE 使用 `network: fwp-h3`。每种模式都需要专用网关和单节点本地配置。私人连接失败即停止，显式直连规则仍然有效。Fastway 隐藏该配置的逐条连接明细。
+
+使用 `fwp-wg` 时，务必对公网关闭后端 UDP 51821。下文开放 WireGuard 端口的说明仅适用于旧版 H2 配置。配对时可为 WireGuard 隧道选用严格 DNS over TLS。HTTP/3 网关使用它的系统解析器。查看[Safari 和 Chrome 对照实测](docs/fwp-validation.zh-CN.md)及[此前的通话与故障恢复实测](docs/privacy-validation.zh-CN.md)。
+
 部署脚本新生成的配置使用 `network: h2`，多个请求可复用已认证的 TCP 连接。现有配置保持原样。省略 `network` 时仍使用 HTTP/1.1。
 
 使用仅含一个已配对 H2 节点、没有订阅提供方的配置时，打开**服务器**或按 **⌘6** 即可[对比传输性能](docs/guide.zh-CN.md#对比私人协议)。切换只影响新连接，无需重连 TUN。选回**默认 H2** 可沿用配置中的分流和备用策略。

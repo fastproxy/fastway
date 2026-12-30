@@ -123,6 +123,7 @@ Use TUN or a local client that supports [SOCKS5 UDP ASSOCIATE](https://datatrack
 | SOCKS5, Shadowsocks | Plain SOCKS5 with the relay on the same IP as its control peer. Raw Shadowsocks AEAD or 2022 without plugins. |
 | VLESS, VMess, Trojan | Compatible stream transports. VMess and Trojan support raw TCP, WebSocket and HTTPUpgrade. VMess and VLESS can use XUDP. Vision still enforces its UDP/443 policy. |
 | Public Hysteria 2, TUIC v4/v5 | The upstream must permit datagrams. TUIC supports native and QUIC stream relay modes. Path MTU and protocol packet limits apply. |
+| Paired `fwp-wg` or `fwp-h3` | Set `udp: true`. The WireGuard backend enforces the UDP port list after decryption. MASQUE uses CONNECT-UDP with native QUIC datagrams. Packets above the path limit can be lost. |
 | Private `fastway-mtls`, TLS transports | [Enable both ends](../deploy/private-proxy.en.md#forward-app-udp) to send datagrams over the selected authenticated stream, including private Hysteria 2. Multiplexed transports use separate connections for application TCP and UDP. The first datagram requires a new handshake. |
 | [Paired WireGuard](../deploy/wireguard-mac/README.md) | Uses its own UDP channel and keys. The TLS gateway port list does not apply. Set `udp: false` on the node or `disable-udp: true` on the group to block application UDP. |
 | Other node types, including public SSR | No app UDP. |
@@ -139,9 +140,15 @@ Use `type: fastway-mtls` in a local profile for a [paired gateway](../deploy/pri
 
 | Setting on the private node | Gateway service | When to use it |
 | --- | --- | --- |
+| `network: fwp-wg` | Dedicated TCP and UDP port | Use a separate WireGuard device key, authenticated control, and in-place header protection. |
+| `network: fwp-h3` | Dedicated UDP port | Use mutual TLS over QUIC, HTTP/3 CONNECT for TCP, and CONNECT-UDP for app datagrams. |
 | Omit `network` | TCP 443 | Open a separate HTTP/1.1 CONNECT tunnel for each connection. Older profiles can keep this setting. |
 | `network: h2` | Same TCP service | New profiles use H2 to share authenticated connections. Older gateways can negotiate HTTP/1.1. |
 | `network: hysteria2` | Separate UDP 443 service | [Test QUIC alongside TCP](../deploy/private-proxy.en.md#test-hysteria-2-alongside-tcp) with the same certificates. Each session carries up to 64 concurrent streams. |
+
+[Pair a privacy gateway](../deploy/privacy.en.md) before importing its local profile. The **服务器** page shows the fixed mode. Change profiles to switch modes. A private connection that fails cannot try another transport, bare WireGuard, or a direct route. The direct mode and explicit `DIRECT` rules still send traffic outside the gateway. Connection details are hidden, including direct flows. Aggregate counters remain available.
+
+The earlier names `privacy-wg` and `privacy-h3` remain valid inputs. The app shows `fwp-wg` and `fwp-h3`. Select strict DNS over TLS for `fwp-wg` at pairing time to protect queries all the way to your resolver. If verification fails, the query fails. Compatible port 53 settings keep their original behavior. The HTTP/3 gateway resolves names with its system resolver. Both modes expose traffic sizes, timing and the gateway IP to observers. See the [browser comparison](fwp-validation.zh-CN.md).
 
 Only the TCP options support [time-limited standby](../deploy/private-proxy.en.md#time-limited-standby). A private Hysteria 2 profile must contain one node and no providers, standby policy, or group fallback. Omit the group to get a manual `select` group with no scheduled probes. Fastway returns an error without retrying over TCP or another node. Explicit `DIRECT` and `REJECT` rules still apply.
 

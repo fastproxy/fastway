@@ -159,7 +159,6 @@ impl Rule {
         ) == Ok(true)
     }
 
-    #[cfg(test)]
     pub fn needs_resolution(&self) -> bool {
         self.predicate.needs_resolution()
     }
@@ -336,7 +335,6 @@ impl Predicate {
         Ok(())
     }
 
-    #[cfg(test)]
     fn needs_resolution(&self) -> bool {
         match self {
             Self::Ip(_, no) | Self::GeoIp { no_resolve: no, .. } => !no,

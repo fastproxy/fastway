@@ -82,6 +82,25 @@ struct InterfaceTests {
     }
 
     @Test @MainActor
+    func privacyProfilesShowTheirPinnedTransport() throws {
+        let data = Data("""
+        [
+          {"name":"A","kind":"fastway-mtls","network":"fwp-wg","udp":true,"tested":false,"available":true},
+          {"name":"B","kind":"fastway-mtls","network":"fwp-h3","udp":true,"tested":false,"available":true},
+          {"name":"C","kind":"fastway-mtls","network":"h2","tested":false,"available":true}
+        ]
+        """.utf8)
+        let nodes = try JSONDecoder().decode([EngineSnapshot.Node].self, from: data)
+        #expect(nodes.map(\.isPrivacyMode) == [true, true, false])
+        #expect(nodes[0].protocolName == "fwp-wg · 高性能隐私 · WireGuard")
+        #expect(nodes[1].protocolName == "fwp-h3 · HTTP/3 隐私 · MASQUE")
+        #expect(nodes[0].matchesProtocol("WireGuard"))
+        #expect(nodes[1].matchesProtocol("masque"))
+        #expect(nodes[0].configuredTransport == "type: fastway-mtls  ·  network: fwp-wg")
+        #expect(nodes[1].packetLabel == "fwp-h3 · UDP 转发")
+    }
+
+    @Test @MainActor
     func recentQualitySeparatesPrimaryStagesFromFinalOutcomes() throws {
         _ = NSApplication.shared
         let row = QualityRow()

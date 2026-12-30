@@ -142,7 +142,7 @@ pub enum Connector {
     Tuic(tuic::Client),
     PooledXray(XrayPool),
     FastwayMtls(mtls::Client),
-    PrivateHy2(Box<mtls::hysteria2::Client>),
+    Dedicated(mtls::dedicated::Client),
     Xray(Box<TcpOutbound>),
     Mux(Arc<MuxConnector>),
     Ssr(Box<ssr::Client>, Destination),
@@ -206,8 +206,8 @@ impl Connector {
                 no_transport_options(node) && node.alpn.is_none(),
                 "unexpected private transport options"
             );
-            let connector = if node.private_hysteria2() {
-                mtls::hysteria2::Client::load(node).map(|client| Self::PrivateHy2(Box::new(client)))
+            let connector = if node.privacy().is_some() || node.private_hysteria2() {
+                mtls::dedicated::Client::load(node).map(Self::Dedicated)
             } else {
                 mtls::Client::load(node).map(Self::FastwayMtls)
             };
@@ -279,7 +279,7 @@ impl Connector {
         resolver: &dyn DnsResolver,
     ) -> Result<BoxStream> {
         let stream: BoxStream = match self {
-            Self::PrivateHy2(client) => {
+            Self::Dedicated(client) => {
                 return Ok(client.connect(destination, dialer, &mut false).await?);
             }
             Self::FastwayMtls(client) => {

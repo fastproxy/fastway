@@ -19,7 +19,11 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{outbound::Destination, process::Source, state::State};
+use crate::{
+    outbound::{Destination, datagram::DatagramTooLarge},
+    process::Source,
+    state::State,
+};
 
 const FLOW_LIMIT: usize = 32;
 const QUEUE_DEPTH: usize = 8;
@@ -295,7 +299,11 @@ async fn run(
     let upload = async {
         while let Some(payload) = input.receive().await? {
             ensure!(!flow.policy.is_cancelled(), "route changed");
-            flow.relay.send(&payload).await?;
+            match flow.relay.send(&payload).await {
+                Ok(()) => {}
+                Err(error) if error.is::<DatagramTooLarge>() => continue,
+                Err(error) => return Err(error),
+            }
             flow.stats.upload(payload.len());
             touch();
         }

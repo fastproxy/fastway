@@ -56,23 +56,35 @@ struct PrivateServerTests {
     }
 
     @Test
-    func eligibilityRequiresASingleLocalH2Profile() throws {
-        func eligible(kind: String = "fastway-mtls", network: String, quality: Bool = true) throws -> Bool {
+    func distinguishesLockedPrivacyProfilesFromSwitchableH2() throws {
+        func profile(kind: String = "fastway-mtls", network: String, quality: Bool = true,
+                     mode: String = "rule") throws -> EngineSnapshot {
             let qualityField = quality
                 ? #""quality":{"successes":0,"failures":0,"standbyRecoveries":0,"preconnectHits":0},"# : ""
             let data = Data("""
-            {"mode":"rule","proxyPort":4000,"uploadTotal":0,"downloadTotal":0,"activeCount":0,
+            {"mode":"\(mode)","proxyPort":4000,"uploadTotal":0,"downloadTotal":0,"activeCount":0,
              "groups":[{"name":"AUTO","kind":"select","current":"Private","nodes":[
               {"name":"Private","kind":"\(kind)","network":"\(network)","available":true,"tested":false}
              ]}],"providers":[],"unsupportedCount":0,"rules":[],\(qualityField)"catalogRevision":0,"rulesRevision":0}
             """.utf8)
-            return try JSONDecoder().decode(EngineSnapshot.self, from: data).hasPrivateServer
+            return try JSONDecoder().decode(EngineSnapshot.self, from: data)
         }
-        #expect(try eligible(network: "h2"))
-        #expect(try !eligible(network: "h2", quality: false))
-        #expect(try !eligible(network: "hysteria2"))
-        #expect(try !eligible(network: "tcp"))
-        #expect(try !eligible(kind: "vless", network: "h2"))
+        #expect(try profile(network: "h2").hasPrivateServer)
+        #expect(try profile(network: "h2").privacyNode == nil)
+        #expect(try !profile(network: "h2", quality: false).hasPrivateServer)
+        #expect(try !profile(network: "hysteria2").hasPrivateServer)
+        #expect(try !profile(network: "tcp").hasPrivateServer)
+        #expect(try !profile(kind: "vless", network: "h2").hasPrivateServer)
+        for mode in ["fwp-wg", "fwp-h3"] {
+            let fixed = try profile(network: mode)
+            #expect(!fixed.hasPrivateServer)
+            #expect(fixed.privacyNode?.network == mode)
+            #expect(fixed.displayedNode?.network == mode)
+            let direct = try profile(network: mode, mode: "direct")
+            #expect(direct.displayedNode == nil)
+            #expect(direct.privacyNode?.network == mode)
+            #expect(try profile(network: mode, quality: false).privacyNode == nil)
+        }
     }
 
     private func wait(_ condition: () -> Bool) async throws {

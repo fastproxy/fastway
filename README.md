@@ -45,6 +45,10 @@ Linux can use `splice` for direct SOCKS5 TCP relays. Encrypted paths keep their 
 
 ## Private gateway
 
+Two [paired privacy modes](deploy/privacy.en.md) are available in this development build. Select `network: fwp-wg` for protected WireGuard or `network: fwp-h3` for HTTP/3 MASQUE. Both require a dedicated gateway and a single local node. A failed private connection stops. Explicit direct routes still apply, and Fastway hides connection details for the profile.
+
+For `fwp-wg`, keep backend UDP port 51821 closed to the public network. The public WireGuard instructions below apply only to the older H2 profile. At pairing time, you can enable strict DNS over TLS inside the WireGuard tunnel. The HTTP/3 gateway uses its system resolver. See the [Safari and Chrome comparison](docs/fwp-validation.zh-CN.md) and the [earlier call and recovery study](docs/privacy-validation.zh-CN.md) in Chinese.
+
 New profiles from the deployment script use `network: h2` to share authenticated TCP connections. Existing profiles keep their settings. Omitting `network` selects HTTP/1.1.
 
 With one paired H2 node and no subscription providers, open **服务器** (Server) or press **⌘6** to [compare transports](docs/guide.md#compare-private-transports). Changes apply to new connections without restarting TUN. Choose **默认 H2** to use the profile’s routing and standby settings.

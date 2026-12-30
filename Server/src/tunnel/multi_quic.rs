@@ -28,14 +28,20 @@ use crate::quic::Quic;
 use crate::{
     HANDSHAKE, Identity,
     admission::Sources,
+    privacy::Grant,
     private_transport::{Listener as ListenerKind, Transport},
     tls_config,
 };
 
+mod connect_udp;
+#[path = "../../../Shared/masque.rs"]
+mod masque;
 #[path = "../../../Shared/private_quic.rs"]
 mod wire;
 
 const AUTH_WINDOW: u32 = 64 * 1024;
+// Quinn drops older datagrams on overflow. Leave room for a burst of origin replies.
+const DOWNLINK_DATAGRAM_BUFFER: usize = 32 * 1024;
 type H3 = h3::server::Connection<h3_quinn::Connection, Bytes>;
 type H3Request = h3::server::RequestResolver<h3_quinn::Connection, Bytes>;
 type H3Stream = h3::server::RequestStream<h3_quinn::BidiStream<Bytes>, Bytes>;
@@ -44,6 +50,7 @@ pub struct Listener {
     quic: Quic,
     endpoint: Endpoint,
     expires: Instant,
+    grant: Option<Grant>,
 }
 
 struct Session {
@@ -51,6 +58,7 @@ struct Session {
     connection: Connection,
     expires: Instant,
     protocol: Protocol,
+    gateway: Option<Arc<connect_udp::Gateway>>,
 }
 
 enum Protocol {
@@ -60,7 +68,7 @@ enum Protocol {
 }
 
 enum Request {
-    Http3(Box<H3Request>),
+    Http3(Box<H3Request>, Option<Arc<connect_udp::Gateway>>),
     Raw(Transport, SendStream, RecvStream),
 }
 
@@ -73,9 +81,31 @@ fn protocols() -> impl Iterator<Item = Transport> {
 
 impl Listener {
     pub fn bind(address: SocketAddrV4, identity: Identity, quic: Quic) -> Result<Self> {
+        Self::listen(address, identity, quic, None)
+    }
+
+    pub fn bind_privacy(
+        address: SocketAddrV4,
+        identity: Identity,
+        quic: Quic,
+        grant: Grant,
+    ) -> Result<Self> {
+        Self::listen(address, identity, quic, Some(grant))
+    }
+
+    fn listen(
+        address: SocketAddrV4,
+        identity: Identity,
+        quic: Quic,
+        grant: Option<Grant>,
+    ) -> Result<Self> {
         let expires = deadline(&identity.cert)?;
         let mut tls = tls_config(identity).context("Cannot load server credentials")?;
-        tls.alpn_protocols = protocols().map(|p| p.alpn().to_vec()).collect();
+        tls.alpn_protocols = if grant.is_some() {
+            vec![Transport::H3.alpn().to_vec()]
+        } else {
+            protocols().map(|p| p.alpn().to_vec()).collect()
+        };
         tls.max_early_data_size = 0;
         let mut transport = quic.transport();
         transport
@@ -87,6 +117,13 @@ impl Listener {
             .max_idle_timeout(Some(IDLE.try_into()?))
             .datagram_receive_buffer_size(Some(4096))
             .datagram_send_buffer_size(4096);
+        if grant.is_some() {
+            transport
+                .allow_spin(false)
+                .initial_mtu(1252)
+                .datagram_receive_buffer_size(Some(masque::RECEIVE_BUFFER))
+                .datagram_send_buffer_size(DOWNLINK_DATAGRAM_BUFFER);
+        }
         let mut config = ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
         config
             .transport_config(Arc::new(transport))
@@ -99,6 +136,7 @@ impl Listener {
             quic,
             endpoint,
             expires,
+            grant,
         })
     }
 
@@ -120,9 +158,10 @@ impl Listener {
             };
             let sessions = sessions.clone();
             let quic = self.quic.clone();
+            let grant = self.grant.clone();
             tokio::spawn(async move {
                 let _session = session;
-                let auth = authenticate(incoming, self.expires);
+                let auth = authenticate(incoming, self.expires, grant);
                 let Ok(Ok(authenticated)) = timeout(HANDSHAKE, auth).await else {
                     return;
                 };
@@ -139,7 +178,11 @@ impl Listener {
     }
 }
 
-async fn authenticate(incoming: Incoming, server_expiry: Instant) -> Result<Session> {
+async fn authenticate(
+    incoming: Incoming,
+    server_expiry: Instant,
+    grant: Option<Grant>,
+) -> Result<Session> {
     let connection = incoming.await?;
     let handshake = connection
         .handshake_data()
@@ -152,10 +195,22 @@ async fn authenticate(incoming: Incoming, server_expiry: Instant) -> Result<Sess
         .peer_identity()
         .and_then(|id| id.downcast::<Vec<CertificateDer<'static>>>().ok())
         .context("Missing device certificate")?;
-    let expires = deadline(chain.first().context("Empty certificate chain")?)?.min(server_expiry);
+    let cert = chain.first().context("Empty certificate chain")?;
+    let mut expires = deadline(cert)?.min(server_expiry);
+    let gateway = if let Some(grant) = grant {
+        ensure!(kind == Transport::H3, "privacy gateway requires HTTP/3");
+        grant.check(cert)?;
+        expires = expires.min(grant.deadline());
+        Some(Arc::new(connect_udp::Gateway::new(
+            connection.clone(),
+            grant,
+        )))
+    } else {
+        None
+    };
     ensure!(Instant::now() < expires, "Certificate expired");
     connection.set_receive_window(0u32.into());
-    let protocol = timeout_at(expires, authorize(kind, &connection)).await??;
+    let protocol = timeout_at(expires, authorize(kind, &connection, gateway.is_some())).await??;
     connection.set_receive_window(wire::SESSION_WINDOW.into());
     let streams = wire::STREAMS + u32::from(kind == Transport::Hysteria);
     connection.set_max_concurrent_bi_streams(streams.into());
@@ -164,13 +219,17 @@ async fn authenticate(incoming: Incoming, server_expiry: Instant) -> Result<Sess
         connection,
         expires,
         protocol,
+        gateway,
     })
 }
 
-async fn authorize(kind: Transport, connection: &Connection) -> Result<Protocol> {
+async fn authorize(kind: Transport, connection: &Connection, privacy: bool) -> Result<Protocol> {
     match kind {
         Transport::H3 => {
+            let udp = privacy && super::datagram::Service::enabled().is_some();
             let http = h3::server::builder()
+                .enable_extended_connect(udp)
+                .enable_datagram(udp)
                 .max_field_section_size(MAX_HEADER)
                 .build(h3_quinn::Connection::new(connection.clone()))
                 .await?;
@@ -211,7 +270,7 @@ impl Session {
         let kind = match &mut self.protocol {
             Protocol::Http3(http) => {
                 let request = http.accept().await?.context("HTTP/3 session closed")?;
-                return Ok(Request::Http3(Box::new(request)));
+                return Ok(Request::Http3(Box::new(request), self.gateway.clone()));
             }
             Protocol::Tuic(kind) => *kind,
             Protocol::Hysteria { .. } => Transport::Hysteria,
@@ -222,10 +281,22 @@ impl Session {
 
     async fn serve(mut self, sessions: Arc<Semaphore>) {
         let mut children = JoinSet::new();
+        let gateway = self.gateway.clone();
+        let end = async {
+            match &gateway {
+                Some(gateway) => gateway.run().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::pin!(end);
         loop {
             tokio::select! {
                 biased;
                 _ = sleep_until(self.expires) => {
+                    self.connection.close(0u32.into(), b"");
+                    return;
+                }
+                _ = &mut end => {
                     self.connection.close(0u32.into(), b"");
                     return;
                 }
@@ -267,13 +338,21 @@ impl Request {
                 timeout(HEADER, send.write_all(wire::reply(kind, true))).await??;
                 Ok(upstream.pipe(join(recv, send)).await?)
             }
-            Self::Http3(resolver) => {
+            Self::Http3(resolver, gateway) => {
                 let (request, mut stream) = timeout(HEADER, resolver.resolve_request()).await??;
-                let target = multiplex::target(&request)
-                    .filter(|_| request.extensions().get::<h3::ext::Protocol>().is_none());
-                let Some(target) = target else {
+                if request.extensions().get::<h3::ext::Protocol>().is_some() {
+                    return match gateway {
+                        Some(gateway) => gateway.respond(request, stream).await,
+                        None => reject(stream, StatusCode::BAD_REQUEST).await,
+                    };
+                }
+                let Some(target) = multiplex::target(&request) else {
                     return reject(stream, StatusCode::BAD_REQUEST).await;
                 };
+                if gateway.is_some() && matches!(target, Target::Datagram(_)) {
+                    return reject(stream, StatusCode::FORBIDDEN).await;
+                }
+                let watch = gateway.as_ref().map(|g| g.watch_tcp(&stream)).transpose()?;
                 let upstream = match timeout(DIAL, dial(target)).await {
                     Ok(Ok(socket)) => socket,
                     Ok(Err(err)) if err.kind() == io::ErrorKind::PermissionDenied => {
@@ -281,12 +360,17 @@ impl Request {
                     }
                     _ => return reject(stream, StatusCode::BAD_GATEWAY).await,
                 };
+                if let Some((_, grant)) = &watch {
+                    ensure!(grant.valid(), "authorization expired");
+                }
                 timeout(HEADER, stream.send_response(Response::new(()))).await??;
                 match upstream {
-                    Upstream::Tcp(socket) => relay_http3(stream, socket.into_split()).await?,
+                    Upstream::Tcp(socket) => {
+                        relay_http3(stream, watch, socket.into_split()).await?
+                    }
                     Upstream::Udp(flow) => {
                         flow.serve_framed_stream(async |socket| {
-                            relay_http3(stream, tokio::io::split(socket)).await
+                            relay_http3(stream, None, tokio::io::split(socket)).await
                         })
                         .await?
                     }
@@ -339,6 +423,7 @@ async fn reject(mut stream: H3Stream, status: StatusCode) -> Result<()> {
 
 async fn relay_http3(
     stream: H3Stream,
+    watch: Option<(masque::Route, &Grant)>,
     (mut reader, mut writer): (
         impl tokio::io::AsyncRead + Unpin,
         impl tokio::io::AsyncWrite + Unpin,
@@ -346,12 +431,37 @@ async fn relay_http3(
 ) -> io::Result<()> {
     let (mut send, mut recv) = stream.split();
     let progress = Notify::new();
+    let (mut watch, grant) = watch.unzip();
+    let authorize = || {
+        if grant.is_some_and(|g| !g.valid()) {
+            return Err(io::ErrorKind::PermissionDenied);
+        }
+        Ok(())
+    };
+    let mut unexpected_datagram = false;
     let upload = async {
-        while let Some(mut data) = recv.recv_data().await.map_err(io::Error::other)? {
+        loop {
+            let received = match &mut watch {
+                None => recv.recv_data().await,
+                Some(route) => tokio::select! {
+                    data = recv.recv_data() => data,
+                    _ = route.incoming.recv() => {
+                        // RFC 9297 §2: ordinary CONNECT has no datagram semantics.
+                        unexpected_datagram = true;
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                },
+            };
+            let Some(mut data) = received.map_err(io::Error::other)? else {
+                break;
+            };
             while data.has_remaining() {
-                let chunk = data.chunk();
-                writer.write_all(chunk).await?;
-                data.advance(chunk.len());
+                authorize()?;
+                let n = writer.write(data.chunk()).await?;
+                if n == 0 {
+                    return Err(io::ErrorKind::WriteZero.into());
+                }
+                data.advance(n);
                 progress.notify_one();
             }
         }
@@ -364,20 +474,26 @@ async fn relay_http3(
             if chunk.is_empty() {
                 return send.finish().await.map_err(io::Error::other);
             }
+            authorize()?;
             send.send_data(Bytes::copy_from_slice(chunk))
                 .await
                 .map_err(io::Error::other)?;
             progress.notify_one();
         }
     };
-    with_idle(
+    let result = with_idle(
         async {
             tokio::try_join!(upload, download)?;
             Ok(())
         },
         &progress,
     )
-    .await
+    .await;
+    if unexpected_datagram {
+        // A pending h3-quinn read owns the receive half. Drop it and reset the response.
+        send.stop_stream(h3::error::Code::H3_DATAGRAM_ERROR);
+    }
+    result
 }
 
 #[cfg(test)]

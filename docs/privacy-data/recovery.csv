@@ -1,0 +1,7 @@
+build,seconds,mode,stopped_sent,stopped_received,fresh_sent,fresh_received,timeout
+before,4,privacy-wg,40,0,1,1,0
+before,4,privacy-h3,40,0,1,0,1
+delivery,4,privacy-wg,40,0,1,1,0
+delivery,4,privacy-h3,40,0,1,1,0
+delivery,190,privacy-wg,40,0,1,1,0
+delivery,190,privacy-h3,40,0,1,1,0

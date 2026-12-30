@@ -4,7 +4,12 @@ set -euo pipefail
 umask 077
 
 die() { printf 'Fastway: %s\n' "$*" >&2; exit 1; }
-[[ $# == 3 ]] || die "Usage: issue-identity.sh SERVER_IPV4 SERVER_CSR NEW_OUTPUT_DIR"
+privacy=0
+if [[ ${1:-} == --privacy ]]; then
+    privacy=1
+    shift
+fi
+[[ $# == 3 ]] || die "Usage: issue-identity.sh [--privacy] SERVER_IPV4 SERVER_CSR NEW_OUTPUT_DIR"
 ip=$1
 csr=$2
 out=$3
@@ -55,5 +60,8 @@ generate_key > "$out/client/client.key"
 issue client server
 "$openssl" verify -trusted "$out/client/server-ca.crt" -purpose sslserver -verify_ip "$ip" "$out/server/server.crt"
 "$openssl" verify -trusted "$out/server/client-ca.crt" -purpose sslclient "$out/client/client.crt"
+if (( privacy )); then
+    install -m 600 "$out/client/client.crt" "$out/server/privacy-client.crt"
+fi
 rm -- "$out/server.csr" "$out/client.csr" "$out/leaf.ext"
 trap - EXIT

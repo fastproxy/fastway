@@ -306,6 +306,17 @@ pub struct PluginOptions {
     pub unsupported: BTreeMap<String, serde::de::IgnoredAny>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PrivacyMode {
+    WireGuard,
+    Http3,
+}
+
+impl PrivacyMode {
+    pub(crate) const WG_NETWORK: &str = "fwp-wg";
+    pub(crate) const H3_NETWORK: &str = "fwp-h3";
+}
+
 impl Node {
     pub fn uses_local_identity(&self) -> bool {
         self.kind == "fastway-mtls"
@@ -313,6 +324,17 @@ impl Node {
 
     pub fn private_hysteria2(&self) -> bool {
         self.uses_local_identity() && self.network.as_deref() == Some("hysteria2")
+    }
+
+    pub(crate) fn privacy(&self) -> Option<PrivacyMode> {
+        if !self.uses_local_identity() {
+            return None;
+        }
+        match self.network.as_deref()? {
+            PrivacyMode::WG_NETWORK => Some(PrivacyMode::WireGuard),
+            PrivacyMode::H3_NETWORK => Some(PrivacyMode::Http3),
+            _ => None,
+        }
     }
 }
 
@@ -644,6 +666,13 @@ pub struct CompiledProfile {
 }
 
 impl Profile {
+    pub(crate) fn privacy(&self) -> Option<PrivacyMode> {
+        match self.proxies.as_slice() {
+            [node] => node.privacy(),
+            _ => None,
+        }
+    }
+
     pub fn multi_port(&self) -> u16 {
         self.x_fastway_multi_port.unwrap_or(8443)
     }
@@ -699,8 +728,18 @@ impl CompiledProfile {
                 "private UDP listeners require distinct nonzero ports"
             );
         }
-        let private_hysteria2 = profile.proxies.iter().any(Node::private_hysteria2);
-        if private_hysteria2 {
+        for node in &mut profile.proxies {
+            if node.uses_local_identity() {
+                match node.network.as_deref() {
+                    Some("privacy-wg") => node.network = Some(PrivacyMode::WG_NETWORK.into()),
+                    Some("privacy-h3") => node.network = Some(PrivacyMode::H3_NETWORK.into()),
+                    _ => {}
+                }
+            }
+        }
+        let privacy = profile.proxies.iter().any(|n| n.privacy().is_some());
+        let single_path = privacy || profile.proxies.iter().any(Node::private_hysteria2);
+        if single_path {
             ensure!(
                 profile.proxies.len() == 1
                     && profile.proxy_providers.is_empty()
@@ -709,7 +748,19 @@ impl CompiledProfile {
                         matches!(group.proxies.as_slice(), [target] if !builtin(target))
                             && group.empty_fallback.is_none()
                     }),
-                "private Hysteria 2 requires one endpoint without fallback"
+                "this private transport requires one endpoint without fallback"
+            );
+        }
+        if privacy {
+            ensure!(
+                profile.proxy_groups.iter().all(|group| {
+                    group.kind == "select"
+                        && group.providers.is_empty()
+                        && group.filter.is_none()
+                        && group.exclude_filter.is_none()
+                }) && profile.x_fastway_preconnect != Some(true)
+                    && profile.x_fastway_mux != Some(true),
+                "privacy modes require a fixed manual route without probes or preconnection"
             );
         }
         if let Some(policy) = &profile.x_fastway_standby {
@@ -759,12 +810,7 @@ impl CompiledProfile {
         if profile.proxy_groups.is_empty() {
             profile.proxy_groups.push(GroupConfig {
                 name: "AUTO".into(),
-                kind: if private_hysteria2 {
-                    "select"
-                } else {
-                    "url-test"
-                }
-                .into(),
+                kind: if single_path { "select" } else { "url-test" }.into(),
                 proxies: profile.proxies.iter().map(|n| n.name.clone()).collect(),
                 providers: profile.proxy_providers.keys().cloned().collect(),
                 filter: None,
@@ -826,6 +872,11 @@ impl CompiledProfile {
         // Subscription refreshes only need to revalidate distinct targets.
         let mut rule_targets = HashSet::new();
         for (index, rule) in rules.iter().enumerate() {
+            ensure!(
+                !privacy || !rule.needs_resolution(),
+                "privacy mode requires no-resolve for IP rule {}",
+                index + 1
+            );
             if !rule_targets.contains(&rule.target) {
                 let target = &rule.target;
                 ensure!(

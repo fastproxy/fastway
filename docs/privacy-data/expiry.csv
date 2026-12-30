@@ -1,0 +1,9 @@
+role,mode,direction,before,after,drain,received_pre,received_post
+client,privacy-wg,up,600,400,0,597,0
+client,privacy-wg,down,600,400,3,600,0
+client,privacy-h3,up,600,400,0,597,0
+client,privacy-h3,down,600,400,3,600,0
+server,privacy-wg,up,600,400,0,597,0
+server,privacy-wg,down,600,400,3,600,0
+server,privacy-h3,up,600,400,0,597,0
+server,privacy-h3,down,600,400,3,600,0

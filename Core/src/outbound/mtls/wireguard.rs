@@ -1,11 +1,12 @@
 mod dns;
+mod protected;
 #[cfg(test)]
 mod tests;
 
 use std::{
     io::Read,
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Weak},
     time::Duration,
 };
@@ -24,8 +25,7 @@ use zeroize::Zeroizing;
 
 use super::{BoxStream, Destination, Failure, credential, identity_dir};
 use crate::{
-    config::Node,
-    egress::Egress,
+    config::{Node, PrivacyMode},
     outbound::datagram::Datagram,
     state::{public_ipv4, public_target},
 };
@@ -35,6 +35,7 @@ use crate::{
 struct Peer {
     address: Ipv4Addr,
     public_key: String,
+    dns: Option<dns::Metadata>,
 }
 
 fn key(encoded: &str) -> Result<KeyMaterial> {
@@ -54,7 +55,12 @@ fn read_key(file: impl Read) -> Result<KeyMaterial> {
     key(text.strip_suffix('\n').unwrap_or(text))
 }
 
-fn configuration(endpoint: SocketAddr, secret: impl Read, metadata: impl Read) -> Result<Config> {
+fn configuration(
+    endpoint: SocketAddr,
+    secret: impl Read,
+    metadata: impl Read,
+    dir: &Path,
+) -> Result<(Config, Option<dns::Upstream>)> {
     let mut json = Vec::new();
     metadata.take(1025).read_to_end(&mut json)?;
     ensure!(json.len() <= 1024, "oversized WireGuard peer metadata");
@@ -78,11 +84,16 @@ fn configuration(endpoint: SocketAddr, secret: impl Read, metadata: impl Read) -
         }],
     };
     config.validate()?;
-    Ok(config)
+    let dns = peer
+        .dns
+        .map(|dns| dns.prepare(endpoint.ip(), dir))
+        .transpose()?;
+    Ok((config, dns))
 }
 
 pub(super) struct Client {
     config: Config,
+    protection: Option<Box<protected::Setup>>,
     session: Arc<Mutex<Option<Cached>>>,
     opening: Semaphore,
 }
@@ -95,6 +106,7 @@ struct Cached {
 struct Session {
     dialer: Arc<TransportDialer>,
     tunnel: Tunnel,
+    relay: Option<tokio_util::task::AbortOnDropHandle<()>>,
     dns: CachingDnsResolver,
 }
 
@@ -122,47 +134,86 @@ async fn retire_idle(slot: Weak<Mutex<Option<Cached>>>) {
 
 impl Client {
     pub(super) fn new(node: &Node, port: u16) -> Result<Self> {
+        ensure!(
+            node.network.as_deref() == Some("h2"),
+            "expected paired H2 node"
+        );
+        let (config, dns) = Self::load(node, port)?;
+        ensure!(
+            dns.is_none() && config.peers[0].endpoint.ip() != dns::SERVER,
+            "invalid WireGuard endpoint"
+        );
+        Ok(Self::with_config(config, None))
+    }
+
+    pub(super) fn protected(node: &Node) -> Result<Self> {
+        ensure!(
+            node.privacy() == Some(PrivacyMode::WireGuard),
+            "expected private WireGuard node"
+        );
+        let (config, dns) = Self::load(node, node.port)?;
+        let setup = protected::Setup::new(node, dns.context("explicit WireGuard DNS required")?)?;
+        Ok(Self::with_config(config, Some(Box::new(setup))))
+    }
+
+    fn load(node: &Node, port: u16) -> Result<(Config, Option<dns::Upstream>)> {
         let ip = node.server.parse::<Ipv4Addr>()?;
         ensure!(
             node.uses_local_identity()
-                && node.network.as_deref() == Some("h2")
                 && (ip == Ipv4Addr::LOCALHOST || public_ipv4(ip))
-                && ip != dns::SERVER
                 && port != 0,
             "invalid WireGuard endpoint"
         );
         let home = PathBuf::from(std::env::var_os("HOME").context("missing home directory")?);
         let dir = identity_dir(&home, ip, node.port)?;
-        let config = configuration(
+        configuration(
             (ip, port).into(),
             credential(&dir, "wireguard.key")?,
             credential(&dir, "wireguard.json")?,
-        )?;
-        Ok(Self {
+            &dir,
+        )
+    }
+
+    fn with_config(config: Config, protection: Option<Box<protected::Setup>>) -> Self {
+        Self {
             config,
+            protection,
             session: Arc::default(),
             opening: Semaphore::new(128),
-        })
+        }
     }
 
     // Only startup is serialized. The socket protector and DNS cache belong to
     // one physical network. A replaced dialer must never reuse the old carrier.
-    async fn session(&self, egress: &Egress) -> Result<(Arc<Session>, bool)> {
+    async fn session(&self, dialer: &Arc<TransportDialer>) -> Result<(Arc<Session>, bool)> {
         let mut slot = self.session.lock().await;
         if let Some(current) = slot.as_mut() {
             let session = &current.session;
-            if Arc::ptr_eq(&session.dialer, &egress.dialer) && session.tunnel.is_live() {
+            if Arc::ptr_eq(&session.dialer, dialer) && session.tunnel.is_live() {
                 current.last_open = Instant::now();
                 return Ok((session.clone(), true));
             }
             session.tunnel.close();
+            if let Some(relay) = &session.relay {
+                relay.abort();
+            }
         }
-        let tunnel =
-            Tunnel::start(self.config.clone(), egress.dialer.socket_protector_arc()).await?;
+        let (tunnel, relay, resolver) = match &self.protection {
+            Some(setup) => {
+                let (tunnel, relay) = setup.start(self.config.clone(), dialer).await?;
+                (tunnel, Some(relay), setup.dns.clone())
+            }
+            None => {
+                let tunnel =
+                    Tunnel::start(self.config.clone(), dialer.socket_protector_arc()).await?;
+                (tunnel, None, dns::Upstream::Classic(dns::SERVER))
+            }
+        };
         let session = Arc::new(Session {
-            dialer: egress.dialer.clone(),
-            dns: dns::resolver(Arc::new(dns::Exchange(tunnel.clone()))),
+            dialer: dialer.clone(),
+            dns: resolver.bind(tunnel.clone()),
             tunnel,
+            relay,
         });
         if slot.is_none() {
             tokio::spawn(retire_idle(Arc::downgrade(&self.session)));
@@ -177,7 +228,7 @@ impl Client {
     async fn route(
         &self,
         target: &Destination,
-        egress: &Egress,
+        dialer: &Arc<TransportDialer>,
     ) -> Result<(Arc<Session>, SocketAddr, bool)> {
         ensure!(
             target.port != 0
@@ -185,7 +236,7 @@ impl Client {
                 && target.ip != Some(self.config.peers[0].endpoint.ip()),
             "denied WireGuard destination"
         );
-        let (session, reused) = self.session(egress).await?;
+        let (session, reused) = self.session(dialer).await?;
         let remote = destination(target, self.config.peers[0].endpoint.ip(), &session.dns).await?;
         Ok((session, remote, reused))
     }
@@ -193,7 +244,7 @@ impl Client {
     pub(super) async fn open(
         &self,
         target: &Destination,
-        egress: &Egress,
+        dialer: &Arc<TransportDialer>,
     ) -> Result<(BoxStream, bool), Failure> {
         let _permit = self
             .opening
@@ -201,7 +252,7 @@ impl Client {
             .map_err(|_| Failure::Unavailable)?;
         timeout(Duration::from_secs(8), async {
             let (session, remote, reused) = self
-                .route(target, egress)
+                .route(target, dialer)
                 .await
                 .map_err(|_| Failure::Unavailable)?;
             let stream = session
@@ -218,11 +269,11 @@ impl Client {
     pub(super) async fn datagram(
         &self,
         target: &Destination,
-        egress: &Egress,
+        dialer: &Arc<TransportDialer>,
     ) -> Result<Box<dyn Datagram>> {
         let _permit = self.opening.try_acquire()?;
         timeout(Duration::from_secs(6), async {
-            let (session, remote, _) = self.route(target, egress).await?;
+            let (session, remote, _) = self.route(target, dialer).await?;
             Ok(Box::new(session.tunnel.open_udp(remote).await?) as Box<dyn Datagram>)
         })
         .await?

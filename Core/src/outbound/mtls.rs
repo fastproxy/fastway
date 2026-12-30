@@ -1,7 +1,8 @@
 mod datagram;
+pub(super) mod dedicated;
 mod encrypted;
 mod extended_http;
-pub(super) mod hysteria2;
+mod hysteria2;
 mod legacy;
 mod multi_quic;
 mod multi_tcp;

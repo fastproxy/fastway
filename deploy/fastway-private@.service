@@ -1,0 +1,46 @@
+[Unit]
+Description=Fastway paired privacy gateway (%i)
+After=network-online.target
+Wants=network-online.target
+StartLimitBurst=5
+StartLimitIntervalSec=60
+
+[Service]
+Type=exec
+User=fastway-private-%i
+Group=fastway-private-%i
+EnvironmentFile=/etc/fastway-private-%i/listener.conf
+ExecStart=/usr/local/bin/fastway-server --listen ${LISTEN} --credentials-dir /etc/fastway-private-%i --fwp-%i $OPTIONS
+Restart=on-failure
+RestartSec=3
+UMask=0077
+LimitNOFILE=2048
+LimitCORE=0
+TasksMax=96
+MemoryMax=192M
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

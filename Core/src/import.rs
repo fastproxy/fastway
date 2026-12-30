@@ -112,7 +112,21 @@ fn explain(error: &anyhow::Error) -> String {
         {
             return format!("第 {line} 行格式或字段值无效。请检查缩进、引号和字段类型。");
         }
+        if let Some(number) = message
+            .strip_prefix("privacy mode requires no-resolve for IP rule ")
+            .and_then(|n| n.parse::<usize>().ok())
+        {
+            return format!(
+                "请在第 {number} 条 IP 规则末尾添加 no-resolve，避免隐私模式在选路前查询本机 DNS。"
+            );
+        }
         let hint = match message.as_str() {
+            "privacy modes require a fixed manual route without probes or preconnection" => {
+                "隐私模式只支持手动 select 组，请关闭预连接和自动复用设置。"
+            }
+            "this private transport requires one endpoint without fallback" => {
+                "该私人传输方式只支持单个本地节点，请移除订阅和备用线路。"
+            }
             "unavailable members would select DIRECT" => {
                 "跳过不可用的首选节点会改为 DIRECT 直连。请修正节点，或把要使用的策略明确放在首位。"
             }
@@ -178,7 +192,13 @@ async fn inspect(
     report.proxies = local.proxies.len();
     report.groups = profile.groups.len();
     report.rules = profile.rules.len();
-    if original.is_some() {
+    let privacy = local.privacy().is_some();
+    if privacy && local.mode == crate::config::Mode::Direct {
+        report
+            .warnings
+            .push("当前为全局直连模式，流量不会经过隐私网关。".into());
+    }
+    if original.is_some() || privacy {
         let direct = profile
             .rules
             .iter()

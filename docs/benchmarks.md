@@ -143,6 +143,33 @@ The rolling test uses build 32 as the older peer. For each of 21 pins it verifie
 
 Build 34 keeps separate connections for application TCP and UDP on private H2 and QUIC transports. The verification script checks the first connection and subsequent reuse for each traffic type. The first UDP destination includes a separate authentication handshake. QUIC streams sharing one connection can have correlated throughput. Include multiple independent sessions, then repeat with identical binaries on both sides to measure variation. Use `--tcp-only` to leave UDP disabled at both ends. Use `--interleave-udp` for a separate run where the second pair also handles UDP between successive TCP rounds. That run measures a mixed workload.
 
+## Paired privacy modes
+
+The [browser and transport report](fwp-validation.zh-CN.md) compares `fwp-wg` and `fwp-h3` to archived Safari and Chrome controls and a fresh Chrome workload. Run `python3 -B docs/fwp-data/verify.py` and `python3 -B docs/fwp-data/transport.py` with Python 3.11 or later to check the aggregates offline. The [data guide](fwp-data/README.md) defines which bytes, completion times and observations belong to each comparison. The separate WireGuard peer below also checks strict DNS over TLS and failure without plaintext fallback.
+
+Use a release build of the [paired gateway](../deploy/privacy.en.md) with its matching core. Set `OLD_CORE` to an absolute path to the release core built from `27d8e6e`. The reference peers need Go 1.26. Cache the pinned public modules before running the offline tests. The commands below use the repository's Python environment and OpenSSL 3.
+
+```sh
+export GOTOOLCHAIN=go1.26.12
+for peer in privacy_wireguard privacy_masque; do
+    (cd "Tests/Integration/$peer" && GOWORK=off go mod download && GOWORK=off go mod verify) || exit 1
+done
+export FASTWAY_CORE_EXECUTABLE="$PWD/Core/target/release/fastway-core"
+export FASTWAY_SERVER_EXECUTABLE="$PWD/Server/target/release/fastway-server"
+python3 -B Tests/Integration/test_private_privacy.py -v
+python3 -B Tests/Integration/verify_privacy_wireguard.py -v
+python3 -B Tests/Integration/verify_privacy_masque.py -v
+python3 -B Tests/Integration/measure_private_privacy.py --baseline "$OLD_CORE" --seconds 5 --rounds 6
+```
+
+The [loopback comparison](../Tests/Integration/measure_private_privacy.py) starts each trial with a fresh core and a synthetic peer. Both WireGuard variants use the same independent wireguard-go backend. Only the protected path includes the paired gateway. The MASQUE path uses a separate quic-go peer, so its time includes a different echo implementation. The script prints executable hashes and aggregate measurements. It verifies the SOCKS reply address, echoed data, sequence numbers and peer counters. Report the first echo separately. The timed series sends 120 bytes every 20 ms for voice and 1,100 bytes every 5 ms for video. The order rotates each round and reverses between workloads.
+
+Report the median and range of per-trial p50 and p95 round-trip times. Jitter here means the 95th percentile of the absolute difference between delays of consecutive sequence numbers. Count missed replies separately from arrivals over 100 ms for voice or 150 ms for video. These are synthetic workloads. Real calls can change rates and use a jitter buffer.
+
+For gateway enforcement, run `python3 -B Tests/Integration/verify_privacy_linux.py -v` in the [isolated Linux guest](#private-gateway-udp-and-rolling-upgrades) with matching Linux executables. This verifies the production HTTP/3 server, post-resolution filtering, bidirectional TCP and UDP, and active expiry. The restart case stops the test gateway with an open UDP flow. It keeps the gateway down through a second association's routing deadline, then checks that only a new payload arrives after restart.
+
+For a separate link comparison, put the client and echo service in separate network namespaces inside a disposable guest with no external network. Use the Linux kernel for both WireGuard backends. Apply 15 ms of delay each way and repeat with a 1.5 Mbit/s uplink limited to 12 packets. Measure one-way times using the same guest monotonic clock and sample interface counters after warmup. Check receiver totals, traffic through each tunnel, and queue drops. Keep these results separate from the macOS loopback series. See the [measurements and limitations](privacy-validation.zh-CN.md). Run `python3 -B docs/privacy-data/verify.py` to check the sanitized trial summaries offline.
+
 ## TUN packet worker
 
 On macOS, run `(cd Tunnel && cargo run --release --locked --example measure_packets)`. A Unix datagram pair preserves IP packet boundaries and a local peer checks the original addresses, virtual DNS name and payload. The test discards 64 warm-up replies, then reports the median and 95th percentile in microseconds for 1,024 queries or 1,200-byte echoes per transport. It times the packet worker and test peers together, without administrator access, a system tunnel or an upstream proxy.

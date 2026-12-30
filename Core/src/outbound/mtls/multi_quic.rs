@@ -26,10 +26,14 @@ use crate::{
     private_transport::{Listener, Transport},
 };
 
+mod connect_udp;
+#[path = "../../../../Shared/masque.rs"]
+mod masque;
 #[path = "../../../../Shared/private_quic.rs"]
 mod wire;
 
 const CONNECT: Duration = Duration::from_secs(8);
+const UPLINK_DATAGRAM_BUFFER: usize = 8 * 1024;
 const REUSE_GAP: Duration = Duration::from_secs(60);
 // Leave 15 seconds of headroom before the gateway retires an idle parent.
 const H3_IDLE: Duration = Duration::from_secs(75);
@@ -40,9 +44,17 @@ pub(super) struct Client {
     tls: ClientConfig,
     sessions: super::datagram::Sessions<Pool>,
     pacing: Pacing,
+    native_udp: Option<Box<Pool>>,
+}
+
+#[derive(Clone, Copy)]
+enum Carrier {
+    Stream,
+    NativeUdp,
 }
 
 struct Pool {
+    carrier: Carrier,
     current: Mutex<Option<Cached>>,
     slots: Arc<Semaphore>,
 }
@@ -50,6 +62,7 @@ struct Pool {
 impl Default for Pool {
     fn default() -> Self {
         Self {
+            carrier: Carrier::Stream,
             current: Mutex::default(),
             slots: Arc::new(Semaphore::new(wire::STREAMS as usize)),
         }
@@ -69,6 +82,7 @@ struct Parent {
 
 enum Protocol {
     Http3(Arc<h3_connect::Session>, ConnectRequest),
+    ConnectUdp(connect_udp::Session),
     Tuic(u8),
     Hysteria { _control: (SendStream, RecvStream) },
 }
@@ -95,10 +109,21 @@ impl Client {
             tls,
             sessions: Default::default(),
             pacing: Pacing::default(),
+            native_udp: None,
         })
     }
 
-    async fn authenticate(&self, dialer: &TransportDialer) -> Result<Parent> {
+    pub(super) fn masque(remote: SocketAddrV4, identity: Identity) -> Result<Self> {
+        Ok(Self {
+            native_udp: Some(Box::new(Pool {
+                carrier: Carrier::NativeUdp,
+                ..Pool::default()
+            })),
+            ..Self::new(Transport::H3, remote, identity)?
+        })
+    }
+
+    async fn authenticate(&self, dialer: &TransportDialer, carrier: Carrier) -> Result<Parent> {
         let client_auth = Arc::new(ClientAuth {
             identity: self.tls.client_auth_cert_resolver.clone(),
             selected: AtomicBool::new(false),
@@ -122,6 +147,16 @@ impl Client {
             .max_idle_timeout(Some(Duration::from_secs(300).try_into()?))
             .datagram_receive_buffer_size(Some(4096))
             .datagram_send_buffer_size(4096);
+        if self.native_udp.is_some() {
+            transport.allow_spin(false);
+        }
+        if matches!(carrier, Carrier::NativeUdp) {
+            transport
+                .initial_mtu(1252)
+                .congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()))
+                .datagram_receive_buffer_size(Some(masque::RECEIVE_BUFFER))
+                .datagram_send_buffer_size(UPLINK_DATAGRAM_BUFFER);
+        }
         let mut config = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
         config.transport_config(Arc::new(transport));
         let socket = UdpSocket::bind("0.0.0.0:0")?;
@@ -139,6 +174,9 @@ impl Client {
             "private QUIC negotiation failed"
         );
         let protocol = match self.kind {
+            Transport::H3 if matches!(carrier, Carrier::NativeUdp) => {
+                Protocol::ConnectUdp(connect_udp::Session::new(connection.clone()).await?)
+            }
             Transport::H3 => Protocol::Http3(
                 h3_connect::Session::new(connection.clone()).await?,
                 ConnectRequest::new(&Node::default())?,
@@ -193,7 +231,7 @@ impl Client {
         let _permit = timeout_at(deadline, self.pacing.enter(&network, waited))
             .await
             .map_err(|_| Failure::Unavailable)?;
-        let parent = timeout_at(deadline, self.authenticate(dialer))
+        let parent = timeout_at(deadline, self.authenticate(dialer, pool.carrier))
             .await
             .ok()
             .and_then(Result::ok)
@@ -245,6 +283,7 @@ impl Parent {
         self.connection.close_reason().is_none()
             && match &self.protocol {
                 Protocol::Http3(session, _) => session.reusable(H3_IDLE),
+                Protocol::ConnectUdp(session) => session.active() && last_open.elapsed() < H3_IDLE,
                 _ => last_open.elapsed() < REUSE_GAP,
             }
     }
@@ -254,6 +293,7 @@ impl Parent {
             Protocol::Http3(session, policy) => {
                 return session.open(policy, policy.encode(target)?).await;
             }
+            Protocol::ConnectUdp(_) => bail!("datagram-only HTTP/3 session"),
             Protocol::Tuic(version) => tuic::connect_header(*version, target),
             Protocol::Hysteria { .. } => {
                 let mut header = Vec::with_capacity(5 + target.host.len());

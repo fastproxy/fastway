@@ -11,7 +11,10 @@ use tokio::{
     sync::Mutex,
 };
 
-use super::{BoxStream, Destination, PrivatePeers, Transport};
+use super::{
+    BoxStream, Destination, PrivatePeers, Transport,
+    dedicated::{Client, Path},
+};
 use crate::{
     egress::Egress,
     outbound::{Connector, datagram::Datagram},
@@ -53,7 +56,7 @@ impl PrivatePeers {
         pinned: Option<Transport>,
         target: &Destination,
         egress: &Egress,
-    ) -> Result<(Box<dyn Datagram>, Transport, bool)> {
+    ) -> Result<(Box<dyn Datagram>, Option<(Transport, bool)>)> {
         let permitted = match target.ip {
             Some(IpAddr::V4(ip)) => wire::public(ip),
             Some(IpAddr::V6(_)) => false,
@@ -89,7 +92,13 @@ impl PrivatePeers {
                 };
                 (stream, actual, reused)
             }
-            (Connector::PrivateHy2(client), None) => {
+            (Connector::Dedicated(Client(Path::WireGuard(client))), None) => {
+                return Ok((client.datagram(target, &egress.dialer).await?, None));
+            }
+            (Connector::Dedicated(Client(Path::Http3(client))), None) => {
+                return Ok((client.connect_udp(target, &egress.dialer).await?, None));
+            }
+            (Connector::Dedicated(Client(Path::Hysteria2(client))), None) => {
                 let (stream, reused) = client.open(&SERVICE, &egress.dialer, &mut waited).await?;
                 (stream, Transport::Hy2, reused)
             }
@@ -117,8 +126,7 @@ impl PrivatePeers {
                 reader: Mutex::new(reader),
                 writer: Mutex::new((writer, frame)),
             }),
-            actual,
-            reused,
+            Some((actual, reused)),
         ))
     }
 }

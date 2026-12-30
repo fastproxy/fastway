@@ -22,6 +22,10 @@ pub(crate) trait Datagram: Send + Sync {
     async fn recv(&self) -> Result<Bytes>;
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("datagram exceeds path capacity")]
+pub(crate) struct DatagramTooLarge;
+
 #[derive(PartialEq, Eq)]
 enum Encoding {
     Default,

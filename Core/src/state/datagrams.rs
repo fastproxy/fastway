@@ -64,9 +64,8 @@ impl State {
                 Route::Reject => bail!(DialError::Denied),
                 Route::Node(entry) => {
                     let name = entry.key.name.as_ref();
-                    if let Some(
-                        connector @ (Connector::FastwayMtls(_) | Connector::PrivateHy2(_)),
-                    ) = &entry.connector
+                    if let Some(connector @ (Connector::FastwayMtls(_) | Connector::Dedicated(_))) =
+                        &entry.connector
                     {
                         let pinned = selection.and_then(|(_, choice)| {
                             (!choice.follows_profile()).then_some(choice.transport)
@@ -76,14 +75,14 @@ impl State {
                             return Ok((name, relay, None));
                         }
                         // Keep the TLS handshake state out of other UDP flows.
-                        let (relay, actual, reused) = Box::pin(self.private_peers.open_datagram(
+                        let (relay, negotiated) = Box::pin(self.private_peers.open_datagram(
                             connector,
                             pinned,
                             &destination,
                             &egress,
                         ))
                         .await?;
-                        return Ok((name, relay, Some((actual, reused))));
+                        return Ok((name, relay, negotiated));
                     }
                     (
                         name,

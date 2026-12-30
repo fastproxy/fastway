@@ -2,6 +2,8 @@
 
 Fastway 0.3.2 can run one userspace WireGuard device behind the existing local listener and TUN. It uses the physical egress selected by Fastway. No second system tunnel or WireGuard app is needed. The existing H2 identity, preconnection policy and default mode stay in place. This option is for an operator-managed local profile with exactly one paired H2 node. Subscription imports cannot create the pairing.
 
+For the new `fwp-wg` mode, follow the [privacy gateway instructions](../privacy.en.md) or [中文说明](../privacy.md). Keep UDP 51821 closed to external traffic. The remaining instructions on this page configure the original H2 profile with a separate native WireGuard endpoint.
+
 ## Deployment assumptions
 
 The scripts target a Debian host with systemd, WireGuard tools, iproute2, iptables and an IPv4 uplink named `eth0`. The existing, enabled `fwpi.service` owns IPv4 forwarding and a final FORWARD drop. This installer requires that service to be running. It never restarts it or toggles forwarding. A stop or restart of the Pi gateway also stops or restarts the Mac service to preserve firewall ordering. If your host uses a different firewall or has no such service, review and adapt the unit and hooks before installation.

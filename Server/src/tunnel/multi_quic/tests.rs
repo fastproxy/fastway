@@ -17,6 +17,8 @@ enum Credentials {
     ShortDevice,
     ShortServer,
     WrongAlpn,
+    Privacy,
+    Unpaired,
 }
 
 fn peers(kind: Transport, credentials: Credentials) -> Result<(Listener, Endpoint)> {
@@ -48,7 +50,18 @@ fn configured_peers(
         cert: server.der().clone(),
         key: PrivatePkcs8KeyDer::from(server_key.serialize_der()),
     };
-    let listener = Listener::bind("127.0.0.1:0".parse()?, identity, quic)?;
+    let address = "127.0.0.1:0".parse()?;
+    let listener = if matches!(credentials, Credentials::Privacy | Credentials::Unpaired) {
+        let pin = if matches!(credentials, Credentials::Privacy) {
+            device.der()
+        } else {
+            server.der()
+        };
+        let grant = Grant::for_test(pin.clone(), Instant::now() + Duration::from_secs(20));
+        Listener::bind_privacy(address, identity, quic, grant)?
+    } else {
+        Listener::bind(address, identity, quic)?
+    };
     let tls = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_root_certificates(roots);
@@ -209,7 +222,7 @@ async fn raw_and_http3_forward_real_bytes_and_preserve_half_close() -> Result<()
         let bulk: Vec<_> = (0..5 * 1024 * 1024).map(|n| (n % 251) as u8).collect();
         let gateway = Box::pin(async {
             let incoming = server.endpoint.accept().await.context("missing client")?;
-            let mut session = authenticate(incoming, server.expires).await?;
+            let mut session = authenticate(incoming, server.expires, server.grant.clone()).await?;
             session
                 .accept()
                 .await?
@@ -318,7 +331,7 @@ async fn bbr_is_selected_only_for_the_parallel_listener() -> Result<()> {
         let address = server.endpoint.local_addr()?;
         let accept = async {
             let incoming = server.endpoint.accept().await.context("missing client")?;
-            authenticate(incoming, server.expires).await
+            authenticate(incoming, server.expires, server.grant.clone()).await
         };
         let (peer, _client) = timeout(HEADER, async {
             tokio::try_join!(accept, login(&client, address, Transport::H3))
@@ -418,7 +431,7 @@ async fn counts_stream_payload_only_when_the_lost_data_is_sent_again() -> Result
     let check = async {
         let accept = async {
             let incoming = server.endpoint.accept().await.context("missing client")?;
-            authenticate(incoming, server.expires).await
+            authenticate(incoming, server.expires, server.grant.clone()).await
         };
         let (peer, (connection, _)) =
             tokio::try_join!(accept, login(&client, relay_address, kind))?;
@@ -440,4 +453,200 @@ async fn counts_stream_payload_only_when_the_lost_data_is_sent_again() -> Result
         r = forward => r,
         result = timeout(HEADER, check) => result?,
     }
+}
+
+#[tokio::test]
+async fn private_http3_requires_the_paired_certificate_even_after_mtls() -> Result<()> {
+    let (server, client) = peers(Transport::H3, Credentials::Unpaired)?;
+    let address = run(server)?;
+    let connection = client.connect(address, "127.0.0.1")?.await?;
+    timeout(HEADER, connection.closed()).await?;
+    assert!(connection.open_bi().await.is_err());
+    Ok(())
+}
+
+fn connect_udp_request(address: SocketAddr, target: &str) -> http::Request<()> {
+    http::Request::builder()
+        .method(http::Method::CONNECT)
+        .extension(h3::ext::Protocol::CONNECT_UDP)
+        .uri(format!(
+            "https://{address}/.well-known/masque/udp/{target}/"
+        ))
+        .header("capsule-protocol", "?1")
+        .body(())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn native_udp_requires_settings_and_vetted_destination_and_stops_at_revocation() -> Result<()>
+{
+    use crate::tunnel::datagram::{Ports, Service};
+    use h3::ConnectionState;
+    use tokio::net::UdpSocket;
+
+    Ports::parse("3478").unwrap().enable()?;
+    for datagrams in [false, true] {
+        let (server, client) = peers(Transport::H3, Credentials::Privacy)?;
+        let address = run(server)?;
+        let connection = client.connect(address, "127.0.0.1")?.await?;
+        let (mut driver, mut sender) = h3::client::builder()
+            .enable_datagram(datagrams)
+            .build::<_, _, Bytes>(h3_quinn::Connection::new(connection.clone()))
+            .await?;
+        let attempts = async {
+            while !sender.settings().enable_datagram() {
+                time::sleep(Duration::from_millis(1)).await;
+            }
+            assert!(sender.settings().enable_extended_connect());
+            for (path, status) in [
+                ("voice.test/3479", StatusCode::FORBIDDEN),
+                ("127.0.0.1/3478", StatusCode::FORBIDDEN),
+                ("voice.test/3478/extra", StatusCode::BAD_REQUEST),
+                ("voice.test/03478", StatusCode::BAD_REQUEST),
+            ] {
+                let request = connect_udp_request(address, path);
+                let mut stream = sender.send_request(request).await?;
+                let expected = if datagrams {
+                    status
+                } else {
+                    StatusCode::BAD_REQUEST
+                };
+                assert_eq!(stream.recv_response().await?.status(), expected);
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::select! {
+            result = timeout(HEADER, attempts) => result??,
+            err = driver.wait_idle() => bail!("unexpected HTTP/3 close: {err}"),
+        }
+    }
+
+    for revoke in [true, false] {
+        let (server, client) = peers(Transport::H3, Credentials::Privacy)?;
+        let address = server.endpoint.local_addr()?;
+        let grant = server.grant.clone().unwrap();
+        let echo = UdpSocket::bind("127.0.0.1:0").await?;
+        let peer = echo.local_addr()?;
+        let gateway = async {
+            let incoming = server.endpoint.accept().await.unwrap();
+            let mut session = authenticate(incoming, server.expires, server.grant.clone()).await?;
+            let Request::Http3(resolver, Some(gateway)) = session.accept().await? else {
+                bail!("missing private request")
+            };
+            let (request, stream) = resolver.resolve_request().await?;
+            let flow = gateway.open(
+                request,
+                stream,
+                Service::enabled().unwrap(),
+                async |target| {
+                    assert_eq!(target, "voice.test:3478");
+                    let socket = UdpSocket::bind("127.0.0.1:0").await?;
+                    socket.connect(peer).await?;
+                    io::Result::Ok(socket)
+                },
+            );
+            tokio::select! {
+                result = flow => result?,
+                _ = gateway.run() => {},
+            }
+            session.connection.close(0u32.into(), b"");
+            Ok::<_, anyhow::Error>(())
+        };
+        let run = async {
+            let connection = client.connect(address, "127.0.0.1")?.await?;
+            let (mut driver, mut sender) = h3::client::builder()
+                .enable_datagram(true)
+                .build::<_, _, Bytes>(h3_quinn::Connection::new(connection.clone()))
+                .await?;
+            let exercise = async {
+                while !sender.settings().enable_datagram() {
+                    time::sleep(Duration::from_millis(1)).await;
+                }
+                let mut stream = sender
+                    .send_request(connect_udp_request(address, "voice.test/3478"))
+                    .await?;
+                let response = stream.recv_response().await?;
+                assert_eq!(response.status(), 200);
+                assert_eq!(response.headers()["capsule-protocol"], "?1");
+                connection.send_datagram(Bytes::from_static(b"\0\x01unknown"))?;
+                connection.send_datagram(Bytes::from_static(b"\0\0voice"))?;
+                let mut buf = [0; 64];
+                let (size, socket) = echo.recv_from(&mut buf).await?;
+                assert_eq!(&buf[..size], b"voice");
+                echo.send_to(b"answer", socket).await?;
+                assert_eq!(connection.read_datagram().await?, b"\0\0answer"[..]);
+                if revoke {
+                    grant.revoke();
+                } else {
+                    time::pause();
+                    time::advance(Duration::from_secs(21)).await;
+                    time::resume();
+                }
+                assert!(!grant.valid());
+                let _ = connection.send_datagram(Bytes::from_static(b"\0\0late"));
+                let _ = echo.send_to(b"late-reply", socket).await;
+                assert!(connection.read_datagram().await.is_err());
+                assert!(
+                    timeout(Duration::from_millis(50), echo.recv_from(&mut buf))
+                        .await
+                        .is_err()
+                );
+                Ok::<_, anyhow::Error>(())
+            };
+            tokio::pin!(exercise);
+            tokio::select! {
+                result = &mut exercise => result,
+                _ = driver.wait_idle() => exercise.await,
+            }
+        };
+        timeout(Duration::from_secs(35), async {
+            tokio::try_join!(gateway, run)
+        })
+        .await??;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn private_tcp_connect_aborts_on_unexpected_datagram() -> Result<()> {
+    let kind = Transport::H3;
+    let (server, client) = peers(kind, Credentials::Privacy)?;
+    let address = server.endpoint.local_addr()?;
+    let destination = TcpListener::bind("127.0.0.1:0").await?;
+    let loopback = destination.local_addr()?;
+    let proxy = async {
+        let incoming = server.endpoint.accept().await.unwrap();
+        let mut session = authenticate(incoming, server.expires, server.grant.clone()).await?;
+        let request = session.accept().await?;
+        let gateway = session.gateway.as_ref().unwrap();
+        let relay = request.serve(async |_| {
+            tokio::net::TcpStream::connect(loopback)
+                .await
+                .and_then(Upstream::tcp)
+        });
+        tokio::select! {
+            result = relay => assert!(result.is_err()),
+            _ = gateway.run() => bail!("unexpected connection close"),
+        }
+        session.connection.closed().await;
+        Ok::<_, anyhow::Error>(())
+    };
+    let peer = async {
+        let (connection, _control) = login(&client, address, kind).await?;
+        let (mut send, mut recv) = connection.open_bi().await?;
+        send.write_all(&header(kind, "service.test", 443)).await?;
+        let mut response = [0; 5];
+        recv.read_exact(&mut response).await?;
+        assert_eq!(response, [1, 3, 0, 0, 0xd9]);
+        connection.send_datagram(Bytes::from_static(b"\0\x05unexpected"))?;
+        assert!(matches!(
+            recv.read_chunk(16, true).await,
+            Err(quinn::ReadError::Reset(code)) if code.into_inner() == 0x33
+        ));
+        assert!(connection.close_reason().is_none());
+        connection.close(0u32.into(), b"");
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(HEADER, async { tokio::try_join!(proxy, peer) }).await??;
+    Ok(())
 }

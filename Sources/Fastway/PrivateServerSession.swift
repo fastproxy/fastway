@@ -55,6 +55,11 @@ extension PrivateTransports.Row {
 }
 
 extension EngineSnapshot {
+    var privacyNode: Node? {
+        guard quality != nil, providers.isEmpty else { return nil }
+        return groups.lazy.compactMap { $0.nodes.first(where: \.isPrivacyMode) }.first
+    }
+
     var hasPrivateServer: Bool {
         quality != nil && providers.isEmpty && groups.contains { group in
             group.nodes.contains { $0.kind == "fastway-mtls" && $0.network == "h2" }

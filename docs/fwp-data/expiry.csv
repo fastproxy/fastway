@@ -1,0 +1,9 @@
+expired,mode,direction,drain,before,after,delivered_before_origin,delivered_after_origin
+device,fwp-wg,up,0,600,400,597,0
+device,fwp-wg,down,3,600,400,600,0
+device,fwp-h3,up,0,600,400,597,0
+device,fwp-h3,down,3,600,400,600,0
+gateway,fwp-wg,up,0,600,400,597,0
+gateway,fwp-wg,down,3,600,400,600,0
+gateway,fwp-h3,up,0,600,400,597,0
+gateway,fwp-h3,down,3,600,400,600,0

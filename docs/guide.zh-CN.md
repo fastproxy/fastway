@@ -123,6 +123,7 @@ Fastway 不会跳过 TLS 证书校验。simple-obfs 和 Snell 的 TLS 混淆仅�
 | SOCKS5、Shadowsocks | 普通 SOCKS5 要求中继与控制端 IP 相同。Shadowsocks 支持无插件的原生 AEAD 和 2022。 |
 | VLESS、VMess、Trojan | 使用兼容的流式传输。VMess 和 Trojan 支持原生 TCP、WebSocket、HTTPUpgrade。VMess 和 VLESS 可用 XUDP。Vision 仍遵守 UDP/443 限制。 |
 | 公共 Hysteria 2、TUIC v4/v5 | 上游需允许 UDP。TUIC 支持原生数据报和 QUIC 流中继。实际包长受路径 MTU 和协议限制。 |
+| 已配对的 `fwp-wg` 或 `fwp-h3` | 节点需开启 `udp: true`。WireGuard 后端解密后按目标端口放行。MASQUE 通过 CONNECT-UDP 使用原生 QUIC 数据报。超过路径上限的报文可能丢失。 |
 | 私人 `fastway-mtls` 的 TLS 传输 | [两端都开启](../deploy/private-proxy.md#转发应用-udp)后，可通过选定的认证流转发应用 UDP，含私人 Hysteria 2。支持复用的传输按应用 TCP、UDP 分开建连，首次发送 UDP 会多一次握手。 |
 | [单独配对的 WireGuard](../deploy/wireguard-mac/README.md) | 使用独立的 UDP 通道和密钥。TLS 网关的端口清单不适用于 WireGuard。可在节点设置 `udp: false` 或在组设置 `disable-udp: true` 禁用应用 UDP。 |
 | 其他节点，含公共 SSR | 不转发应用 UDP。 |
@@ -139,9 +140,15 @@ Hysteria、Hysteria 2、TUIC 和 HTTP/3 节点自身需要本地网络允许 UDP
 
 | 私人节点设置 | 网关服务 | 适用场景 |
 | --- | --- | --- |
+| `network: fwp-wg` | 同一专用端口的 TCP 和 UDP | 高性能隐私模式使用独立 WireGuard 设备密钥、双向认证控制连接和等长包头保护。 |
+| `network: fwp-h3` | 专用 UDP 端口 | HTTP/3 隐私模式通过 QUIC 双向认证。TCP 使用 CONNECT，应用数据报使用 CONNECT-UDP。 |
 | 省略 `network` | TCP 443 | 每条连接单独建立 HTTP/1.1 CONNECT 隧道。旧配置可继续使用。 |
 | `network: h2` | 原有 TCP 服务 | 新生成的配置使用 H2 复用已认证的连接。旧版网关仍可协商 HTTP/1.1。 |
 | `network: hysteria2` | 独立的 UDP 443 服务 | 沿用原证书，[同时测试 QUIC 和 TCP](../deploy/private-proxy.md#并行测试-hysteria-2)。每个会话最多承载 64 条并发流。 |
+
+先[配对隐私网关](../deploy/privacy.md)，再导入对应的本地配置。**服务器**页会显示固定模式，更换配置才能切换。私人连接失败后不会改走其他协议、裸 WireGuard 或直连。全局直连模式和显式 `DIRECT` 规则仍会绕过网关。连接页会隐藏所有逐条记录，包括直连记录，汇总计数仍可查看。
+
+旧名称 `privacy-wg`、`privacy-h3` 仍可读入，应用显示 `fwp-wg`、`fwp-h3`。配对 `fwp-wg` 时可选严格 DNS over TLS，查询加密至指定解析器，认证失败即停止。原有 53 端口配置保持不变。HTTP/3 网关使用系统解析器。两种模式都保留可观察的流量大小、时序和网关 IP。见[浏览器对照实测](fwp-validation.zh-CN.md)。
 
 只有两种 TCP 方式支持[临时备用订阅](../deploy/private-proxy.md#临时使用旧订阅作备用)。私人 Hysteria 2 配置只能包含一个节点，不能设置订阅提供方、备用策略或策略组备用线路。省略策略组时，内核会创建手动选择的 `select` 组，不安排定时测速。连接失败时直接返回错误，不会换用 TCP 或其他节点重试。显式的 `DIRECT` 和 `REJECT` 规则仍然生效。
 

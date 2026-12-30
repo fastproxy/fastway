@@ -1,4 +1,6 @@
 mod admission;
+mod privacy;
+mod privacy_wg;
 #[path = "../../Shared/private_transport.rs"]
 pub mod private_transport;
 #[path = "../../Shared/private_udp.rs"]
@@ -32,7 +34,7 @@ use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
 use tokio_rustls::TlsAcceptor;
 
 const HANDSHAKE: Duration = Duration::from_secs(8);
-const USAGE: &str = "fastway-server [--hysteria2 | --multi | --quic-bbr | --hysteria2-bbr] [--quic-stats] [--udp-ports PORTS] --listen 0.0.0.0:443 --credentials-dir PATH";
+const USAGE: &str = "fastway-server [--hysteria2 | --multi | --quic-bbr | --hysteria2-bbr | --fwp-h3 | --fwp-wg BACKEND_PORT] [--quic-stats] [--udp-ports PORTS] --listen 0.0.0.0:443 --credentials-dir PATH";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
@@ -41,6 +43,8 @@ enum Mode {
     Multi,
     QuicBbr,
     Hy2Bbr,
+    PrivacyH3,
+    PrivacyWg(u16),
 }
 
 struct Options {
@@ -87,6 +91,16 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Result<Options> {
             Some("--multi") if mode == Mode::Primary => mode = Mode::Multi,
             Some("--quic-bbr") if mode == Mode::Primary => mode = Mode::QuicBbr,
             Some("--hysteria2-bbr") if mode == Mode::Primary => mode = Mode::Hy2Bbr,
+            Some("--fwp-h3" | "--privacy-h3") if mode == Mode::Primary => mode = Mode::PrivacyH3,
+            Some("--fwp-wg" | "--privacy-wg") if mode == Mode::Primary => {
+                let arg = args.next().context(USAGE)?;
+                let port = arg.to_str().context(USAGE)?;
+                ensure!(
+                    !port.starts_with('0') && port.bytes().all(|b| b.is_ascii_digit()),
+                    USAGE
+                );
+                mode = Mode::PrivacyWg(port.parse()?);
+            }
             Some("--quic-stats") if !stats => stats = true,
             _ => bail!(USAGE),
         }
@@ -95,8 +109,12 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Result<Options> {
         !stats || matches!(mode, Mode::QuicBbr | Mode::Hy2Bbr),
         USAGE
     );
+    let address = listen.filter(|addr| addr.port() > 0).context(USAGE)?;
+    if let Mode::PrivacyWg(backend) = mode {
+        ensure!(backend != address.port() && udp_ports.is_none(), USAGE);
+    }
     Ok(Options {
-        address: listen.filter(|addr| addr.port() > 0).context(USAGE)?,
+        address,
         dir: dir.context(USAGE)?,
         stats,
         udp_ports,
@@ -178,10 +196,36 @@ async fn run() -> Result<()> {
     let identity = identity(&dir).context("Cannot load server credentials")?;
     let sessions = Arc::new(Semaphore::new(match mode {
         Mode::Primary | Mode::Hy2 => 256,
-        Mode::Multi | Mode::QuicBbr | Mode::Hy2Bbr => 128,
+        Mode::Multi | Mode::QuicBbr | Mode::Hy2Bbr | Mode::PrivacyH3 | Mode::PrivacyWg(_) => 128,
     }));
     let handshakes = Arc::new(Semaphore::new(32));
     let sources = Arc::new(admission::Sources::default());
+    if matches!(mode, Mode::PrivacyH3 | Mode::PrivacyWg(_)) {
+        let grant =
+            privacy::Grant::load(&dir, &identity.cert).context("Cannot load paired device")?;
+        let gateway = async {
+            if let Mode::PrivacyWg(backend) = mode {
+                return privacy_wg::serve(
+                    address,
+                    identity,
+                    backend,
+                    grant.clone(),
+                    handshakes,
+                    sources,
+                )
+                .await;
+            }
+            tunnel::multi_quic::Listener::bind_privacy(
+                address,
+                identity,
+                Quic::bbr(false)?,
+                grant.clone(),
+            )?
+            .serve(sessions, handshakes, sources)
+            .await
+        };
+        return grant.run(&dir, gateway).await;
+    }
     let quic = match mode {
         Mode::QuicBbr | Mode::Hy2Bbr => Quic::bbr(stats)?,
         _ => Quic::Default,
@@ -369,5 +413,50 @@ mod tests {
         assert!(parse("--listen 127.0.0.1:8443 --credentials-dir --multi").is_err());
         assert!(parse(&format!("{required} --hysteria2 --hysteria2")).is_err());
         assert!(parse("--listen 127.0.0.1:443 --credentials-dir --hysteria2").is_err());
+    }
+
+    #[test]
+    fn privacy_listeners_are_exclusive_and_cannot_use_the_public_port_for_local_wireguard() {
+        let parse = |flags: &str| {
+            options(
+                format!("--listen 127.0.0.1:443 --credentials-dir credentials {flags}")
+                    .split_whitespace()
+                    .map(OsString::from),
+            )
+        };
+        for flag in ["--fwp-wg", "--privacy-wg"] {
+            assert_eq!(
+                parse(&format!("{flag} 51821")).unwrap().mode,
+                Mode::PrivacyWg(51821)
+            );
+        }
+        for flag in ["--fwp-h3", "--privacy-h3"] {
+            assert_eq!(
+                parse(&format!("{flag} --udp-ports 443")).unwrap().mode,
+                Mode::PrivacyH3
+            );
+        }
+        for bad in [
+            "--fwp-raw",
+            "--privacy-unknown",
+            "--fwp-wg 99 --privacy-h3",
+            "--privacy-wg 99 --fwp-h3",
+            "--privacy-h3 --fwp-h3",
+            "--privacy-wg 99 --fwp-wg 99",
+            "--fwp-wg",
+            "--fwp-wg 0",
+            "--fwp-wg 443",
+            "--fwp-wg +10",
+            "--fwp-wg 001",
+            "--fwp-wg 65536",
+            "--fwp-wg 99 --udp-ports 443",
+            "--fwp-h3 --multi",
+            "--multi --fwp-wg 99",
+            "--fwp-h3 --fwp-wg 99",
+            "--fwp-wg 99 --fwp-h3",
+            "--fwp-h3 --quic-stats",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
     }
 }

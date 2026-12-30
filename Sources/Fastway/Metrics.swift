@@ -106,6 +106,17 @@ private final class Sparkline: NSView {
 }
 
 extension EngineSnapshot.Node {
+    private var privacyLabel: String? {
+        guard kind == "fastway-mtls" else { return nil }
+        return switch network {
+        case "fwp-wg": "fwp-wg · 高性能隐私 · WireGuard"
+        case "fwp-h3": "fwp-h3 · HTTP/3 隐私 · MASQUE"
+        default: nil
+        }
+    }
+
+    var isPrivacyMode: Bool { privacyLabel != nil }
+
     var protocolName: String {
         let label = switch kind {
         case "ss": "Shadowsocks"
@@ -125,7 +136,7 @@ extension EngineSnapshot.Node {
             switch network {
             case "h2": "H2 · mTLS"
             case "hysteria2": "Hysteria 2 · mTLS"
-            default: "Fastway mTLS"
+            default: privacyLabel ?? "Fastway mTLS"
             }
         default: kind.uppercased()
         }

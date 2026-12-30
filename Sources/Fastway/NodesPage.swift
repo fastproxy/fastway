@@ -281,7 +281,11 @@ private final class NodeCell: ListCell {
         rate.toolTip = "本次连接中通过该节点下载 1 MiB 的实测速率，不含握手时间。"
         download.isEnabled = online && !busy && node.available && node.nodeId != nil && node.kind != "fastway-mtls"
         download.setAccessibilityLabel("测试下载 \(node.name)")
-        download.toolTip = node.kind == "fastway-mtls" ? "请在服务器页对比私人协议" : "通过该节点测试下载速率（1 MiB）"
+        if node.isPrivacyMode {
+            download.toolTip = "固定隐私模式不参与下载对比"
+        } else {
+            download.toolTip = node.kind == "fastway-mtls" ? "请在服务器页对比私人协议" : "通过该节点测试下载速率（1 MiB）"
+        }
         if let ms = node.delay {
             delay.stringValue = "\(ms) ms"
             delay.textColor = ms < 120 ? UIStyle.green : ms < 260 ? UIStyle.warning : UIStyle.danger

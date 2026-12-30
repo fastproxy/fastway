@@ -102,10 +102,14 @@ impl State {
             [primary]
                 if primary.uses_local_identity() && profile.profile.proxy_providers.is_empty() =>
             {
-                Some(quality::Window::new(primary.private_hysteria2()))
+                Some(quality::Window::new(
+                    primary.private_hysteria2()
+                        || primary.privacy() == Some(crate::config::PrivacyMode::Http3),
+                ))
             }
             _ => None,
         };
+        let monitor_connections = monitor_connections && profile.profile.privacy().is_none();
         let private_peers = PrivatePeers::new(&profile.profile);
         let private = profile.profile.paired_h2().map(|node| {
             private::Controller::new(
@@ -451,7 +455,7 @@ impl State {
         {
             Ok((Some(node.as_ref()), stream, mux.is_some(), None))
         } else if let [Route::Node(node)] = routes.as_slice()
-            && let Some(Connector::PrivateHy2(client)) = &node.connector
+            && let Some(Connector::Dedicated(client)) = &node.connector
         {
             client
                 .connect(destination, &egress.dialer, &mut attempt.waited)
@@ -579,6 +583,9 @@ impl CompiledProfile {
                         );
                     }
                     Err(Need::Dns) => {
+                        if self.profile.privacy().is_some() {
+                            return Err(DialError::Denied);
+                        }
                         let answer = timeout(
                             Duration::from_secs(2),
                             resolver.resolve_all(&destination.host, destination.port),

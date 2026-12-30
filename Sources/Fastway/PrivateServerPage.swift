@@ -161,9 +161,17 @@ final class PrivateServerPage: NSViewController, NSTableViewDataSource, NSTableV
             items.removeAll()
             list.table.reloadData()
             if connection.changing {
-                empty.show("network", connection.title, "连接后可切换私人协议和对比性能。", pressed: nil)
+                empty.show("network", connection.title, "连接后可查看私人服务器的传输模式。", pressed: nil)
             } else if !online {
-                empty.show("power", "未连接", "请先连接使用 H2 的私人服务器。", pressed: onOverview)
+                empty.show("power", "未连接", "请先连接私人服务器。", pressed: onOverview)
+            } else if let node = snapshot?.privacyNode {
+                if snapshot?.mode == .direct {
+                    empty.show("exclamationmark.triangle", "当前为全局直连",
+                               "流量不会经过隐私网关。请在概览中切回规则或全局代理。", pressed: onOverview)
+                } else {
+                    empty.show("lock.shield", node.protocolName,
+                               "私人连接失败时不会切换其他线路。连接明细已隐藏。显式直连规则仍然生效。", pressed: nil)
+                }
             } else if let server, !server.unavailable, server.snapshot == nil {
                 empty.show("server.rack", "正在读取协议", server.message ?? "正在获取私人服务器状态。", pressed: nil)
             } else {

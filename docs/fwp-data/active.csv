@@ -1,0 +1,4 @@
+mode,seconds,sent,confirmed,missing,first,last,wake_ms,kernel_handshake_gap_s
+baseline,190,9500,9500,0,0,9499,70.072,121
+fwp-wg,190,9500,9500,0,0,9499,256.859,120
+fwp-h3,190,9500,9500,0,0,9499,135.48,n/a

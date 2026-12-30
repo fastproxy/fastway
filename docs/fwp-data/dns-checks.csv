@@ -1,0 +1,8 @@
+test,clients,hello,tls,dns853,udp53,tcp53,target,delivered
+checks,6,8,5,6,0,0,5,5
+expiry,1,1,0,0,0,0,0,0
+strictfw,2,1,1,3,0,0,5,5
+slow,1,1,1,1,0,0,1,1
+health,5,10,10,12,0,0,10,10
+active,1,1,1,1,0,0,1,1
+delayed,1,1,1,1,0,0,0,0

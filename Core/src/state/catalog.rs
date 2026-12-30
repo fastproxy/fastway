@@ -7,7 +7,7 @@ use super::{
     service::ServicePlan,
 };
 use crate::{
-    config::{CompiledProfile, Group, Mode, Node},
+    config::{CompiledProfile, Group, Mode, Node, PrivacyMode},
     egress::Egress,
     outbound::{Connector, MuxConnector},
     private_transport::Transport,
@@ -49,6 +49,8 @@ impl Entry {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         const NETWORKS: &[&str] = &[
             "h2",
+            PrivacyMode::WG_NETWORK,
+            PrivacyMode::H3_NETWORK,
             "hysteria2",
             "quic",
             "udp",

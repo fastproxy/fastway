@@ -20,7 +20,7 @@ OPENSSL = os.environ.get("OPENSSL", "openssl")
 LOCAL = "127.0.0.1"
 
 
-def issue(root, address=LOCAL):
+def issue(root, address=LOCAL, *, privacy=False):
     root.mkdir(mode=0o700)
     key = root / "server.key"
     csr = root / "server.csr"
@@ -29,7 +29,8 @@ def issue(root, address=LOCAL):
                     "-keyout", key, "-out", csr], check=True, capture_output=True, timeout=10)
     key.chmod(0o600)
     pair = root / "pair"
-    subprocess.run(["scripts/issue-identity.sh", address, csr, pair],
+    flags = ["--privacy"] if privacy else []
+    subprocess.run(["scripts/issue-identity.sh", *flags, address, csr, pair],
                    check=True, capture_output=True, timeout=10)
     key.rename(pair / "server/server.key")
     return pair

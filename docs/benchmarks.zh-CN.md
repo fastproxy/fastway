@@ -6,6 +6,10 @@
 
 [私人网关传输研究](private-browser-study.zh-CN.md)比较了 Safari 和 Chrome 的页面加载、连接复用与流量隐私。公网测量结果单独列出。
 
+[固定隐私模式实测](privacy-validation.zh-CN.md)单独比较原生 WireGuard、高性能隐私和 HTTP/3 隐私。报告包含 54 次双向 WebRTC 通话、纯 UDP 回显、首次接通与空闲开销，以及授权到期和撤销检查。Linux 隔离链路与 macOS 回环数据分开统计。
+
+[FWP 浏览器和通话对照](fwp-validation.zh-CN.md)记录了新版 `fwp-wg`、`fwp-h3` 与 Safari 和 Chrome 的差异，以及 DNS 和队列选型。使用 Python 3.11 或更新版本，运行 `python3 -B docs/fwp-data/verify.py` 和 `python3 -B docs/fwp-data/transport.py` 可[离线核对汇总数据](fwp-data/README.md)。
+
 ## 主节点卡住时，多久能收到响应
 
 本地测试中，Fastway 0.2.10 约 **405 毫秒**就能收到备用节点的响应，0.2.3 约需 **6 秒**。主节点正常时，两版耗时范围重叠，测不出明确差异。

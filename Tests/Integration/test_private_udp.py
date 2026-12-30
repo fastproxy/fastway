@@ -100,7 +100,7 @@ class PrivateUdpFixture(GatewayTestCase):
                         raise
 
     def gateway(self, *extra, executable=SERVER, port=None):
-        quic_only = any(x in extra for x in ("--hysteria2", "--quic-bbr", "--hysteria2-bbr"))
+        quic_only = any(x in extra for x in ("--hysteria2", "--quic-bbr", "--hysteria2-bbr", "--fwp-h3"))
         with socket.socket(type=socket.SOCK_DGRAM) as reservation:
             if port is None:
                 port = self.reserve_port(reservation)
@@ -114,6 +114,7 @@ class PrivateUdpFixture(GatewayTestCase):
         command = [executable, "--listen", f"{LOCAL}:{port}",
                    "--credentials-dir", self.pair / "server", *extra]
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.gateway_process = process
         self.ctx.callback(process.communicate, timeout=4)
         self.ctx.callback(process.terminate)
         if quic_only:

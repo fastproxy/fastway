@@ -20,6 +20,16 @@ fn peer(
     require_client: bool,
     alpn: &[u8],
 ) -> Result<(Endpoint, Client)> {
+    let (endpoint, remote, identity) = pair(ip, require_client, alpn)?;
+    Ok((endpoint, Client::new(kind, remote, identity)?))
+}
+
+fn masque_peer() -> Result<(Endpoint, Client)> {
+    let (endpoint, remote, identity) = pair("127.0.0.1", true, b"h3")?;
+    Ok((endpoint, Client::masque(remote, identity)?))
+}
+
+fn pair(ip: &str, require_client: bool, alpn: &[u8]) -> Result<(Endpoint, SocketAddrV4, Identity)> {
     let gateway = rcgen::generate_simple_self_signed(vec![ip.into()])?;
     let device = rcgen::generate_simple_self_signed(vec!["device.test".into()])?;
     let identity = Identity {
@@ -49,7 +59,7 @@ fn peer(
     config.transport_config(Arc::new(transport));
     let endpoint = Endpoint::server(config, "127.0.0.1:0".parse()?)?;
     let remote = SocketAddrV4::new(Ipv4Addr::LOCALHOST, endpoint.local_addr()?.port());
-    Ok((endpoint, Client::new(kind, remote, identity)?))
+    Ok((endpoint, remote, identity))
 }
 
 struct Refuse;
@@ -401,6 +411,242 @@ async fn cancelled_http3_request_releases_sender_and_never_replays_the_authority
         let mut reply = String::new();
         stream.read_to_string(&mut reply).await?;
         assert_eq!(reply, "next");
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(CONNECT, async { tokio::try_join!(run, gateway) }).await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn ordinary_h3_has_no_masque_associations() -> Result<()> {
+    let (endpoint, client) = peer(Transport::H3, "127.0.0.1", true, b"h3")?;
+    let network = Arc::new(TransportDialer::system()?);
+    let target = Destination::new("voice.test", 3478)?;
+    assert!(client.connect_udp(&target, &network).await.is_err());
+    assert!(
+        timeout(Duration::from_millis(50), endpoint.accept())
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn connect_udp_negotiates_before_target_and_never_falls_back_to_streams() -> Result<()> {
+    let network = Arc::new(TransportDialer::system()?);
+    let target = Destination::new("voice.test", 3478)?;
+    for (extended, datagrams, status, capsule) in [
+        (false, true, 200, true),
+        (true, false, 200, true),
+        (true, true, 403, true),
+        (true, true, 200, false),
+    ] {
+        let (server, client) = masque_peer()?;
+        let gateway = async {
+            let connection = server.accept().await.unwrap().await?;
+            let mut http = h3::server::builder()
+                .enable_extended_connect(extended)
+                .enable_datagram(datagrams)
+                .build::<_, Bytes>(h3_quinn::Connection::new(connection.clone()))
+                .await?;
+            if extended && datagrams {
+                let (_, mut stream) = http.accept().await?.unwrap().resolve_request().await?;
+                let mut builder = http::Response::builder().status(status);
+                if capsule {
+                    builder = builder.header("capsule-protocol", "?1");
+                }
+                stream.send_response(builder.body(())?).await?;
+                stream.finish().await?;
+            }
+            tokio::select! {
+                request = http.accept() => assert!(!matches!(request, Ok(Some(_)))),
+                datagram = connection.read_datagram() => assert!(datagram.is_err()),
+                _ = tokio::time::sleep(Duration::from_millis(150)) => {},
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        let open = async {
+            assert!(client.connect_udp(&target, &network).await.is_err());
+            Ok::<_, anyhow::Error>(())
+        };
+        timeout(CONNECT, async { tokio::try_join!(open, gateway) }).await??;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelled_connect_udp_retires_only_future_reuse_without_replaying_the_target() -> Result<()>
+{
+    let (server, client) = masque_peer()?;
+    let (seen, pending) = tokio::sync::oneshot::channel();
+    let gateway = async {
+        let old = server.accept().await.unwrap().await?;
+        let mut http = h3::server::builder()
+            .enable_extended_connect(true)
+            .enable_datagram(true)
+            .build::<_, Bytes>(h3_quinn::Connection::new(old.clone()))
+            .await?;
+        let mut streams = Vec::new();
+        for (name, status) in [("active", 200), ("denied", 403), ("pending", 0)] {
+            let (request, mut stream) = http.accept().await?.unwrap().resolve_request().await?;
+            assert_eq!(
+                request.uri().path(),
+                format!("/.well-known/masque/udp/{name}.test/443/")
+            );
+            if status != 0 {
+                stream
+                    .send_response(
+                        http::Response::builder()
+                            .status(status)
+                            .header("capsule-protocol", "?1")
+                            .body(())?,
+                    )
+                    .await?;
+            }
+            streams.push(stream);
+        }
+        seen.send(()).unwrap();
+        let new = tokio::select! {
+            _ = http.accept() => panic!("reused an unresponsive HTTP/3 connection"),
+            next = server.accept() => next.unwrap().await?,
+        };
+        let mut replacement = h3::server::builder()
+            .enable_extended_connect(true)
+            .enable_datagram(true)
+            .build::<_, Bytes>(h3_quinn::Connection::new(new.clone()))
+            .await?;
+        let (request, mut stream) = replacement
+            .accept()
+            .await?
+            .unwrap()
+            .resolve_request()
+            .await?;
+        assert_eq!(
+            request.uri().path(),
+            "/.well-known/masque/udp/fresh.test/443/"
+        );
+        stream
+            .send_response(
+                http::Response::builder()
+                    .header("capsule-protocol", "?1")
+                    .body(())?,
+            )
+            .await?;
+        assert_eq!(old.read_datagram().await?, b"\0\0active"[..]);
+        assert_eq!(new.read_datagram().await?, b"\0\0fresh"[..]);
+        new.send_datagram(Bytes::from_static(b"\0\0ok"))?;
+        new.closed().await;
+        Ok::<_, anyhow::Error>(())
+    };
+    let run = async move {
+        let network = Arc::new(TransportDialer::system()?);
+        let active = client
+            .connect_udp(&Destination::new("active.test", 443)?, &network)
+            .await?;
+        assert!(
+            client
+                .connect_udp(&Destination::new("denied.test", 443)?, &network)
+                .await
+                .is_err()
+        );
+        let target = Destination::new("pending.test", 443)?;
+        tokio::select! {
+            _ = client.connect_udp(&target, &network) => panic!("expected an unanswered CONNECT-UDP"),
+            result = pending => result?,
+        }
+        let fresh = client
+            .connect_udp(&Destination::new("fresh.test", 443)?, &network)
+            .await?;
+        active.send(b"active").await?;
+        fresh.send(b"fresh").await?;
+        assert_eq!(fresh.recv().await?, b"ok"[..]);
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(CONNECT, async { tokio::try_join!(run, gateway) }).await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn connect_udp_multiplexes_native_packets_and_observes_control_close() -> Result<()> {
+    let (server, client) = masque_peer()?;
+    let remote = client.remote;
+    let gateway = async {
+        let connection = server.accept().await.unwrap().await?;
+        let mut http = h3::server::builder()
+            .enable_extended_connect(true)
+            .enable_datagram(true)
+            .build::<_, Bytes>(h3_quinn::Connection::new(connection.clone()))
+            .await?;
+        let mut requests = Vec::new();
+        for (id, name) in ["alpha.test", "beta.test"].into_iter().enumerate() {
+            let (request, mut stream) = http.accept().await?.unwrap().resolve_request().await?;
+            assert_eq!(request.method(), http::Method::CONNECT);
+            assert_eq!(request.uri().scheme_str(), Some("https"));
+            assert_eq!(request.uri().authority().unwrap(), &remote.to_string());
+            assert_eq!(
+                request.uri().path(),
+                format!("/.well-known/masque/udp/{name}/3478/")
+            );
+            assert_eq!(
+                request.extensions().get::<h3::ext::Protocol>(),
+                Some(&h3::ext::Protocol::CONNECT_UDP)
+            );
+            assert_eq!(request.headers()["capsule-protocol"], "?1");
+            assert_eq!(stream.id().into_inner(), (id * 4) as u64);
+            stream
+                .send_response(
+                    http::Response::builder()
+                        .header("capsule-protocol", "?1")
+                        .body(())?,
+                )
+                .await?;
+            requests.push(stream);
+        }
+        let mut frames = [
+            connection.read_datagram().await?,
+            connection.read_datagram().await?,
+        ];
+        frames.sort();
+        assert_eq!(frames[0], b"\0\0alpha"[..]);
+        assert_eq!(frames[1], b"\x01\x00"[..]);
+        for packet in [
+            b"\x02\0ignored".as_slice(),
+            b"\x01\x01bad",
+            b"\x01\0beta",
+            b"\0\0first",
+        ] {
+            connection.send_datagram(Bytes::copy_from_slice(packet))?;
+        }
+        assert_eq!(connection.read_datagram().await?, b"\0\0close"[..]);
+        requests[0].finish().await?;
+        assert_eq!(connection.read_datagram().await?, b"\x01\0next"[..]);
+        connection.send_datagram(Bytes::from_static(b"\x01\0ok"))?;
+        connection.closed().await;
+        Ok::<_, anyhow::Error>(())
+    };
+    let run = async move {
+        let network = Arc::new(TransportDialer::system()?);
+        let a = client
+            .connect_udp(&Destination::new("alpha.test", 3478)?, &network)
+            .await?;
+        let b = client
+            .connect_udp(&Destination::new("beta.test", 3478)?, &network)
+            .await?;
+        assert!(
+            a.send(&[0; 4096])
+                .await
+                .unwrap_err()
+                .is::<crate::outbound::datagram::DatagramTooLarge>()
+        );
+        a.send(b"alpha").await?;
+        b.send(&[]).await?;
+        assert_eq!(a.recv().await?, b"first"[..]);
+        assert_eq!(b.recv().await?, b"beta"[..]);
+        a.send(b"close").await?;
+        assert!(a.recv().await.is_err());
+        assert!(a.send(b"late").await.is_err());
+        b.send(b"next").await?;
+        assert_eq!(b.recv().await?, b"ok"[..]);
         Ok::<_, anyhow::Error>(())
     };
     timeout(CONNECT, async { tokio::try_join!(run, gateway) }).await??;

@@ -114,7 +114,6 @@ final class OverviewPage: NSViewController {
         manage.pressed = { [weak self] in self?.onManageNodes?(self?.model.catalog?.defaultGroup?.name) }
         privateLink.compact = true
         privateLink.pressed = { [weak self] in self?.onPrivateServer?() }
-        privateLink.toolTip = "切换私人协议与对比测速  ⌘\(Page.server.shortcut)"
         let header = UIStyle.section("当前线路", actions: [privateLink, manage])
         mode.controlSize = .regular
         mode.setAccessibilityLabel("出站模式")
@@ -233,7 +232,10 @@ final class OverviewPage: NSViewController {
         profile.toolTip = name
         let group = snapshot?.defaultGroup
         let node = snapshot?.standby?.state == .active ? nil : snapshot?.displayedNode
-        privateLink.isHidden = model.privateServer == nil || model.privateServer?.unavailable == true
+        let fixedPrivacy = snapshot?.privacyNode != nil
+        privateLink.isHidden = !fixedPrivacy && (model.privateServer == nil || model.privateServer?.unavailable == true)
+        privateLink.toolTip = fixedPrivacy ? "查看已锁定的隐私模式  ⌘\(Page.server.shortcut)"
+                                           : "切换私人协议与对比测速  ⌘\(Page.server.shortcut)"
         let server = node?.kind == "fastway-mtls" ? model.privateServer?.snapshot : nil
         lastTransport.stringValue = server.map { status in
             let reason = status.lastTrafficLabel.map { " · \($0)" } ?? ""
@@ -257,6 +259,7 @@ final class OverviewPage: NSViewController {
                 if let server {
                     return "新连接    \(server.route.summary)   ·   \(server.mode.title)"
                 }
+                if $0.isPrivacyMode { return "\($0.protocolSummary)   ·   模式已锁定" }
                 let selection = group?.fixed != nil ? "手动固定" : group?.kind == "select" ? "按配置选择" : "自动选择"
                 return "\($0.protocolSummary)   ·   \(selection)"
             } ?? "连接后显示当前线路和节点状态"

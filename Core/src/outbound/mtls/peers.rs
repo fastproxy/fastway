@@ -146,7 +146,7 @@ impl PrivatePeers {
         let Peer::WireGuard(client) = self.peer(Transport::WireGuard)? else {
             anyhow::bail!("private UDP unavailable");
         };
-        client.datagram(target, egress).await
+        client.datagram(target, &egress.dialer).await
     }
 
     pub(crate) async fn open(
@@ -176,7 +176,7 @@ impl PrivatePeers {
         let dialer = &egress.dialer;
         let resolver = egress.resolver.as_ref();
         match peer {
-            Peer::WireGuard(client) => client.open(target, egress).await,
+            Peer::WireGuard(client) => client.open(target, dialer).await,
             Peer::Hy2(client) => client.open(target, dialer, waited).await,
             Peer::Quic(client) => client.connect(target, dialer, waited).await,
             Peer::Tcp(client) if kind == Transport::H2 => {

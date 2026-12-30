@@ -1,0 +1,7 @@
+mode,seconds,sent,confirmed,missing,first,last,handshake_gap_s,stopped_sent,stopped_delivered,direct,backend,fresh_after_restart
+baseline,4,200,200,0,0,199,0,,,,,
+privacy-wg,4,200,200,0,0,199,0,40,0,0,0,1
+privacy-h3,4,200,200,0,0,199,,40,0,0,0,1
+baseline,190,9500,9500,0,0,9499,120,,,,,
+privacy-wg,190,9500,9500,0,0,9499,120,40,0,0,0,1
+privacy-h3,190,9500,9500,0,0,9499,,40,0,0,0,1

@@ -99,8 +99,12 @@ impl Service {
         }
     }
 
+    pub(super) fn enabled() -> Option<&'static Self> {
+        SERVICE.get()
+    }
+
     pub(super) fn get(authority: &str) -> Option<&'static Self> {
-        SERVICE.get().filter(|_| authority == wire::SERVICE)
+        Self::enabled().filter(|_| authority == wire::SERVICE)
     }
 
     pub(super) fn acquire(&self) -> io::Result<Flow<'_>> {
@@ -113,7 +117,7 @@ impl Service {
         })
     }
 
-    async fn connect(&self, authority: &str) -> io::Result<UdpSocket> {
+    pub(super) async fn connect(&self, authority: &str) -> io::Result<UdpSocket> {
         let target = Target::parse_for(authority, |port| {
             self.ports.0.iter().any(|r| r.contains(&port))
         })
@@ -127,7 +131,7 @@ impl Service {
         Ok(socket)
     }
 
-    async fn pace(&self, size: usize) {
+    pub(super) async fn pace(&self, size: usize) {
         let now = Instant::now();
         let ready = self.budget.lock().unwrap().reserve(now, size);
         if ready > now {
