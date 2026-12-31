@@ -179,7 +179,7 @@ final class OverviewPage: NSViewController {
         dashboard.isHidden = firstUse
         artwork.connected = state == .connected || state == .switchingTransport
         status.stringValue = firstUse ? "欢迎使用 Fastway" : needsRecovery ? "待恢复" : state.title
-        let transport = model.usesTunnel ? "TUN 代理" : "系统代理"
+        let transport = model.transportTitle
         if firstUse {
             detail.stringValue = "添加订阅地址，或导入本地 YAML、JSON 配置。"
         } else if needsRecovery {
@@ -210,8 +210,15 @@ final class OverviewPage: NSViewController {
             button.isHidden = firstUse || (needsRecovery && isTunnel)
             button.selected = selected
             button.isEnabled = model.canToggleConnection && state != .recovering && !(needsRecovery && isTunnel)
-            let action = needsRecovery ? "恢复系统代理设置" : selected ? "断开" + button.title :
-                (state == .connected ? "切换到" : "连接") + button.title
+                && (selected || !model.companyVPNActive)
+            let action: String
+            if let switchHint = model.transportSwitchHint {
+                action = selected ? "断开 Fastway 和公司 VPN" : switchHint
+            } else if needsRecovery {
+                action = "恢复系统代理设置"
+            } else {
+                action = (selected ? "断开" : state == .connected ? "切换到" : "连接") + button.title
+            }
             button.toolTip = action
             button.setAccessibilityHelp(action)
             button.setAccessibilityValue(selected ? "已启用" : "未启用")

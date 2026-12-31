@@ -1,7 +1,9 @@
+mod company;
 mod config;
 mod control;
 mod egress;
 mod import;
+mod openconnect;
 mod outbound;
 #[path = "../../Shared/private_transport.rs"]
 pub mod private_transport;
@@ -175,6 +177,17 @@ impl Options {
 }
 
 fn main() -> std::process::ExitCode {
+    let args = std::env::args_os();
+    if args.len() == 2 {
+        let helper = match args.last().as_deref().and_then(|arg| arg.to_str()) {
+            Some("--openconnect-bridge") => Some(openconnect::bridge()),
+            Some("--openconnect-supervisor") => Some(openconnect::supervise()),
+            _ => None,
+        };
+        if let Some(result) = helper {
+            return std::process::ExitCode::from(u8::from(result.is_err()));
+        }
+    }
     let result = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -258,16 +271,18 @@ async fn run() -> Result<()> {
         .as_ref()
         .map(|(listener, _)| listener.local_addr().map(|addr| addr.port()))
         .transpose()?;
-    let state = Arc::new(
-        state::State::new(
-            profile,
-            profile_dir,
-            state_dir,
-            proxy_port,
-            options.control_socket.is_some(),
-        )
-        .await?,
-    );
+    let mut state = state::State::new(
+        profile,
+        profile_dir,
+        state_dir,
+        proxy_port,
+        options.control_socket.is_some(),
+    )
+    .await?;
+    if options.supervised {
+        state.configure_company()?;
+    }
+    let state = Arc::new(state);
     let permits = Arc::new(tokio::sync::Semaphore::new(options.max_connections));
     #[cfg(target_os = "macos")]
     let _tun = options
@@ -306,14 +321,27 @@ async fn run() -> Result<()> {
         "{}",
         json!({"proxyPort": proxy_port, "controlPort": control_port})
     );
-    tokio::select! {
-        result = proxy::serve(listener, state, permits, options.relay_buffer_kib * 1024) => result?,
-        _ = terminate.recv() => {},
-        _ = interrupt.recv() => {},
-        _ = parent_closed(options.supervised) => {}
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let parent = async {
+        if let Some(vpn) = &state.company {
+            vpn.supervise(shutdown.clone()).await;
+        } else {
+            parent_closed(options.supervised).await;
+        }
+    };
+    tokio::pin!(parent);
+    let result = tokio::select! {
+        result = proxy::serve(listener, state.clone(), permits, options.relay_buffer_kib * 1024) => result,
+        _ = terminate.recv() => Ok(()),
+        _ = interrupt.recv() => Ok(()),
+        _ = &mut parent => return Ok(()),
+    };
+    if state.company.is_some() {
+        shutdown.cancel();
+        parent.await;
     }
     drop(socket_guard);
-    Ok(())
+    Ok(result?)
 }
 
 struct SocketGuard(PathBuf);

@@ -13,6 +13,22 @@ Start with the failure you can reproduce. A healthy probe and a failed applicati
 
 Build both revisions in release mode with their own lockfiles. Record the source revisions, sample count, failures, median and range. Check the route, peer counters and returned bytes. Keep loopback CPU costs separate from simulated links and live HTTPS timings. For page-load results, see the [browser study](private-browser-study.md).
 
+## Verify company routing before measuring latency
+
+The [company VPN suite](../Tests/Integration/test_company_vpn.py) checks paths and session behavior. Its elapsed test time includes certificate setup and simulated faults. Keep it out of throughput comparisons.
+
+Build the release core and activate the [test environment](../AGENTS.md#verify-the-change). On macOS, install OpenConnect and OpenSSL 3 before running this loopback suite. It uses a temporary gateway and generated credentials.
+
+```sh
+export FASTWAY_CORE_EXECUTABLE="$PWD/Core/target/release/fastway-core"
+export FASTWAY_OPENCONNECT_EXECUTABLE="$(command -v openconnect)"
+export OPENSSL="$(brew --prefix openssl@3)/bin/openssl"
+"$FASTWAY_OPENCONNECT_EXECUTABLE" --version &&
+  python3 -B -m unittest discover -s Tests/Integration -p 'test_company_vpn.py' -v
+```
+
+Check for skipped cases. Confirm that the ordinary proxy receives no protected targets during certificate failure or gateway loss. With no VPN DNS, verify that protected names fail and an approved IP still works. After a physical network change, check that the old login ends. Use aggregate pass counts in reports. Keep real company destinations and credentials out of fixtures and logs.
+
 ## When probes pass but real connections fail
 
 The [adaptive routing test](../Tests/Integration/measure_adaptive.py) keeps both probe URLs healthy while the primary closes CONNECT for the application target. It rotates the three cases each round and checks both the reply and which peers received the target. The baseline is `1802d998ceb1`. The updated source is available at `fc08f21` with `Core/src` digest `a98dfec065c1` (command below).

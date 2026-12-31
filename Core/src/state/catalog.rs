@@ -800,6 +800,19 @@ impl Catalog {
         }
     }
 
+    pub(super) fn group_disables_udp(&self, target: &Target) -> bool {
+        let Target::Named(name) = target else {
+            return false;
+        };
+        let Some(group) = self.groups.get(name) else {
+            return false;
+        };
+        self.profile.groups[group.index].config.disable_udp
+            || group
+                .primary()
+                .is_some_and(|member| self.group_disables_udp(member))
+    }
+
     pub(super) fn udp_route(&self, target: &Target, wireguard: bool) -> Option<Route> {
         self.packet_target(target, wireguard, &mut HashMap::new())
     }

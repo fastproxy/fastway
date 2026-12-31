@@ -2,6 +2,8 @@
 
 [返回首页](../README.zh-CN.md) · [English](private-proxy.en.md) · [使用指南](../docs/guide.zh-CN.md)
 
+本页适用于自己管理的 Fastway 服务器。访问单位的 Cisco AnyConnect 网关请使用[公司 VPN](../docs/guide.zh-CN.md#公司-vpn)，无需在公司网关上安装 Fastway 服务。
+
 准备一台有公网 IPv4 的 Linux VPS 和一台客户端。两端通过 TLS 1.3 双向认证。客户端会核对网关证书中的 IP。每把私钥都应留在生成它的设备上。
 
 | 场景 | 操作入口 | 示例中的公网监听端口 |
@@ -93,6 +95,8 @@ scp gateway:fastway-setup/pair/client/client.crt gateway:fastway-setup/pair/clie
 ```
 
 ## 连接和验证
+
+**分别验证不同路径。** 选一个不在公司目标列表内、也不命中直连规则的测试目标。核对实际网关和响应。私人网关正常时，公司目标仍可能被阻止。请勿把真实公司域名放进公网连通性测试。
 
 1. 保留原配置及其关联文件。在 Fastway 中断开旧连接，点「导入配置」。按 ⇧⌘G 打开路径栏，输入 `~/.fastway/identities/`，进入对应的 `IP-443` 目录，选 `fastway.yaml`。
 2. 选择 TUN 或系统代理。连接后应显示服务节点 `Private`。如果应用报告配置不可用，确认正在使用带 `fastway-mtls` 支持的新版内核。

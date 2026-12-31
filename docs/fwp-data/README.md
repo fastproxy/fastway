@@ -9,6 +9,14 @@ python3 -B verify.py
 python3 -B transport.py
 ```
 
+| 复查问题 | 数据范围 | 运行 |
+| --- | --- | --- |
+| 浏览器任务是否完整 | 按浏览器、协议与样本来源分组 | `verify.py` |
+| 语音是否按时送达 | 分开统计方向、队列、迟到和丢失 | `transport.py` |
+| DNS 请求走哪条链路 | 专用网关实验的解析器和端口计数 | `transport.py` |
+
+公司 VPN 的 DNS 测试使用另一套临时对端，见[回环验证](../benchmarks.zh-CN.md#测量延迟前先验证公司选路)。不要把真实公司域名、证书或抓包追加到本目录。
+
 ## 浏览器
 
 `browser.csv` 每行是一次请求任务。`sample` 为 `archive` 时来自此前真实浏览器的本地站点实验，为 `lab` 时来自本次 Chrome 主实验，`order-check` 为使用历史 Chrome HTTP/2 顺序的复测。`inner` 表示浏览器到受控源站的协议。`route` 表示测量点看到的路径。直连 A、B 是重复实验，A 用作主要参照。历史对照使用 Safari 27 和 Chrome 159。归档文件 SHA-256 为 `96bcff966f78823cd6943206808b4acb1a7844bc8be2e5372af1c3143e9bcd99`。

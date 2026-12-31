@@ -4,7 +4,15 @@
 
 English · [简体中文](README.zh-CN.md) · [User guide](docs/guide.md) · [Private gateway](deploy/private-proxy.en.md) · [Benchmarks](docs/benchmarks.md)
 
-Fastway is a native macOS proxy client with a Rust core that also runs on Linux. Use a subscription, bring a local Clash profile, or pair your own Linux gateway. You can route work traffic through a private server and downloads through a separate subscription.
+Fastway is a native macOS client for subscriptions, self-hosted gateways and company VPN access. Its Rust core also runs as a standalone proxy on Linux. You can keep internal services on an approved VPN while other connections follow your usual rules.
+
+| I want to… | Start here |
+| --- | --- |
+| Import nodes without choosing a format | [Connect on macOS](#start-on-macos) |
+| Keep work domains on an approved VPN | [Configure OpenConnect](#connect-to-a-company-vpn) |
+| Balance several subscriptions or gateways | [Choose a policy](#who-receives-a-connection) |
+| Run my own server | [Pair a Linux gateway](#run-a-private-gateway) |
+| Compare failure behavior and latency | [Read the measurements](#performance-under-load) |
 
 ## Start on macOS
 
@@ -21,9 +29,15 @@ open dist/Fastway.app
 
 The interface is in Simplified Chinese. See [installation, signing and offline builds](docs/guide.md#local-installer) or [run the standalone core](deploy/linux.md#build-the-standalone-core).
 
+## Connect to a company VPN
+
+Use this with an IT-approved Cisco AnyConnect SSL VPN that permits split tunneling. Install OpenConnect separately. While Fastway is disconnected, press **⌘7** and save the gateway, certificates and approved destinations. Connect the system proxy or TUN, then sign in under **公司 VPN**.
+
+**Which traffic is protected?** Fastway blocks matching requests it receives while the VPN is offline. It does not send them to a subscription or private gateway. Apps that bypass Fastway fall outside this protection. Disconnecting Fastway ends enforcement. [Check routing, DNS and login requirements](docs/guide.md#company-vpn).
+
 ## Who receives a connection?
 
-Rules decide which group can handle a destination in rule mode. A manual pin overrides automatic selection within the group.
+For destinations outside the company list, rules decide which group can handle a destination in rule mode. A manual pin overrides automatic selection within the group.
 
 | Goal | Choose | What happens on failure |
 | --- | --- | --- |
@@ -58,6 +72,8 @@ Check **节点** for application UDP support. QUIC to a node alone does not esta
 - For a single paired H2 node, [compare transports](docs/guide.md#compare-private-transports) or [pair native WireGuard](deploy/wireguard-mac/README.md). The dedicated [`fwp-wg` and `fwp-h3` profiles](deploy/privacy.en.md) use separate listeners and stop on private path failure. Keep the `fwp-wg` backend off the public network.
 
 ## Performance under load
+
+The results below cover local proxy and paired gateway workloads. They do not measure company VPN throughput. Check which peers received a destination along with the time and failure count.
 
 [When probes passed but CONNECT failed](docs/benchmarks.md#when-probes-pass-but-real-connections-fail), `adaptive` failed twice and sent the remaining 22 requests only to the backup. `url-test` completed all 24 requests and disclosed each destination to both nodes.
 

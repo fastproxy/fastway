@@ -18,6 +18,7 @@ __pycache__/
 *.key
 *.pem
 *.crt
+*.cer
 *.csr
 *.p12
 *.pfx
@@ -28,6 +29,7 @@ identities/
 /config.yaml
 /config.yml
 /config.json
+company-vpn.json
 fastway.yaml
 profile.yaml
 profile.json

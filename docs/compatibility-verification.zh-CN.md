@@ -1,6 +1,8 @@
 # Fastway 0.3.1（构建 32）兼容性与回归验证
 
-本报告回答构建 32 能否导入配置、匹配规则并完成转发。先看[逐项结果](#反馈逐项核对)，再用[对照数据](compatibility-benchmarks.csv)核对性能。涉及私人 UDP 的结论仅适用于当时的实现。后续变化见[构建 34 验证](private-udp-verification.zh-CN.md)。
+**验证边界。** 构建 32 的本地脚本只参与配置导入。脚本测试没有覆盖证书登录、公司目标或 VPN 会话。当前的[公司 VPN](guide.zh-CN.md#公司-vpn)单独保存设置，无法通过订阅或导入脚本发起登录。
+
+[构建 32 逐项结果](#反馈逐项核对) · [同机对照](#同机发布版对照) · [原始汇总](compatibility-benchmarks.csv) · [构建 34 后续验证](private-udp-verification.zh-CN.md)
 
 [当前配置指南](guide.zh-CN.md) · [全部实测报告](README.md)
 

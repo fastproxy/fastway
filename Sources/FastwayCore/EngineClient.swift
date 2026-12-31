@@ -110,10 +110,13 @@ public struct EngineSnapshot: Decodable, Sendable {
     public let warning: String?
     public let standby: Standby?
     public let quality: Quality?
+    public let companyVPN: CompanyVPNStatus?
+    public let companyVPNRevision: UInt64?
 
     private enum Keys: String, CodingKey {
         case mode, proxyPort, uploadTotal, downloadTotal, activeCount, groups, providers
         case unsupportedCount, rules, catalogRevision, rulesRevision, warning, standby, quality
+        case companyVPN, companyVPNRevision
     }
 
     private static let previous = CodingUserInfoKey(rawValue: "Fastway.previousSnapshot")!
@@ -130,6 +133,8 @@ public struct EngineSnapshot: Decodable, Sendable {
         warning = try data.decodeIfPresent(String.self, forKey: .warning)
         standby = try data.decodeIfPresent(Standby.self, forKey: .standby)
         quality = try data.decodeIfPresent(Quality.self, forKey: .quality)
+        companyVPN = try data.decodeIfPresent(CompanyVPNStatus.self, forKey: .companyVPN)
+        companyVPNRevision = try data.decodeIfPresent(UInt64.self, forKey: .companyVPNRevision)
 
         let previous = decoder.userInfo[Self.previous] as? Self
         if let previous, previous.catalogRevision == catalogRevision {

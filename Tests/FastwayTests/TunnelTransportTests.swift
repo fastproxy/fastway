@@ -3,7 +3,7 @@ import Testing
 @testable import FastwayCore
 
 @MainActor
-private final class TestTunnel: TunnelTransport {
+final class TestTunnel: TunnelTransport {
     let network: TunnelNetwork
     var issue: TunnelIssue?
     var afterProbe: (() async throws -> Void)?
@@ -40,7 +40,7 @@ private final class TestTunnel: TunnelTransport {
 
 @MainActor
 struct TunnelTransportTests {
-    private func withSession(_ tunnels: [TestTunnel],
+    private func withSession(_ tunnels: [TestTunnel], company: CompanyVPNConfiguration? = nil,
                              _ test: (EngineSession, EngineClient) async throws -> Void) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -63,8 +63,89 @@ struct TunnelTransportTests {
         })
         defer { try? session.stop() }
         try await session.importProfile(profile)
+        if let company { try store.saveCompanyVPN(company) }
         let (client, _) = try await session.start()
         try await test(session, client)
+    }
+
+    @Test
+    func companyVPNKeepsHealthyTUNThroughRecoveryAndDisconnect() async throws {
+        let tunnel = TestTunnel()
+        let replacement = TestTunnel()
+        let company = CompanyVPNConfiguration(gateway: "https://127.0.0.1:1", username: "", group: "",
+                                                ca: "/synthetic/ca.pem", certificate: "/synthetic/client.p12",
+                                                routes: ["corp.example"])
+        try await withSession([tunnel, replacement], company: company) { session, client in
+            let control = try #require(session.companyVPN)
+            tunnel.afterProbe = {
+                #expect(!session.canConnectCompanyVPN)
+                #expect(throws: FastwayError.self) { try session.connectCompanyVPN(keyPassword: "", password: "") }
+            }
+            try await session.setTunnelEnabled(true)
+            tunnel.issue = .dnsMissing
+            #expect(!session.canConnectCompanyVPN)
+            #expect(throws: FastwayError.self) { try session.connectCompanyVPN(keyPassword: "", password: "") }
+            tunnel.issue = nil
+            #expect(session.canConnectCompanyVPN)
+            let initial = try await client.snapshot()
+            #expect(initial.companyVPN == .disconnected)
+            #expect(initial.companyVPNRevision == 0)
+            try session.connectCompanyVPN(keyPassword: "", password: "")
+            control.observe(initial)
+            #expect(control.status == .connecting && session.usesTunnel)
+            await #expect(throws: FastwayError.self) { try await session.setTunnelEnabled(false) }
+            #expect(!tunnel.stopped)
+
+            tunnel.issue = .routeMissing
+            replacement.afterProbe = {
+                #expect(!session.canConnectCompanyVPN)
+                #expect(throws: FastwayError.self) { try session.connectCompanyVPN(keyPassword: "", password: "") }
+            }
+            try await session.recoverTunnel(after: .zero)
+            #expect(tunnel.stopped && replacement.corePID == tunnel.corePID)
+            #expect(replacement.allowsInstallation == false)
+            let recovered = try await client.snapshot()
+            #expect(recovered.catalogRevision == initial.catalogRevision)
+            #expect(recovered.proxyPort == initial.proxyPort)
+            try session.disconnectCompanyVPN()
+            #expect(control.status == .stopping)
+            await #expect(throws: FastwayError.self) { try await session.setTunnelEnabled(false) }
+            let deadline = ContinuousClock.now + .seconds(5)
+            while control.status.active && ContinuousClock.now < deadline {
+                control.observe(try await client.snapshot(since: initial))
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            #expect(control.status == .disconnected)
+            #expect(session.usesTunnel && session.isRunning && !replacement.stopped)
+            #expect(try await client.snapshot().companyVPNRevision == 2)
+            try await session.setTunnelEnabled(false)
+            #expect(replacement.stopped && !session.usesTunnel)
+            #expect(session.canConnectCompanyVPN)
+        }
+    }
+
+    @Test
+    func failedProxyRestoreStillEndsCompanyLogin() async throws {
+        let company = CompanyVPNConfiguration(gateway: "https://127.0.0.1:1", username: "", group: "",
+                                              ca: "/synthetic/ca.pem", certificate: "/synthetic/client.p12",
+                                              routes: ["corp.example"])
+        try await withSession([], company: company) { session, client in
+            try session.connectCompanyVPN(keyPassword: "", password: "")
+            #expect(throws: FastwayError.self) {
+                try session.stop { throw FastwayError.networkPermission }
+            }
+            #expect(session.isRunning && session.requiresCleanup)
+            let deadline = ContinuousClock.now + .seconds(3)
+            var snapshot = try await client.snapshot()
+            while snapshot.companyVPN != .disconnected || snapshot.companyVPNRevision != 2 {
+                guard ContinuousClock.now < deadline else {
+                    Issue.record("The VPN stop command did not complete while proxy recovery was pending")
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(20))
+                snapshot = try await client.snapshot(since: snapshot)
+            }
+        }
     }
 
     @Test

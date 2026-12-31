@@ -3,6 +3,7 @@ import Foundation
 
 public enum FastwayError: LocalizedError {
     case invalidProfile(String)
+    case companyVPN(String)
     case missingProfile
     case missingEngine
     case subscriptionRefresh
@@ -21,6 +22,7 @@ public enum FastwayError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case let .invalidProfile(detail): "无法导入配置。\(detail)"
+        case let .companyVPN(detail): detail
         case .missingProfile: "请先导入代理配置。"
         case .savedSelectionUnavailable: "无法确认已记住的节点，连接已停止。请检查订阅，或在节点页清除固定记录后重试。"
         case .savedSelectionLimit: "最多记住 64 个策略组，固定记录总长不能超过 64 KiB。"

@@ -2,7 +2,12 @@
 
 [Back to the README](../README.md) · [简体中文](guide.zh-CN.md) · [Private gateway](../deploy/private-proxy.en.md)
 
-Start with a [profile](#choose-a-profile), then [connect](#connect-and-disconnect). If a page takes the wrong path, check the matching rule and pin before changing a probe URL. [Install or upgrade](#local-installer) and [remove the TUN service](#remove-the-tun-service) are separate operations.
+Fastway applies your saved company targets to traffic that reaches the running core. Decide which apps use Fastway first. Then choose where each request should go.
+
+1. [Choose a local profile or subscription](#choose-a-profile).
+2. If your organization permits it, [save company targets](#company-vpn) while disconnected.
+3. [Start TUN or the system proxy](#connect-and-disconnect). Sign in to the VPN separately.
+4. Check a fresh connection before [changing group policies](#how-fastway-chooses-a-route).
 
 ## Check the route before adding traffic
 
@@ -49,6 +54,59 @@ Open **TUN 事件记录** in the menu bar to see the most recent events, newest 
 Fastway checks the routes and DNS before it tests HTTPS through the new tunnel. It contacts `www.gstatic.com/generate_204` and `cp.cloudflare.com/generate_204` in up to three rounds per attempt. At least one endpoint must return HTTP 204. Turn off **TUN 自动恢复** to skip automatic retries and these extra requests. Choose **取消恢复** to stop the current attempt and disconnect.
 
 While TUN is down, apps can use the underlying network outside Fastway. Existing connections can break. Recovery never switches to the system proxy or prompts for administrator approval. If the core exits, the service needs installation or the retry limit is reached, reconnect manually. Disconnecting or quitting stops recovery.
+
+## Company VPN
+
+Use this option if your IT team permits OpenConnect and split tunneling with Cisco AnyConnect SSL VPN. Ask IT for the HTTPS gateway, the server CA in PEM format, a client identity in P12 or PFX format, and the approved domain suffixes and IPv4 networks. This login does not support IKEv2, browser SSO, interactive second prompts or device posture checks.
+
+### Prepare the local configuration
+
+| Field | Accepted input |
+| --- | --- |
+| Gateway | HTTPS URL with an optional port and path. Leave out credentials, queries and fragments. |
+| Certificates | PEM CA file (`.pem`, `.crt` or `.cer`) and a client identity (`.p12` or `.pfx`). Keep both at their saved paths. |
+| Company targets | 1–64 lowercase domain suffixes or IPv4 networks. The encoded list must fit in 4,096 bytes. Use a network address with a prefix from `/1` to `/32`. |
+
+For example, `corp.example.com` includes `wiki.corp.example.com`. A request to a literal address needs a matching range such as `10.42.0.0/16`. Use `10.42.0.8/32` for just that host. Ask IT which targets to enter. Do not send a list of real company targets in a support request.
+
+### Save, connect and test
+
+1. Install [OpenConnect](https://www.infradead.org/openconnect/manual.html) with `brew install openconnect`. Fastway also checks `~/Library/Application Support/Fastway/Tools/openconnect` if it cannot find a standard installation. OpenConnect runs as your user. Fastway does not bundle it.
+2. With Fastway disconnected, keep your existing proxy profile and open **公司 VPN** with **⌘7**. Enter the full gateway address, such as `https://vpn.example.com/team`. Enter a username and authentication group if required. Select the CA and client files.
+3. Enter **公司目标**, for example `corp.example.com, 10.42.0.0/16`. Use up to 64 lowercase suffixes or IPv4 networks. A suffix includes the domain itself and its subdomains. Use `/32` for one IP. Click **保存配置**.
+4. Press **⌘1** to open **连接** and choose **TUN 代理** or **系统代理**. You can also start the saved mode from the **公司 VPN** page. Enabling TUN for the first time may require administrator approval.
+5. Press **⌘7** and check the current mode. Enter the certificate passphrase and account password in their separate fields as needed. Click **连接公司 VPN**. Check for **公司 VPN 已连接** on this page or in the menu bar. Try one internal site and one site that normally uses your proxy.
+6. Click **断开公司 VPN** to keep TUN or the system proxy running. To switch between the two modes, disconnect the company VPN first and sign in again after switching. To release the protected destinations, disconnect Fastway and choose **移除配置**.
+
+Fastway stores the settings and file paths in `company-vpn.json` beside the profile. Keep both certificate files in place. Passwords travel through private pipes for this login only. Fastway never starts VPN authentication from a subscription or reconnects it on app launch.
+
+### Where a matching request goes
+
+| Condition | Result while Fastway is running |
+| --- | --- |
+| VPN offline or authentication fails | Block the request. Ordinary proxy failure policies do not take over. |
+| VPN connected, global or direct mode | Matching traffic uses the company tunnel. Selecting `REJECT` in the global group still blocks it. |
+| Rule mode, explicit rejection or conflicting specific `DIRECT` | Block the request. A final `MATCH,DIRECT` alone does not override the company list. |
+| Group has `disable-udp` | Block matching UDP. A TCP-only proxy node alone does not prevent company UDP. |
+| No company match | Use the ordinary proxy profile, including its explicit direct rules. |
+
+### DNS and physical network changes
+
+**TUN mode** uses Fastway's virtual DNS to preserve the requested name. The core resolves matching names inside the VPN. OpenConnect reaches the gateway through a temporary SOCKS5 listener on loopback. It uses separate credentials for each login and accepts only the configured gateway host and port. Gateway DNS and TCP use the physical interface directly. The outer connection uses TLS with DTLS disabled. When the gateway requests a key update, OpenConnect can reconnect to that gateway within the same session without resubmitting the account password. If the gateway redirects to a different host or port, ask IT for the final gateway address.
+
+**System proxy mode** lets OpenConnect contact the gateway directly. For apps with their own proxy settings, use an HTTP proxy or SOCKS5 with remote DNS. In either mode, OpenConnect verifies the gateway using the selected CA and makes no additional changes to macOS routes or DNS.
+
+Only requests that reach Fastway are covered. Apps can bypass the system proxy, use their own DNS or follow more specific local routes outside TUN. IP ranges match literal addresses. List both suffixes and ranges when apps use both. If TUN recovers on a different physical network, Fastway ends the previous VPN session. Sign in again after TUN recovers.
+
+Company connections carry IPv4 TCP and UDP. Use TUN or SOCKS5 UDP ASSOCIATE for application datagrams.
+
+### Diagnose a connection without exposing internal names
+
+Fastway includes VPN transfers in traffic totals and omits company destinations from the local `/connections` response. Fastway resolves protected names only through the VPN's first usable IPv4 DNS server. If you see **公司 VPN 已连接，域名不可用**, the gateway supplied no usable IPv4 DNS server. You can still reach listed IP addresses.
+
+The gateway must assign IPv4 and an MTU between 1280 and 9000. If login fails, verify the CA, gateway name, group and both passwords with IT. Use the official client if your company requires it.
+
+If you see **网络已更换，请重新登录公司 VPN**, wait for the physical connection to stabilize and sign in again. For a support report, include only the mode, the status text and whether a name or an IP failed. Omit `company-vpn.json`, certificate files, addresses and credentials.
 
 ## Multiple subscriptions and adaptive routing
 
@@ -133,10 +191,11 @@ x-fastway-preconnect: false
 | **规则** · Rules | Filter by type, target, or keyword. Both views preserve rule order. Copy the filtered results. |
 | **设置** · Settings | Manage subscriptions, appearance, and menu bar rates. Clearing the field does not delete a saved subscription. |
 | **服务器** · Server | Compare private transports, review recent measurements, and select a mode for new connections. |
+| **公司 VPN** · Company VPN | Choose company destinations, sign in with OpenConnect or disconnect the VPN. |
 
 Check the protocol and transport under **连接 → 当前线路** (Connection → Current route) or **节点** (Nodes). Hover over the protocol to see `type` and the configured `network`, when present. For example, `type: fastway-mtls` means the client and gateway authenticate each other with certificates. With `network: h2`, the client prefers HTTP/2 and can negotiate HTTP/1.1 with an older gateway. The value `network: hysteria2` selects Hysteria 2. The label describes the configuration. To check what the most recent private connection negotiated, open **服务器** and look for **最近协商**.
 
-Press `⌘1` through `⌘6` to switch pages. Use `⌘F` on the nodes and rules pages. Disconnect before editing a subscription. Changing only the refresh interval preserves the URL. If a provider removes a pinned node or changes it to an unsupported protocol, Fastway rejects the refresh. Choose another node or release the pin, then refresh again.
+Press `⌘1` through `⌘7` to switch pages. Use `⌘F` on the nodes and rules pages. Disconnect before editing a subscription. Changing only the refresh interval preserves the URL. If a provider removes a pinned node or changes it to an unsupported protocol, Fastway rejects the refresh. Choose another node or release the pin, then refresh again.
 
 ### Remember a node
 

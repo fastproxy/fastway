@@ -130,6 +130,8 @@ mod tests {
     use serde_json::json;
     use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
+    mod company;
+
     async fn routed_flow(
         header: Header,
     ) -> (UnixStream, Arc<State>, JoinHandle<anyhow::Result<()>>) {
@@ -149,13 +151,21 @@ mod tests {
                 .await
                 .unwrap(),
         );
+        let (worker, task) = start_flow(header, &state).await;
+        (worker, state, task)
+    }
+
+    async fn start_flow(
+        header: Header,
+        state: &Arc<State>,
+    ) -> (UnixStream, JoinHandle<anyhow::Result<()>>) {
         let (mut worker, core) = UnixStream::pair().unwrap();
         let task = tokio::spawn(forward(core, state.clone(), 4096));
         let json = serde_json::to_vec(&header).unwrap();
         worker.write_all(MAGIC).await.unwrap();
         worker.write_u16(json.len() as u16).await.unwrap();
         worker.write_all(&json).await.unwrap();
-        (worker, state, task)
+        (worker, task)
     }
 
     #[tokio::test]

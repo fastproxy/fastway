@@ -5,7 +5,6 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::Path,
     sync::Arc,
-    time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -16,16 +15,20 @@ use rustls::{
     crypto::ring,
     pki_types::{CertificateDer, ServerName, UnixTime, pem::PemObject},
 };
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+#[cfg(test)]
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_rustls::{TlsConnector, client::TlsStream};
 use xray_transport::{
-    CachingDnsResolver, ConfiguredDnsResolver, DnsQueryDispatch, DnsQueryMetadata,
-    DnsQueryStrategy, DnsQueryTransport, DnsQueryTransportKind, NameServer, NameServerPolicy,
-    NameServerTransport, dns_response_matches_query,
+    CachingDnsResolver, DnsQueryDispatch, DnsQueryMetadata, DnsQueryTransport,
+    DnsQueryTransportKind, NameServer, NameServerPolicy, NameServerTransport,
 };
 
 use super::{credential, public_ipv4};
-use crate::{egress::NoFallback, outbound::verified_tls, private_udp};
+use crate::{
+    egress::tunnel_dns::{self, framed},
+    outbound::verified_tls,
+    private_udp,
+};
 
 pub(super) const SERVER: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
 
@@ -126,17 +129,7 @@ impl Upstream {
         if matches!(self, Self::Tls { .. }) {
             policy.transport = NameServerTransport::TlsRouted;
         }
-        let resolver = ConfiguredDnsResolver::new(
-            xray_routing::DomainHostIndex::new(),
-            Vec::new(),
-            Arc::new(NoFallback),
-        )
-        .with_name_server_policies(vec![policy])
-        .with_query_transport(exchange)
-        .with_query_strategy(DnsQueryStrategy::UseIpv4)
-        .with_server_timeout(Duration::from_secs(3))
-        .with_resolution_timeout(Duration::from_secs(4));
-        CachingDnsResolver::with_ttl(Arc::new(resolver), Duration::from_secs(60))
+        tunnel_dns::resolver(policy, exchange)
     }
 }
 
@@ -166,14 +159,7 @@ impl DnsQueryTransport for Exchange {
                     .open_udp(address)
                     .await
                     .map_err(io::Error::other)?;
-                socket.send(query).await.map_err(io::Error::other)?;
-                for _ in 0..4 {
-                    let bytes = socket.recv().await.map_err(io::Error::other)?;
-                    if dns_response_matches_query(query, &bytes) {
-                        return Ok(bytes.to_vec());
-                    }
-                }
-                Err(io::ErrorKind::InvalidData.into())
+                tunnel_dns::udp(socket, query).await
             }
             (Upstream::Classic(_), DnsQueryTransportKind::Tcp) => {
                 let stream = self
@@ -239,23 +225,6 @@ impl Exchange {
             .map_err(|error| io::Error::new(io::ErrorKind::PermissionDenied, error))?;
         Ok(())
     }
-}
-
-async fn framed(
-    mut stream: impl AsyncRead + AsyncWrite + Unpin,
-    query: &[u8],
-) -> io::Result<Vec<u8>> {
-    let len = u16::try_from(query.len()).map_err(io::Error::other)?;
-    stream
-        .write_all(&[&len.to_be_bytes()[..], query].concat())
-        .await?;
-    stream.flush().await?;
-    let mut bytes = vec![0; usize::from(stream.read_u16().await?)];
-    stream.read_exact(&mut bytes).await?;
-    if bytes.len() < 12 || !dns_response_matches_query(query, &bytes) || bytes[2] & 0x02 != 0 {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    Ok(bytes)
 }
 
 #[cfg(test)]

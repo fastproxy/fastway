@@ -2,6 +2,18 @@
 
 Fastway includes a native macOS proxy client, a Rust forwarding core, and an optional private gateway with separate TCP and QUIC listeners. Treat network security and performance as release criteria. A faster path must preserve the user's routing choices, authentication, and recovery behavior.
 
+## Company VPN changes
+
+| Responsibility | Implementation | Verify |
+| --- | --- | --- |
+| Local settings, certificate paths and session UI | [CompanyVPN.swift](Sources/FastwayCore/CompanyVPN.swift), [CompanyVPNPage.swift](Sources/Fastway/CompanyVPNPage.swift) | [Swift tests](Tests/FastwayTests/CompanyVPNTests.swift) |
+| Prefix matching, DNS and flow policy | [Routes](Core/src/company/routes.rs), [DNS](Core/src/company/routes/dns.rs), [routing](Core/src/state/company.rs) | [Policy tests](Core/src/state/company/tests.rs), [TUN cases](Core/src/tun/tests/company.rs) |
+| OpenConnect process, physical egress and gateway login | [Supervisor](Core/src/openconnect.rs), [gateway](Core/src/openconnect/gateway.rs), [bridge](Core/src/openconnect/bridge.rs) | [Loopback integration](Tests/Integration/test_company_vpn.py) |
+
+Keep the company target list independent of subscription refresh and gateway selection. Test both a literal IPv4 address and a hostname. A failed login, missing VPN DNS or lost gateway must never send the protected hostname to ordinary DNS, a subscription or a private standby. Preserve explicit rejection and conflicting direct rules. End the previous VPN login on a TUN uplink change.
+
+Use temporary identities and the [OpenConnect loopback procedure](docs/benchmarks.md#verify-company-routing-before-measuring-latency). Check the test count for skips if the external executable is missing. Do not publish `company-vpn.json`, credentials, certificate paths, internal names or packet captures. Traffic totals include the tunnel. Company destinations stay out of `/connections`.
+
 ## Choose a verification path
 
 - For a routing change, start with [adaptive selection](Core/src/state/adaptive.rs), [probe tests](Core/src/state/probes/tests/adaptive.rs) and [provider refresh](Core/src/state/providers.rs). Test the chosen node, failed attempts and the peers that saw the destination.

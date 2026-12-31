@@ -361,7 +361,7 @@ rules:
     ] {
         let target = Destination::new(host, 443).unwrap();
         for network in [Network::Tcp, Network::Udp] {
-            let (route, _) = profile
+            let (route, _, _) = profile
                 .rule_target(&target, egress.resolver.as_ref(), None, network)
                 .await
                 .unwrap();

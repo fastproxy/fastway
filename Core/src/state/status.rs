@@ -17,6 +17,8 @@ pub struct Versions {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    #[serde(flatten)]
+    company: Option<crate::company::Status>,
     mode: Mode,
     proxy_port: u16,
     upload_total: u64,
@@ -149,6 +151,7 @@ impl State {
         let (upload_total, download_total, active_count) = self.stats.totals();
         let changed = versions.catalog != Some(catalog.revision);
         Snapshot {
+            company: self.company.as_ref().map(|vpn| vpn.status()),
             mode: catalog.mode,
             proxy_port: self.mixed_port,
             upload_total,
