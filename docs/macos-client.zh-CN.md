@@ -229,7 +229,9 @@ macOS 27 默认隐藏菜单项中的符号图标。客户端采用该默认行�
 - 内核、TUN 辅助程序、恢复进程和本地脚本工具 `FastwayScript` 须位于 `Contents/MacOS/`，`FastwayCore` 按该位置查找。
 - Release 构建会生成第三方许可清单，并调用上游的 `scripts/bundle-rules.py`，按固定版本下载、校验和打包 GeoIP 与 GeoSite 数据。Debug 构建可设置 `FASTWAY_BUNDLE_RULES=1`。已有完整缓存时可设置 `FASTWAY_OFFLINE_BUILD=1`，用 `FASTWAY_RULES_DIR` 指定缓存目录。
 - 应用启用 Hardened Runtime，不启用 App Sandbox。现有架构需要启动子进程并修改系统网络设置。
-- CI 的 `client` 任务使用 GitHub 的 `xcode-27` 镜像。
+- `./Client/scripts/package-client.sh` 将 Release 应用打包为 `Client/.build/dist/Fastway-<版本>-macos-arm64.zip`，并生成 SHA-256 校验文件。脚本会解压产物，核对签名和架构。
+- CI 流程 `.github/workflows/macos-client.yml` 使用 GitHub 的 `xcode-27` 镜像，在 PR、`main` 推送和手动触发时构建、测试并打包客户端。产物 `Fastway-macos-arm64` 在运行页面的 Artifacts 中下载，保留 14 天。
+- CI 产物使用临时签名，未经 Apple 公证。首次打开时 macOS 会拦截，须在“系统设置 → 隐私与安全性”中允许。
 - 测试使用 Swift Testing。设置 `FASTWAY_CORE_EXECUTABLE` 后还会验证本地订阅刷新、配置导入与取消、固定节点恢复，以及回环请求的路由结果和流量计数。测试全程不接管系统网络。
 
 ```sh

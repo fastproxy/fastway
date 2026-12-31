@@ -1,0 +1,38 @@
+name: Build macOS client
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-client-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  client:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify the signed client bundle
+        run: |
+          brew install xcodegen
+          SIGNING_IDENTITY=- ./Client/scripts/build-client.sh release
+      - name: Exercise the session layer and the core on loopback
+        working-directory: Client/Packages/FastwayKit
+        run: |
+          export FASTWAY_CORE_EXECUTABLE="$GITHUB_WORKSPACE/Client/.build/xcode/Build/Products/Release/Fastway.app/Contents/MacOS/fastway-core"
+          swift test
+      - name: Package the app and check the expanded copy
+        run: ./Client/scripts/package-client.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Fastway-macos-arm64
+          path: Client/.build/dist/*
+          if-no-files-found: error
+          retention-days: 14
