@@ -106,6 +106,7 @@ These are controlled measurements. [Methods and ranges](docs/benchmarks.md) dist
 | Enable the system proxy | HTTPS checks through the proxy to `www.gstatic.com` and `cp.cloudflare.com` | At least one must return 204 before settings change. |
 | Schedule group probes | The default target is `cp.cloudflare.com/generate_204`. Optimized profiles can include site checks. | Inspect each group's URL or use a manual `select` group. |
 | Confirm **下载** | 1 MiB from `speed.cloudflare.com` through the chosen node | Leave the test unconfirmed to skip it. |
+| Check for a new SwiftUI client | `latest.json` from `github.com` at launch and once a day | Turn off **Check for updates automatically** under **Settings → Advanced**. |
 
 Subscriptions refresh directly. Probes and optional optimizations generate traffic. [Review destinations and switches](docs/guide.md#optimization-switches) before connecting. Other local processes can use the loopback proxy. Apps that ignore system proxy settings or run during a TUN outage may connect directly. Use HTTPS and keep keys, subscription URLs and raw logs private. Fastway cannot guarantee anonymity or prevent account or IP blocks.
 

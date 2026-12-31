@@ -14,15 +14,18 @@ struct MainWindow: View {
     @Bindable var app: AppModel
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
+    @State private var columns = NavigationSplitViewVisibility.automatic
 
     private static let items = MainPage.allCases.map { SidebarItem(id: $0, title: $0.title, symbol: $0.symbol) }
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columns) {
             SidebarList(items: Self.items, selection: $app.page)
+                .overlay(alignment: .bottomLeading) { if columns != .detailOnly { UpdateCard(updates: app.updates) } }
                 .navigationSplitViewColumnWidth(min: 180, ideal: 196, max: 220)
         } detail: {
             MainDetail(app: app)
+                .overlay(alignment: .bottomLeading) { if columns == .detailOnly { UpdateCard(updates: app.updates) } }
         }
         .frame(minWidth: 980, minHeight: 640)
         .onChange(of: app.session.phase.isOnline) { _, online in
@@ -145,6 +148,6 @@ struct SettingsWindow: View {
     @Bindable var app: AppModel
 
     var body: some View {
-        SettingsView(session: app.session, preferences: app.preferences, pane: $app.settingsPane)
+        SettingsView(session: app.session, preferences: app.preferences, updates: app.updates, pane: $app.settingsPane)
     }
 }

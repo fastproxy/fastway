@@ -1,0 +1,132 @@
+# 客户端发布与更新检测
+
+## 1. 概述
+
+各平台的客户端通过 Git tag 独立发布。每次发布生成一个 GitHub Release，并附带包含全部平台的 `latest.json`。应用读取该文件判断是否有新版本。
+
+目前已接入 macOS（SwiftUI 客户端）。
+
+## 2. 组成
+
+| 文件 | 作用 |
+| --- | --- |
+| `.github/workflows/macos-client.yml` | 构建、测试和打包 macOS 客户端；收到 `macos-*` tag 时调用发布流程 |
+| `.github/workflows/publish-release.yml` | 各平台共用的发布流程 |
+| `scripts/release-manifest.py` | 校验 tag，更新 `latest.json` |
+| `Client/scripts/package-client.sh` | 生成 macOS 安装包、校验文件和 `release.json` |
+| `Client/Packages/FastwayKit/Sources/Updates/` | 从 GitHub 获取 `latest.json` |
+
+## 3. 版本号
+
+- 格式为 `<年月日>-<构建号>`，如 `20261231-1`。构建号从 1 开始，同一天再次发布时递增。
+- 先比较日期，再按数值比较构建号，`20261231-10` 新于 `20261231-9`。
+- tag 由平台前缀和版本号组成，如 `macos-20261231-1`。
+- 版本号由 tag 在构建时写入应用，仓库中不保存。macOS 的 `CFBundleShortVersionString` 为 `20261231-1`，`CFBundleVersion` 为 `20261231.1`。
+- 未指定版本的构建显示为“开发版本”，不自动检查更新。本地构建可用 `FASTWAY_VERSION=20261231-1` 指定版本。
+
+## 4. 发布步骤
+
+1. 确认待发布的提交已合并到 `main`，且检查全部通过。
+2. 在该提交上创建并推送轻量 tag：
+
+   ```sh
+   git tag macos-20261231-1
+   git push upstream macos-20261231-1
+   ```
+
+3. 在 Actions 中等待“Build macOS client”完成，核对 Release 页面的文件。
+
+须使用轻量 tag。附注 tag 会记录创建者的姓名和邮箱。Release 由 `github-actions` 创建，说明由提交标题生成，不使用 GitHub 的自动说明，该功能会列出 PR 作者的账号。
+
+## 5. 发布规则
+
+- tag 指向的提交不在 `main` 中时，发布终止。
+- 版本不高于该平台已发布的版本时，发布终止。
+- 安装包内的版本与 tag 不一致时，发布终止。
+- 已发布的 `latest.json` 无法识别时，发布终止，不覆盖原文件。
+- 发布流程逐个执行，避免多个平台同时修改 `latest.json`。
+
+## 6. `latest.json`
+
+固定地址为 `https://github.com/fastproxy/fastway/releases/latest/download/latest.json`。
+
+```json
+{
+  "schema": 1,
+  "platforms": {
+    "macos": {
+      "version": "20261231-1",
+      "publishedAt": "2026-12-31T08:00:00Z",
+      "minimumSystemVersion": "27.0",
+      "notes": "https://github.com/fastproxy/fastway/releases/tag/macos-20261231-1",
+      "assets": [
+        {
+          "architecture": "arm64",
+          "kind": "zip",
+          "name": "Fastway-macos-20261231-1-arm64.zip",
+          "url": "https://github.com/fastproxy/fastway/releases/download/macos-20261231-1/Fastway-macos-20261231-1-arm64.zip",
+          "size": 26139006,
+          "sha256": "…"
+        }
+      ]
+    }
+  }
+}
+```
+
+- `platforms` 按平台划分。发布某个平台时仅替换该平台的条目，其他平台沿用上一份清单，下载地址仍指向各自的 Release。
+- `assets` 为列表，可包含多个架构和安装包类型。`architecture` 为 `universal` 时适用于全部架构。
+- 客户端仅读取所属平台的条目，忽略未知字段。新增平台和字段不影响已安装的版本。
+- 仅在旧客户端无法继续读取时提高 `schema`。旧客户端遇到更高的 `schema` 会提示从 GitHub 下载。
+- 手动创建的 Release 不得标记为 latest，否则固定地址失效。
+
+## 7. 新增平台
+
+1. 新建该平台的构建流程，在 `<平台>-*` tag 上触发。
+2. 用 `scripts/release-manifest.py version` 从 tag 读取版本，写入应用。
+3. 上传一个构建产物，包含安装包和 `release.json`：
+
+   ```json
+   {
+     "platform": "windows",
+     "version": "20270105-1",
+     "minimumSystemVersion": "10.0.22631",
+     "requirements": "Requires Windows 11 23H2 or later.",
+     "assets": [
+       { "file": "Fastway-windows-20270105-1-x64.msi", "architecture": "x64", "kind": "msi" }
+     ]
+   }
+   ```
+
+4. 以 `platform`、`title` 和 `artifact` 三个参数调用 `publish-release.yml`，并授予 `contents: write` 权限。
+
+`platform` 仅可使用小写字母和数字。
+
+## 8. 应用内更新检测
+
+- 应用启动后检查一次，之后每 24 小时检查一次。失败时每小时重试，不显示提示。
+- 手动检查位于“Fastway → 检查更新…”和“设置 → 高级 → 软件更新”。
+- 发现新版本时，主窗口左下角浮出更新提示条，菜单栏同时显示更新项。
+- 点按提示条开始下载。点按关闭或开始下载后，当日不再显示提示条，次日重新显示，安装新版本后不再显示。菜单栏和设置中的更新信息不受影响。
+- 系统版本低于 `minimumSystemVersion` 时不显示提示条，也不提供下载。
+- “下载”在浏览器中打开安装包地址。应用不自动下载或替换自身，原因是安装包没有开发者签名，无法验证发布者。
+- 清单中的链接须位于 `https://github.com/fastproxy/fastway/releases/`，否则视为无效。
+
+### 8.1 网络请求
+
+检查更新会访问 `github.com`，并由 GitHub 重定向到其文件服务器。请求使用 macOS 的代理设置，不含 Cookie、设备标识和当前版本号；GitHub 可获知来源 IP 地址。在“设置 → 高级”关闭“自动检查更新”后，仅在手动检查时访问。
+
+## 9. 故障处理
+
+| 现象 | 处理 |
+| --- | --- |
+| 发布因提交不在 `main` 而终止 | 删除该 tag，合并后使用新的构建号重新创建 |
+| 发布因版本号终止 | 使用更高的日期或构建号 |
+| 发布流程被取消 | 多个平台同时发布时，等待中的流程可能被取消。在 Actions 中重新运行 |
+| 发布出错的版本 | 修复后以新的构建号发布，不替换已发布的文件 |
+| 应用提示尚未发布 macOS 版本 | 固定地址不存在，或清单中没有 `macos` 条目。检查标记为 latest 的 Release 是否包含 `latest.json` |
+
+## 10. 相关资料
+
+- [macOS 客户端](macos-client.zh-CN.md)
+- [第三方声明](../THIRD_PARTY.md)

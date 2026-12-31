@@ -46,7 +46,8 @@ Client/
 │   ├── Sources/
 │   │   ├── Domain/              领域类型、协议、错误
 │   │   ├── Engine/              FastwayCore 适配层
-│   │   ├── Session/             连接状态机、轮询、流量采样
+│   │   ├── Updates/             从 GitHub 获取更新信息
+│   │   ├── Session/             连接状态机、轮询、流量采样、更新检测
 │   │   ├── DesignSystem/        token、组件、格式化
 │   │   ├── Automation/          供系统集成调用的会话操作、专注模式路由
 │   │   ├── ControlState/        与控制中心扩展共享的连接状态
@@ -62,7 +63,8 @@ Client/
 └── scripts/
     ├── build-core.sh            构建 Rust 组件
     ├── embed-core.sh            由 Xcode 调用，放入并签名 Rust 组件
-    └── build-client.sh          完整构建和签名校验
+    ├── build-client.sh          完整构建和签名校验
+    └── package-client.sh        打包并核对 Release 应用
 ```
 
 XcodeGen 将 `project.yml` 转换为 Xcode 工程。使用 Xcode 工程的原因是 SwiftPM 不能生成应用扩展。
@@ -74,6 +76,7 @@ App ──> *Feature ──> Session ──> Domain
   │         └──────> DesignSystem
   ├──> Automation ──> Session
   ├──> ControlState <── FastwayControls（扩展）
+  ├──> Updates ────> Domain
   └──> Engine ─────> Domain
           └────────> FastwayCore ──> fastway-core / fastway-tunnel / FastwayRecovery
 ```
@@ -229,8 +232,8 @@ macOS 27 默认隐藏菜单项中的符号图标。客户端采用该默认行�
 - 内核、TUN 辅助程序、恢复进程和本地脚本工具 `FastwayScript` 须位于 `Contents/MacOS/`，`FastwayCore` 按该位置查找。
 - Release 构建会生成第三方许可清单，并调用上游的 `scripts/bundle-rules.py`，按固定版本下载、校验和打包 GeoIP 与 GeoSite 数据。Debug 构建可设置 `FASTWAY_BUNDLE_RULES=1`。已有完整缓存时可设置 `FASTWAY_OFFLINE_BUILD=1`，用 `FASTWAY_RULES_DIR` 指定缓存目录。
 - 应用启用 Hardened Runtime，不启用 App Sandbox。现有架构需要启动子进程并修改系统网络设置。
-- `./Client/scripts/package-client.sh` 将 Release 应用打包为 `Client/.build/dist/Fastway-<版本>-macos-arm64.zip`，并生成 SHA-256 校验文件。脚本会解压产物，核对签名和架构。
-- CI 流程 `.github/workflows/macos-client.yml` 使用 GitHub 的 `xcode-27` 镜像，在 PR、`main` 推送和手动触发时构建、测试并打包客户端。产物 `Fastway-macos-arm64` 在运行页面的 Artifacts 中下载，保留 14 天。
+- `./Client/scripts/package-client.sh` 将 Release 应用打包为 `Client/.build/dist/Fastway-macos-<版本>-arm64.zip`，并生成 SHA-256 校验文件和发布流程使用的 `release.json`。脚本会解压产物，核对签名和架构。
+- CI 流程 `.github/workflows/macos-client.yml` 使用 GitHub 的 `xcode-27` 镜像，在 PR、`main` 推送和手动触发时构建、测试并打包客户端。产物 `Fastway-macos-arm64` 在运行页面的 Artifacts 中下载，保留 14 天。推送 `macos-*` tag 时发布到 GitHub Release，步骤和更新检测见[客户端发布与更新检测](releases.zh-CN.md)。
 - CI 产物使用临时签名，未经 Apple 公证。首次打开时 macOS 会拦截，须在“系统设置 → 隐私与安全性”中允许。
 - 测试使用 Swift Testing。设置 `FASTWAY_CORE_EXECUTABLE` 后还会验证本地订阅刷新、配置导入与取消、固定节点恢复，以及回环请求的路由结果和流量计数。测试全程不接管系统网络。
 

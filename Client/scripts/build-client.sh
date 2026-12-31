@@ -8,6 +8,12 @@ case "${1:-release}" in
     *) echo "Usage: $0 [debug|release]" >&2; exit 2 ;;
 esac
 
+version_options=()
+if [[ -n "${FASTWAY_VERSION:-}" ]]; then
+    [[ "$FASTWAY_VERSION" =~ ^[0-9]{8}-[1-9][0-9]*$ ]] || { echo "FASTWAY_VERSION must look like 20261231-1" >&2; exit 2; }
+    version_options=("MARKETING_VERSION=$FASTWAY_VERSION" "CURRENT_PROJECT_VERSION=${FASTWAY_VERSION/-/.}")
+fi
+
 command -v xcodegen >/dev/null || { echo "xcodegen is required: brew install xcodegen" >&2; exit 1; }
 ./scripts/build-core.sh
 xcodegen generate --quiet
@@ -15,7 +21,7 @@ app="$PWD/.build/xcode/Build/Products/$configuration/Fastway.app"
 rm -rf "$app"
 xcodebuild -project FastwayClient.xcodeproj -scheme Fastway -configuration "$configuration" \
     -destination 'generic/platform=macOS' -derivedDataPath .build/xcode \
-    CODE_SIGN_IDENTITY="${SIGNING_IDENTITY:--}" -quiet build
+    CODE_SIGN_IDENTITY="${SIGNING_IDENTITY:--}" ${version_options[@]+"${version_options[@]}"} -quiet build
 
 for binary in Fastway FastwayRecovery FastwayScript fastway-core fastway-tunnel; do
     test -x "$app/Contents/MacOS/$binary"
@@ -32,6 +38,11 @@ if [[ "$configuration" == release ]]; then
         printf 'error: these files contain local build paths:\n%s\n' "$exposed" >&2
         exit 1
     fi
+fi
+if [[ -n "${FASTWAY_VERSION:-}" ]]; then
+    for bundle in "$app" "$app/Contents/PlugIns/FastwayControls.appex"; do
+        test "$(plutil -extract CFBundleShortVersionString raw "$bundle/Contents/Info.plist")" = "$FASTWAY_VERSION"
+    done
 fi
 codesign --verify --strict --deep "$app"
 printf '%s\n' "$app"

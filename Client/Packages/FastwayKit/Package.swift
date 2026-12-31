@@ -23,7 +23,7 @@ let package = Package(
     platforms: [.macOS("27.0")],
     products: [
         .library(name: "FastwayKit", targets: [
-            "Domain", "Engine", "Session", "DesignSystem", "OverviewFeature", "TrafficFeature", "NodesFeature",
+            "Domain", "Engine", "Updates", "Session", "DesignSystem", "OverviewFeature", "TrafficFeature", "NodesFeature",
             "RulesFeature", "PrivateServerFeature", "SettingsFeature", "MenuBarFeature", "Automation", "ControlState"
         ]),
         .library(name: "ControlState", targets: ["ControlState"])
@@ -36,6 +36,7 @@ let package = Package(
             dependencies: ["Domain", .product(name: "FastwayCore", package: "Fastway")],
             swiftSettings: interface
         ),
+        .target(name: "Updates", dependencies: ["Domain"], swiftSettings: strict),
         .target(name: "Session", dependencies: ["Domain"], swiftSettings: interface),
         .target(name: "Automation", dependencies: ["Domain", "Session"], swiftSettings: interface),
         .target(name: "ControlState", swiftSettings: strict),

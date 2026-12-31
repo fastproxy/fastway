@@ -10,30 +10,35 @@ public struct MenuBarActions {
     let openSettings: () -> Void
     let addSubscription: () -> Void
     let importProfile: () -> Void
+    let showUpdate: () -> Void
 
     public init(
         openMain: @escaping () -> Void, openNodes: @escaping (String) -> Void, openSettings: @escaping () -> Void,
-        addSubscription: @escaping () -> Void, importProfile: @escaping () -> Void
+        addSubscription: @escaping () -> Void, importProfile: @escaping () -> Void,
+        showUpdate: @escaping () -> Void
     ) {
         self.openMain = openMain
         self.openNodes = openNodes
         self.openSettings = openSettings
         self.addSubscription = addSubscription
         self.importProfile = importProfile
+        self.showUpdate = showUpdate
     }
 }
 
 public final class StatusItemController: NSObject, NSMenuDelegate {
     private let session: SessionStore
     private let preferences: Preferences
+    private let updates: UpdateStore
     private let actions: MenuBarActions
     private var item: NSStatusItem?
     private var glyph: (isConnected: Bool, isChanging: Bool)?
     private var rate: String?
 
-    public init(session: SessionStore, preferences: Preferences, actions: MenuBarActions) {
+    public init(session: SessionStore, preferences: Preferences, updates: UpdateStore, actions: MenuBarActions) {
         self.session = session
         self.preferences = preferences
+        self.updates = updates
         self.actions = actions
         super.init()
         observe()
@@ -93,6 +98,9 @@ public final class StatusItemController: NSObject, NSMenuDelegate {
         addGroups(to: menu)
         menu.addItem(.separator())
         menu.addItem(menuItem(tr("Open Fastway"), action: actions.openMain))
+        if let release = updates.available {
+            menu.addItem(menuItem(tr("Update to \(release.version.description)…"), action: actions.showUpdate))
+        }
         menu.addItem(menuItem(tr("Settings…"), key: ",", action: actions.openSettings))
         if let port = session.proxyPort {
             menu.addItem(menuItem(tr("Copy Terminal Proxy Command")) { Pasteboard.copy(ShellCommand.proxy(port: port)) })

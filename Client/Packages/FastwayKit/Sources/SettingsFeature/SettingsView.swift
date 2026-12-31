@@ -27,11 +27,13 @@ public enum SettingsPane: String, CaseIterable, Sendable {
 public struct SettingsView: View {
     private let session: SessionStore
     private let preferences: Preferences
+    private let updates: UpdateStore
     @Binding private var pane: SettingsPane
 
-    public init(session: SessionStore, preferences: Preferences, pane: Binding<SettingsPane>) {
+    public init(session: SessionStore, preferences: Preferences, updates: UpdateStore, pane: Binding<SettingsPane>) {
         self.session = session
         self.preferences = preferences
+        self.updates = updates
         _pane = pane
     }
 
@@ -67,7 +69,7 @@ public struct SettingsView: View {
         case .general: GeneralPane(preferences: preferences)
         case .subscription: SubscriptionPane(session: session)
         case .network: NetworkPane(session: session)
-        case .advanced: AdvancedPane(session: session)
+        case .advanced: AdvancedPane(session: session, updates: updates)
         }
     }
 }

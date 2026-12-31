@@ -9,6 +9,10 @@ struct AppCommands: Commands {
     @Environment(\.openURL) private var openURL
 
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            Button(String(localized: "Check for Updates…"), action: app.checkForUpdates)
+                .disabled(app.updates.status == .checking)
+        }
         CommandGroup(replacing: .newItem) {
             Button(
                 app.session.onlySubscription == nil ? String(localized: "Add Subscription…") : String(localized: "Edit Subscription…"),

@@ -32,6 +32,13 @@ public enum Theme {
         public static let bar = token("StageBar")
     }
 
+    public enum Inverse {
+        public static let surface = token("InverseSurface")
+        public static let primary = token("InversePrimary")
+        public static let secondary = token("InverseSecondary")
+        public static let accent = token("InverseAccent")
+    }
+
     public static let accent = token("Accent")
     public static let accentFill = token("AccentFill")
     public static let accentGlass = token("AccentGlass")
@@ -46,6 +53,7 @@ public enum Theme {
 
     public enum Radius {
         public static let card: CGFloat = 16
+        public static let floating: CGFloat = 12
         public static let badge: CGFloat = 9
         public static let control: CGFloat = 8
         public static let segment: CGFloat = 6

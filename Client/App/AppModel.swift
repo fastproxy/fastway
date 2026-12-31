@@ -10,6 +10,7 @@ import Session
 import SettingsFeature
 import SwiftUI
 import TrafficFeature
+import Updates
 
 enum MainPage: String, CaseIterable {
     case overview, traffic, nodes, rules, privateServer
@@ -49,6 +50,7 @@ enum MainPage: String, CaseIterable {
 final class AppModel {
     let session: SessionStore
     let preferences: Preferences
+    let updates: UpdateStore
     let automation: SystemAutomation
     private let isIsolated: Bool
     var page = MainPage.overview
@@ -72,24 +74,32 @@ final class AppModel {
         isIsolated = !engine.supportsTransportChanges
         session = SessionStore(engine: engine)
         preferences = Preferences()
+        updates = UpdateStore(
+            service: GitHubUpdates(),
+            version: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String).flatMap(AppVersion.init)
+        )
         automation = SystemAutomation(session: session)
         AppDependencyManager.shared.add(dependency: self)
     }
 
     func start() {
-        statusItem = StatusItemController(session: session, preferences: preferences, actions: MenuBarActions(
+        statusItem = StatusItemController(session: session, preferences: preferences, updates: updates, actions: MenuBarActions(
             openMain: { [weak self] in self?.showMain() },
             openNodes: { [weak self] in self?.showNodes(group: $0) },
             openSettings: { [weak self] in self?.showSettings() },
             addSubscription: { [weak self] in self?.addSubscription() },
-            importProfile: { [weak self] in self?.importProfile() }
+            importProfile: { [weak self] in self?.importProfile() },
+            showUpdate: { [weak self] in self?.showSettings(.advanced) }
         ))
         session.onUnexpectedDisconnect = { [weak self] notice in
             guard let self, preferences.notifiesOnDisconnect else { return }
             notifier.post(notice)
         }
         observeAppearance()
-        if !isIsolated { automation.start() }
+        if !isIsolated {
+            automation.start()
+            updates.start()
+        }
         Task { await session.start() }
     }
 
@@ -109,6 +119,11 @@ final class AppModel {
         if let pane { settingsPane = pane }
         NSApp.activate()
         openSettings?()
+    }
+
+    func checkForUpdates() {
+        showSettings(.advanced)
+        updates.check()
     }
 
     var canEditSubscription: Bool { session.canEditProfile && !session.usesStandbyProfile }

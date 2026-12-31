@@ -1,0 +1,66 @@
+name: Publish release
+
+on:
+  workflow_call:
+    inputs:
+      platform:
+        required: true
+        type: string
+      title:
+        required: true
+        type: string
+      artifact:
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PLATFORM: ${{ inputs.platform }}
+      TITLE: ${{ inputs.title }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Accept only commits that are already on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.artifact }}
+          path: package
+      - name: Update this platform in the shared manifest
+        run: |
+          mkdir release
+          previous="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq '.[] | select(.draft | not) | select(any(.assets[]; .name == "latest.json")) | [.published_at, .tag_name] | @tsv' \
+            | sort | tail -n 1 | cut -f 2)"
+          options=()
+          if [ -n "$previous" ]; then
+            gh release download "$previous" --pattern latest.json --dir previous
+            options=(--previous previous/latest.json)
+          fi
+          python3 -B scripts/release-manifest.py update --platform "$PLATFORM" --tag "$GITHUB_REF_NAME" \
+            --folder package --output release/latest.json "${options[@]}"
+          jq . release/latest.json
+      - name: Write the release notes
+        run: |
+          jq -r .requirements package/release.json > notes.md
+          last="$(git tag --list "$PLATFORM-*" --merged "$GITHUB_SHA^" --sort=-version:refname | head -n 1)"
+          if [ -n "$last" ]; then
+            { printf '\n## Changes\n\n'; git log --no-merges --format='- %s' "$last..$GITHUB_SHA"; } >> notes.md
+          fi
+      - name: Publish the files and make this the latest release
+        run: |
+          rm package/release.json
+          gh release create "$GITHUB_REF_NAME" package/* release/latest.json --verify-tag --latest \
+            --title "$TITLE ${GITHUB_REF_NAME#"$PLATFORM"-}" --notes-file notes.md

@@ -609,6 +609,22 @@
         }
       }
     },
+    "Couldn’t reach GitHub. Check your connection and try again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法连接 GitHub。请检查网络后重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法連線 GitHub。請檢查網路後重試。"
+          }
+        }
+      }
+    },
     "Couldn’t read TUN routes": {
       "localizations": {
         "zh-Hans": {
@@ -1341,6 +1357,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "無設定檔"
+          }
+        }
+      }
+    },
+    "No release has been published for macOS yet.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未发布 macOS 版本。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未發布 macOS 版本。"
           }
         }
       }
@@ -2705,6 +2737,22 @@
         }
       }
     },
+    "The update information couldn’t be read. Try again later.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取更新信息，请稍后重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法讀取更新資訊，請稍後重試。"
+          }
+        }
+      }
+    },
     "This configuration already has a subscription. Edit it instead.": {
       "localizations": {
         "zh-Hans": {
@@ -2749,6 +2797,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "此私人傳輸方式僅支援單一本機節點。請移除訂閱和備用線路。"
+          }
+        }
+      }
+    },
+    "This version can’t read the update information. Download the latest version from GitHub.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前版本无法识别更新信息，请从 GitHub 下载最新版本。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前版本無法識別更新資訊，請從 GitHub 下載最新版本。"
           }
         }
       }

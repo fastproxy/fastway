@@ -272,6 +272,22 @@
           }
         }
       }
+    },
+    "Update to %@…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新到 %@…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新到 %@…"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
