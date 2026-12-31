@@ -515,6 +515,22 @@
         }
       }
     },
+    "Closing the window or pressing ⌘Q hides the Dock icon. The connection stays on. Quit completely from the menu bar.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭窗口或按 ⌘Q 后隐藏 Dock 图标，连接不中断。完全退出请使用菜单栏图标。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "關閉視窗或按 ⌘Q 後隱藏 Dock 圖像，連線不中斷。完全結束請使用選單列圖像。"
+          }
+        }
+      }
+    },
     "Confirm in the macOS password window. If you don’t see it, it may be behind another window.": {
       "localizations": {
         "zh-Hans": {
@@ -1333,6 +1349,22 @@
         }
       }
     },
+    "Menu Bar and Dock": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "菜单栏和 Dock"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選單列和 Dock"
+          }
+        }
+      }
+    },
     "Minutes": {
       "localizations": {
         "zh-Hans": {
@@ -1797,6 +1829,22 @@
         }
       }
     },
+    "Required while Fastway stays in the menu bar.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "留在菜单栏时须显示图标。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留在選單列時須顯示圖像。"
+          }
+        }
+      }
+    },
     "Requires macOS %@ or later.": {
       "localizations": {
         "zh-Hans": {
@@ -1857,6 +1905,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "分別等待 5、10、20 秒後重試。恢復期間關閉會中斷連線。"
+          }
+        }
+      }
+    },
+    "Run Mode": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行模式"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "執行模式"
           }
         }
       }
@@ -2069,6 +2133,22 @@
         }
       }
     },
+    "Stay in Menu Bar After Quitting": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出后留在菜单栏"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結束後保留在選單列"
+          }
+        }
+      }
+    },
     "Subscription": {
       "localizations": {
         "zh-Hans": {
@@ -2241,6 +2321,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "終端機"
+          }
+        }
+      }
+    },
+    "The Dock icon always shows. ⌘Q quits Fastway.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "始终显示 Dock 图标，按 ⌘Q 退出 Fastway。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一律顯示 Dock 圖像，按 ⌘Q 結束 Fastway。"
           }
         }
       }

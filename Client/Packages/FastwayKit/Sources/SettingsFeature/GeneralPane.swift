@@ -20,13 +20,18 @@ struct GeneralPane: View {
                 )
             }
         }
+        RunModePicker(selection: $preferences.runMode)
         SettingsGroup(tr("Menu Bar")) {
             SettingsRow(tr("Show icon")) {
-                SettingsToggle(title: tr("Show icon"), isOn: $preferences.showsMenuBarItem)
+                SettingsToggle(title: tr("Show icon"), isOn: Binding(
+                    get: { preferences.displaysMenuBarItem }, set: { preferences.showsMenuBarItem = $0 }
+                ))
+                .disabled(preferences.runMode == .menuBar)
+                .help(preferences.runMode == .menuBar ? tr("Required while Fastway stays in the menu bar.") : "")
             }
             SettingsRow(tr("Show download speed")) {
                 SettingsToggle(title: tr("Show download speed"), isOn: $preferences.showsMenuBarRate)
-                    .disabled(!preferences.showsMenuBarItem)
+                    .disabled(!preferences.displaysMenuBarItem)
             }
         }
         SettingsGroup(tr("Startup and Notifications")) {

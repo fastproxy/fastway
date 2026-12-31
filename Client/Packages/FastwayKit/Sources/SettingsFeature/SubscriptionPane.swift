@@ -39,6 +39,7 @@ struct SubscriptionPane: View {
         }
         .importsProfile(isPresented: $isImporting, candidate: $candidate, session: session)
         .sheet(item: $editor) { SubscriptionSheet(session: session, editor: $0) }
+        .onDisappear { editor = nil }
     }
 
     private var importButton: some View {

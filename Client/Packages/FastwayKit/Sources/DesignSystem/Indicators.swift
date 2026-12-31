@@ -27,10 +27,12 @@ public enum StatusTone: Sendable {
 public struct DisplayNumber: View {
     private let value: String
     private let size: CGFloat
+    private let alignsLeadingOne: Bool
 
-    public init(_ value: String, size: CGFloat) {
+    public init(_ value: String, size: CGFloat, alignsLeadingOne: Bool = true) {
         self.value = value
         self.size = size
+        self.alignsLeadingOne = alignsLeadingOne
     }
 
     public var body: some View {
@@ -40,7 +42,51 @@ public struct DisplayNumber: View {
             .tracking(-size / 30)
             .lineLimit(1)
             .fixedSize()
-            .padding(.leading, -size * (value.hasPrefix("1") ? 0.15 : 0.02))
+            .padding(.leading, -size * (alignsLeadingOne && value.hasPrefix("1") ? 0.15 : 0.02))
+    }
+}
+
+public struct FixedSlot<Content: View, Template: View>: View {
+    private let content: Content
+    private let template: Template
+
+    public init(@ViewBuilder content: () -> Content, @ViewBuilder template: () -> Template) {
+        self.content = content()
+        self.template = template()
+    }
+
+    public var body: some View {
+        ZStack(alignment: .leadingFirstTextBaseline) {
+            template.hidden().accessibilityHidden(true)
+            content
+        }
+    }
+}
+
+public struct RateNumber: View {
+    private let rate: ScaledQuantity
+    private let size: CGFloat
+    private let unitSize: CGFloat
+    private let spacing: CGFloat
+
+    public init(_ bytesPerSecond: Double, size: CGFloat, unitSize: CGFloat, spacing: CGFloat) {
+        rate = .steadyRate(bytesPerSecond)
+        self.size = size
+        self.unitSize = unitSize
+        self.spacing = spacing
+    }
+
+    public var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: spacing) {
+            FixedSlot { DisplayNumber(rate.value, size: size, alignsLeadingOne: false) } template: { DisplayNumber(ScaledQuantity.widestValue, size: size) }
+            FixedSlot { unit(rate.unit) } template: { ForEach(ScaledQuantity.rateUnits, id: \.self) { unit($0) } }
+        }
+        .lineLimit(1)
+        .fixedSize()
+    }
+
+    private func unit(_ text: String) -> some View {
+        Text(text).font(.display(unitSize)).foregroundStyle(Theme.Text.secondary)
     }
 }
 

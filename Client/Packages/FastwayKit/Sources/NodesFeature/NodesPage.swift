@@ -84,6 +84,7 @@ public struct NodesPage: View {
             Text(tr("Fastway requests 1 MiB from speed.cloudflare.com through this node only, which uses subscription data. The current node and routing don’t change."))
         }
         .onChange(of: group.name) { display.selection = nil }
+        .onDisappear { downloadCandidate = nil }
     }
 
     private func table(_ rows: [ProxyNode], group: ProxyGroup) -> some View {

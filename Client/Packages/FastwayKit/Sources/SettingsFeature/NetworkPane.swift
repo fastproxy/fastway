@@ -30,6 +30,7 @@ struct NetworkPane: View {
             SettingsRow(tr("TUN History")) {
                 Button(tr("Show History…")) { showsHistory = true }
                     .sheet(isPresented: $showsHistory) { TunnelHistorySheet(session: session) }
+                    .onDisappear { showsHistory = false }
             }
         }
         if session.hasRememberedSelections || session.notice == .connectionFailed(.savedSelectionUnavailable) {
@@ -42,6 +43,7 @@ struct NetworkPane: View {
                             Button(tr("Clear Selections"), role: .destructive, action: session.clearRememberedSelections)
                             Button(tr("Cancel"), role: .cancel) {}
                         }
+                        .onDisappear { confirmClear = false }
                 }
             }
         }

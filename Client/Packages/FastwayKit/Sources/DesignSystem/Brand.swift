@@ -89,6 +89,31 @@ private final class ClipView: NSView {
 }
 
 public enum MenuBarGlyph {
+    public static func image(isConnected: Bool, isChanging: Bool, rate: ScaledQuantity) -> NSImage {
+        let glyph = image(isConnected: isConnected, isChanging: isChanging)
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.black
+        ]
+        func measure(_ text: String) -> NSSize { (text as NSString).size(withAttributes: attributes) }
+        let valueWidth = ceil(measure(ScaledQuantity.widestValue).width)
+        let unitWidth = ceil(ScaledQuantity.rateUnits.map { measure($0).width }.max() ?? 0)
+        let height = 2 * ceil(measure(rate.unit).height / 2)
+        let valueStart = glyph.size.width + 5
+        let unitStart = valueStart + valueWidth + 3
+        let image = NSImage(size: NSSize(width: unitStart + unitWidth, height: height), flipped: true) { _ in
+            glyph.draw(
+                in: NSRect(x: 0, y: (height - glyph.size.height) / 2, width: glyph.size.width, height: glyph.size.height),
+                from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil
+            )
+            let value = rate.value as NSString
+            value.draw(at: NSPoint(x: valueStart + valueWidth - ceil(measure(rate.value).width), y: 0), withAttributes: attributes)
+            (rate.unit as NSString).draw(at: NSPoint(x: unitStart, y: 0), withAttributes: attributes)
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+
     public static func image(isConnected: Bool, isChanging: Bool) -> NSImage {
         let size = NSSize(width: 20, height: 14)
         let image = NSImage(size: size, flipped: true) { rect in

@@ -78,6 +78,15 @@ struct AppCommands: Commands {
                 .keyboardShortcut("r")
                 .disabled(app.refreshableProviders.isEmpty)
         }
+        CommandGroup(replacing: .appTermination) {
+            if app.presence.staysInMenuBar {
+                Button(String(localized: "Quit to Menu Bar"), action: app.quit).keyboardShortcut("q")
+                Button(String(localized: "Quit Fastway Completely")) { NSApp.terminate(nil) }
+                    .keyboardShortcut("q", modifiers: [.command, .option])
+            } else {
+                Button(String(localized: "Quit Fastway"), action: app.quit).keyboardShortcut("q")
+            }
+        }
         CommandGroup(replacing: .help) {
             Button(String(localized: "Fastway User Guide")) { openURL(guide) }
         }

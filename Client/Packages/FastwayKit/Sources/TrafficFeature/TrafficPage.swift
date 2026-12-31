@@ -95,20 +95,26 @@ private struct TrafficContent: View {
     private func headline(_ readings: TrafficReadings) -> some View {
         let sample = readings.samples.last
         return HStack(alignment: .lastTextBaseline, spacing: 36) {
-            reading(tr("Download"), .rate(sample?.download ?? 0), size: 64, symbol: "arrow.down", color: Theme.data)
-            reading(tr("Upload"), .rate(sample?.upload ?? 0), size: 34, symbol: "arrow.up", color: Theme.Text.tertiary)
+            reading(tr("Download"), symbol: "arrow.down", color: Theme.data) {
+                RateNumber(sample?.download ?? 0, size: 64, unitSize: 14, spacing: 8)
+            }
+            reading(tr("Upload"), symbol: "arrow.up", color: Theme.Text.tertiary) {
+                RateNumber(sample?.upload ?? 0, size: 34, unitSize: 14, spacing: 8)
+            }
             if let latency = readings.latency {
-                reading(
-                    tr("Route Latency"), ScaledQuantity(value: String(latency), unit: "ms"), size: 34,
-                    symbol: "timer", color: Theme.Text.tertiary
-                )
+                reading(tr("Route Latency"), symbol: "timer", color: Theme.Text.tertiary) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        DisplayNumber(String(latency), size: 34)
+                        Text(verbatim: "ms").font(.display(14)).foregroundStyle(Theme.Text.secondary)
+                    }
+                }
             }
             Spacer(minLength: 0)
         }
         .padding(.horizontal, Theme.Spacing.page)
     }
 
-    private func reading(_ title: String, _ quantity: ScaledQuantity, size: CGFloat, symbol: String, color: Color) -> some View {
+    private func reading(_ title: String, symbol: String, color: Color, @ViewBuilder value: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Label {
                 Text(title).foregroundStyle(Theme.Text.secondary)
@@ -116,10 +122,7 @@ private struct TrafficContent: View {
                 Image(systemName: symbol).foregroundStyle(color)
             }
             .labelStyle(.titleAndIcon)
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                DisplayNumber(quantity.value, size: size)
-                Text(quantity.unit).font(.display(14)).foregroundStyle(Theme.Text.secondary)
-            }
+            value()
         }
         .fixedSize()
         .accessibilityElement(children: .combine)

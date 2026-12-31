@@ -87,8 +87,8 @@ private struct RateHeadline: View {
 
     var body: some View {
         let reading = visible ? traffic.latest : lastSample
-        let download = ScaledQuantity.rate(reading?.download ?? 0)
-        let upload = ScaledQuantity.rate(reading?.upload ?? 0).text
+        let download = reading?.download ?? 0
+        let upload = ScaledQuantity.steadyRate(reading?.upload ?? 0).text
         ViewThatFits(in: .horizontal) {
             row(download, upload: upload, size: 84)
             row(download, upload: upload, size: 64)
@@ -98,16 +98,21 @@ private struct RateHeadline: View {
             if let reading = traffic.latest { lastSample = reading }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(tr("Download \(download.text), upload \(upload)"))
+        .accessibilityLabel(tr("Download \(ScaledQuantity.steadyRate(download).text), upload \(upload)"))
     }
 
-    private func row(_ download: ScaledQuantity, upload: String, size: CGFloat) -> some View {
+    private func row(_ download: Double, upload: String, size: CGFloat) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            DisplayNumber(download.value, size: size)
-            Text(download.unit).font(.display(20)).foregroundStyle(Theme.Text.secondary)
+            RateNumber(download, size: size, unitSize: 20, spacing: 10)
             VStack(alignment: .leading, spacing: 6) {
                 rate(tr("Download"), symbol: "arrow.down", color: Theme.data)
-                rate(tr("Upload \(upload)"), symbol: "arrow.up", color: Theme.Text.tertiary)
+                FixedSlot {
+                    rate(tr("Upload \(upload)"), symbol: "arrow.up", color: Theme.Text.tertiary)
+                } template: {
+                    ForEach(ScaledQuantity.rateUnits, id: \.self) { unit in
+                        rate(tr("Upload \(ScaledQuantity.widestValue + " " + unit)"), symbol: "arrow.up", color: .clear)
+                    }
+                }
             }
             .monospacedDigit()
             .padding(.leading, 14)

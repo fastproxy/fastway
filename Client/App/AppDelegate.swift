@@ -43,6 +43,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !isQuitting else { return .terminateLater }
+        if app.presence.staysInMenuBar, AppPresence.isQuittingFromDock {
+            app.retireToMenuBar()
+            return .terminateCancel
+        }
         guard app.session.isBusy else { return finishSession() ? .terminateNow : .terminateCancel }
         isQuitting = true
         Task {

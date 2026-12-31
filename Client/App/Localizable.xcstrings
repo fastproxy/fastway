@@ -855,6 +855,54 @@
         }
       }
     },
+    "Quit Fastway": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出 Fastway"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結束 Fastway"
+          }
+        }
+      }
+    },
+    "Quit Fastway Completely": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完全退出 Fastway"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完全結束 Fastway"
+          }
+        }
+      }
+    },
+    "Quit to Menu Bar": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出到菜单栏"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結束並保留在選單列"
+          }
+        }
+      }
+    },
     "Refresh Subscription": {
       "localizations": {
         "zh-Hans": {

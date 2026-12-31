@@ -32,8 +32,13 @@ public final class StatusItemController: NSObject, NSMenuDelegate {
     private let updates: UpdateStore
     private let actions: MenuBarActions
     private var item: NSStatusItem?
-    private var glyph: (isConnected: Bool, isChanging: Bool)?
-    private var rate: String?
+    private var appearance: Appearance?
+
+    private struct Appearance: Equatable {
+        let isConnected: Bool
+        let isChanging: Bool
+        let rate: ScaledQuantity?
+    }
 
     public init(session: SessionStore, preferences: Preferences, updates: UpdateStore, actions: MenuBarActions) {
         self.session = session
@@ -51,7 +56,7 @@ public final class StatusItemController: NSObject, NSMenuDelegate {
     }
 
     private func update() {
-        guard preferences.showsMenuBarItem else {
+        guard preferences.displaysMenuBarItem else {
             if let item { NSStatusBar.system.removeStatusItem(item) }
             item = nil
             return
@@ -60,27 +65,27 @@ public final class StatusItemController: NSObject, NSMenuDelegate {
         self.item = item
         guard let button = item.button else { return }
         let phase = session.phase
-        if glyph?.isConnected != phase.isOnline || glyph?.isChanging != phase.isChanging {
-            glyph = (phase.isOnline, phase.isChanging)
-            button.image = MenuBarGlyph.image(isConnected: phase.isOnline, isChanging: phase.isChanging)
-        }
-        let next = preferences.showsMenuBarRate && phase.isOnline ? ScaledQuantity.rate(session.traffic.download).text : nil
-        if next != rate || button.attributedTitle.length == 0 && next != nil {
-            rate = next
-            button.imagePosition = next == nil ? .imageOnly : .imageLeading
-            button.attributedTitle = NSAttributedString(
-                string: next.map { " " + $0 } ?? "",
-                attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)]
-            )
+        let next = Appearance(
+            isConnected: phase.isOnline, isChanging: phase.isChanging,
+            rate: preferences.showsMenuBarRate && phase.isOnline ? .rate(session.traffic.download) : nil
+        )
+        if next != appearance {
+            appearance = next
+            button.imagePosition = .imageOnly
+            button.image = if let rate = next.rate {
+                MenuBarGlyph.image(isConnected: next.isConnected, isChanging: next.isChanging, rate: rate)
+            } else {
+                MenuBarGlyph.image(isConnected: next.isConnected, isChanging: next.isChanging)
+            }
         }
         button.toolTip = "Fastway, \(session.connectionTitle)"
-        button.setAccessibilityLabel("Fastway, \(session.connectionTitle)")
+        let label = ["Fastway", session.connectionTitle, next.rate?.text].compactMap(\.self).joined(separator: ", ")
+        if button.accessibilityLabel() != label { button.setAccessibilityLabel(label) }
     }
 
     private func makeItem() -> NSStatusItem {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        glyph = nil
-        rate = nil
+        appearance = nil
         let menu = NSMenu()
         menu.delegate = self
         menu.autoenablesItems = false

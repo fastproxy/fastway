@@ -52,6 +52,7 @@ final class AppModel {
     let preferences: Preferences
     let updates: UpdateStore
     let automation: SystemAutomation
+    let presence: AppPresence
     private let isIsolated: Bool
     var page = MainPage.overview
     var settingsPane = SettingsPane.general
@@ -78,6 +79,7 @@ final class AppModel {
             service: GitHubUpdates(),
             version: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String).flatMap(AppVersion.init)
         )
+        presence = AppPresence(preferences: preferences)
         automation = SystemAutomation(session: session)
         AppDependencyManager.shared.add(dependency: self)
     }
@@ -97,6 +99,7 @@ final class AppModel {
         }
         session.onAuthorizationRequired = { [weak self] in self?.showMain() }
         observeAppearance()
+        presence.start()
         if !isIsolated {
             automation.start()
             updates.start()
@@ -107,6 +110,7 @@ final class AppModel {
     func showMain(_ page: MainPage? = nil) {
         if let page { self.page = page }
         if let key = NSApp.keyWindow, key.identifier?.rawValue == SceneID.main { return }
+        presence.prepareForWindow()
         NSApp.activate()
         openWindow?(id: SceneID.main)
     }
@@ -118,6 +122,7 @@ final class AppModel {
 
     func showSettings(_ pane: SettingsPane? = nil) {
         if let pane { settingsPane = pane }
+        presence.prepareForWindow()
         NSApp.activate()
         openSettings?()
     }
@@ -125,6 +130,19 @@ final class AppModel {
     func checkForUpdates() {
         showSettings(.advanced)
         updates.check()
+    }
+
+    func quit() {
+        guard presence.staysInMenuBar else { return NSApp.terminate(nil) }
+        retireToMenuBar()
+    }
+
+    func retireToMenuBar() {
+        guard NSApp.modalWindow == nil else { return NSSound.beep() }
+        session.cancelAuthorization()
+        editor = nil
+        isImporting = false
+        presence.retire()
     }
 
     var canEditSubscription: Bool { session.canEditProfile && !session.usesStandbyProfile }
