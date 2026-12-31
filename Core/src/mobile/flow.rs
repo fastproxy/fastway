@@ -1,0 +1,71 @@
+use super::Engine;
+use crate::{outbound::Destination, process::Source, proxy};
+use anyhow::Result;
+use std::net::SocketAddr;
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::UnixStream,
+};
+
+fn destination(remote: SocketAddr, domain: Option<String>) -> Result<Destination> {
+    let host = domain.unwrap_or_else(|| remote.ip().to_string());
+    Destination::new(&host, remote.port())
+}
+
+impl Engine {
+    pub fn traffic(&self) -> (u64, u64) {
+        let (up, down, _) = self.state.stats.totals();
+        (up, down)
+    }
+
+    pub async fn tcp(
+        &self,
+        local: SocketAddr,
+        remote: SocketAddr,
+        domain: Option<String>,
+        stream: impl AsyncRead + AsyncWrite + Unpin,
+    ) -> Result<()> {
+        self.tcp_with_result(local, remote, domain, stream, |_| {})
+            .await
+    }
+
+    /// Signal whether the upstream accepted this flow before relaying data.
+    pub async fn tcp_with_result(
+        &self,
+        local: SocketAddr,
+        remote: SocketAddr,
+        domain: Option<String>,
+        stream: impl AsyncRead + AsyncWrite + Unpin,
+        on_dial: impl FnOnce(bool),
+    ) -> Result<()> {
+        proxy::tun_tcp(
+            stream,
+            &self.state,
+            Source { local, remote },
+            destination(remote, domain)?,
+            64 * 1024,
+            on_dial,
+        )
+        .await
+    }
+
+    pub async fn udp(
+        &self,
+        local: SocketAddr,
+        remote: SocketAddr,
+        domain: Option<String>,
+        stream: UnixStream,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            matches!(self.session, super::Session::Subscriptions { .. }),
+            "private UDP unavailable"
+        );
+        proxy::tun_udp(
+            stream,
+            &self.state,
+            Source { local, remote },
+            destination(remote, domain)?,
+        )
+        .await
+    }
+}

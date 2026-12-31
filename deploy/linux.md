@@ -9,6 +9,12 @@
 
 Both use Rust. Build from the repository root and enter each crate for Cargo commands. The Pi migration procedure applies only to an existing monitor deployment. 新安装无需运行迁移脚本。
 
+## Use Linux with an Android device · 配合 Android 手机
+
+For a subscription on Android, the phone runs its own core. No Linux client or desktop proxy is required. To operate a gateway, [pair the Android device](private-proxy.en.md#pair-an-android-phone) using its CSR. To build an APK on Linux, follow the [Gradle and NDK steps](../Android/README.md#build). Linux GNU and musl binaries cannot replace the Android JNI library.
+
+手机使用订阅时，内核随 APK 运行。自建网关请用手机导出的证书请求[配对设备](private-proxy.md#配对-android-手机)。在 Linux 上构建 APK 要用 Android NDK，不能把 Linux 的 ARM64 可执行文件直接装入手机。
+
 ## Build the standalone core
 
 ```sh

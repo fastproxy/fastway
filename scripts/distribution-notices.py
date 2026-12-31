@@ -46,6 +46,9 @@ def resolve(crate, target):
     command = ["cargo", "metadata", "--locked", "--all-features", "--format-version", "1",
                "--filter-platform", target]
     packages = list(graph(json.loads(subprocess.check_output(command, cwd=ROOT / crate))))
+    if crate == "Android/native":
+        local = {ROOT / "Tunnel/Cargo.toml", ROOT / "Core/Cargo.toml"}
+        packages = [pkg for pkg in packages if Path(pkg["manifest_path"]).resolve() not in local]
     for pkg in packages:
         validate(pkg)
     print(f"{crate} {target} checked {len(packages)} normal and build dependencies")
@@ -69,8 +72,8 @@ def licenses(pkg, directories):
         ("license", "licence", "unlicense", "copying", "notice", "copyright")))
     if not paths and pkg["license"] == "MPL-2.0":
         paths = [folder.parent.parent / "LICENSE"]
-    if not paths and pkg["name"] in {"delegate", "etherparse", "kisaseed", "marmo-net", "marmo-proto",
-                                     "russh", "russh-util", "russh-cryptovec"}:
+    if not paths and pkg["name"] in {"delegate", "etherparse", "jni", "jni-macros", "jni-sys-macros",
+                                     "kisaseed", "marmo-net", "marmo-proto", "russh", "russh-util", "russh-cryptovec"}:
         if "Apache-2.0" not in pkg["license"]:
             raise SystemExit(f"Recheck Apache license option for {pkg['name']}")
         paths = [directories["serde"] / "LICENSE-APACHE"]
@@ -119,12 +122,15 @@ def main():
     components = parser.add_mutually_exclusive_group()
     components.add_argument("--gateway", action="store_true")
     components.add_argument("--core", action="store_true")
+    components.add_argument("--android", action="store_true")
     args = parser.parse_args()
     targets = args.target
     if not targets:
         version = subprocess.check_output(["rustc", "-vV"], cwd=ROOT / "Core", text=True)
         targets = [next(line.split()[1] for line in version.splitlines() if line.startswith("host:"))]
     crates = ["Server"] if args.gateway else ["Core"] if args.core else ["Core", "Tunnel"]
+    if args.android:
+        crates = ["Android/native"]
     packages = [pkg for target in targets for crate in crates for pkg in resolve(crate, target)]
     if args.output:
         notices(packages, args.output)

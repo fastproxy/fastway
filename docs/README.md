@@ -2,6 +2,15 @@
 
 [English home](../README.md) · [中文首页](../README.zh-CN.md)
 
+## Choose your client · 选择客户端
+
+| Platform · 平台 | Install · 安装 | Verify · 验证 |
+| --- | --- | --- |
+| Android 13+, ARM64 | [APK build · 构建 APK](../Android/README.md#build) | [APK and emulator · 包与模拟器](../Android/README.md#verify) |
+| macOS AppKit | [Local package](guide.md#local-installer) · [本机安装包](guide.zh-CN.md#本机安装包) | [TUN recovery](guide.md#tun-recovery) · [隧道恢复](guide.zh-CN.md#tun-自动恢复) |
+| macOS SwiftUI | [Preview](../README.md#swiftui-client-preview) · [发布与升级](releases.zh-CN.md) | [运行模式](macos-client-run-mode.zh-CN.md) · [授权](macos-client-tun-authorization.zh-CN.md) |
+| Linux | [Core and gateway · 内核与网关](../deploy/linux.md) | [Checks · 本地测试](../AGENTS.md#verify-the-change) |
+
 ## Choose the endpoint · 先区分接入方式
 
 | Endpoint · 目的地 | Credentials · 身份来源 | Setup · 操作 |
@@ -16,13 +25,14 @@ To troubleshoot an internal address, check [the company policy](guide.md#where-a
 
 | Task · 任务 | English | 简体中文 |
 | --- | --- | --- |
+| Android · 安卓手机 | [Subscription VPN, local profiles and private pairing](../Android/README.md#android-client) | [订阅 VPN、本地配置和私人网关配对](../Android/README.md#安卓客户端) |
 | Choose a profile · 选择配置 | [Client guide](guide.md#choose-a-profile) | [客户端指南](guide.zh-CN.md#选一种配置) |
 | Add sources · 多订阅 | [Adaptive routing](guide.md#multiple-subscriptions-and-adaptive-routing) | [自适应选路](guide.zh-CN.md#多订阅与自适应选路) |
 | Install a VPS · 部署网关 | [First deployment](../deploy/private-proxy.en.md#first-deployment) | [首次部署](../deploy/private-proxy.md#首次部署) |
 | Combine endpoints · 多台网关 | [Separate groups](../deploy/private-proxy.en.md#combine-paired-gateways) | [分组与配对](../deploy/private-proxy.md#组合多台网关) |
 | Use one dedicated listener · 专用监听器 | [FWP pairing](../deploy/privacy.en.md) | [固定隐私模式](../deploy/privacy.md) |
 | Try the SwiftUI client · SwiftUI 客户端 | [Preview build](../README.md#swiftui-client-preview) | [构建与验证](macos-client.zh-CN.md) |
-| Publish a client · 发布客户端 | [Workflow](../.github/workflows/publish-release.yml) | [发布与更新检测](releases.zh-CN.md) |
+| Publish the SwiftUI client · 发布 SwiftUI 客户端 | [Workflow](../.github/workflows/publish-release.yml) | [发布与更新检测](releases.zh-CN.md) |
 | Investigate a disconnect · 排查中断 | [TUN recovery](guide.md#tun-recovery) | [TUN 自动恢复](guide.zh-CN.md#tun-自动恢复) |
 
 [Linux core and packages · Linux 内核与打包](../deploy/linux.md) · [Native WireGuard · 原生 WireGuard](../deploy/wireguard-mac/README.md) · [Checks · 开发验证](../AGENTS.md) · [Third-party notices · 第三方声明](../THIRD_PARTY.md)
@@ -42,6 +52,7 @@ Start with the [benchmark methods](benchmarks.md) or [中文复测步骤](benchm
 
 | Question · 问题 | Report · 报告 | Data · 数据 |
 | --- | --- | --- |
+| Android route and speed · 手机选路与测速 | [Test scope](benchmarks.md#verify-android-paths-before-comparing-speeds) · [核对路径](benchmarks.zh-CN.md#先核对-android-路径再比较速度) | [Test scripts](../Tests/Android/) |
 | Does VPN loss block matching traffic? · 断线保护 | [Loopback checks](benchmarks.md#verify-company-routing-before-measuring-latency) · [验证步骤](benchmarks.zh-CN.md#测量延迟前先验证公司选路) | [Tests](../Tests/Integration/test_company_vpn.py) |
 | Does H2 reuse help? · 连接复用 | [Browser study](private-browser-study.md) · [中文版](private-browser-study.zh-CN.md) | [Concurrent H2](benchmarks.md#concurrent-private-h2-tunnels) |
 | What can a peer observe? · 流量可见性 | [FWP 浏览器、通话与 DNS](fwp-validation.zh-CN.md) | [复算步骤](fwp-data/README.md) |

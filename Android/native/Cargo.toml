@@ -1,0 +1,34 @@
+[package]
+name = "fastway-android"
+version = "0.2.0"
+license-file = "../../LICENSE"
+edition = "2024"
+rust-version = "1.96"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+anyhow = "1"
+fastway-core = { path = "../../Core", features = ["mobile"] }
+fastway-tunnel = { path = "../../Tunnel" }
+jni = "0.21"
+libc = "0.2"
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem", "zeroize"] }
+rustls = { version = "=0.23.40", default-features = false, features = ["ring", "std"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+tun = { version = "=0.8.16", features = ["async"] }
+x509-parser = { version = "0.18", default-features = false }
+tempfile = "3"
+
+[dev-dependencies]
+etherparse = "0.20"
+rcgen = { version = "0.14", default-features = false, features = ["x509-parser"] }
+time = "0.3"
+
+[profile.release]
+strip = "symbols"
+
+[patch."https://github.com/aimalygin/xray-rust"]
+xray-proxy = { path = "../../Core/vendor/xray-proxy-compat" }

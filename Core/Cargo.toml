@@ -5,6 +5,9 @@ license-file = "../LICENSE"
 edition = "2024"
 rust-version = "1.96"
 
+[features]
+mobile = []
+
 [dependencies]
 adler2 = "2"
 aes = { version = "0.9", features = ["zeroize"] }

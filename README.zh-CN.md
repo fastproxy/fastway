@@ -4,15 +4,24 @@
 
 [English](README.md) · 简体中文 · [使用指南](docs/guide.zh-CN.md) · [私人代理](deploy/private-proxy.md) · [性能实测](docs/benchmarks.zh-CN.md)
 
-Fastway 是原生 macOS 客户端，支持订阅节点、自建网关和公司 VPN。你可以让指定的内网服务走公司批准的 VPN，让其他连接继续遵循原有规则。Rust 内核也能在 Linux 上独立运行。
+Fastway 的 Android、macOS 客户端与 Linux 独立代理共用 Rust 转发内核。Android 版在手机上直接运行 VPN 服务，有订阅就能连接，无需电脑转发或自建服务器。
 
-| 我想做什么 | 从这里开始 |
-| --- | --- |
-| 粘贴订阅，自动识别格式 | [在 Mac 上开始使用](#在-mac-上开始使用) |
-| 让内网域名走公司 VPN | [配置 OpenConnect](#接入公司-vpn) |
-| 同时使用多个订阅或网关 | [选择分流策略](#哪些节点能看到目标地址) |
-| 自建服务器 | [配对 Linux 网关](#自建私人网关) |
-| 比较故障行为与延迟 | [性能实测](#性能实测) |
+| 设备 | 使用入口 | 流量接入方式 |
+| --- | --- | --- |
+| Android 13 及以上，ARM64 | [构建 APK](Android/README.md#build) · [首次连接](#在-android-上开始使用) | 系统 VPN，可按应用选择 |
+| macOS 13 及以上 | [AppKit 客户端](#在-mac-上开始使用) | 系统代理或 TUN，可配合[公司 VPN](#接入公司-vpn) |
+| Apple 芯片，macOS 27 | [SwiftUI 预览版](#swiftui-客户端预览) | 桌面或菜单栏模式 |
+| Linux | [独立内核](deploy/linux.md) · [私人网关](deploy/private-proxy.md) | 本地 HTTP、SOCKS 代理或已配对的服务端 |
+
+## 在 Android 上开始使用
+
+1. 在测试手机安装已签名的 ARM64 构建。[构建说明](Android/README.md#build)列出了调试 APK 和未签名发布包的区别。
+2. 点 **添加订阅**，保存可信的 HTTPS 地址，Fastway 会立即获取节点。已有本地 YAML 或 JSON 时，选 **导入配置**，预览后再确认替换。
+3. 在 **设置 → 应用分流** 中选择纳入 VPN 的应用。点 **连接** 并同意系统请求。到 **节点** 核对线路，再到 **流量** 查看一条新连接。
+
+默认接管除 Fastway 外的全部应用。未接管的应用和订阅刷新使用设备网络。[查看 DNS、恢复和订阅地址保护](Android/README.md#导入配置与流量范围)。
+
+如果自己管理服务器，先断开连接，再[单独配对手机](Android/README.md#私人网关)。该模式只转发到公网 IPv4 的 TCP 80 和 443。需要应用 UDP 时，使用支持 UDP 的订阅或导入配置。
 
 ## 在 Mac 上开始使用
 
@@ -38,11 +47,13 @@ open dist/Fastway.app
 open Client/.build/xcode/Build/Products/Release/Fastway.app
 ```
 
-两个客户端共用同一配置目录，同一时间只能有一个建立连接。公司 VPN 离线时，预览版会阻止对已配置公司目标的访问。请使用 AppKit 客户端配置并登录公司 VPN。
+两个 Mac 客户端共用同一配置目录，同一时间只能有一个建立连接。公司 VPN 离线时，预览版会阻止对已配置公司目标的访问。请使用 AppKit 客户端配置并登录公司 VPN。
 
 Debug 和 Release 均使用真实内核，示例数据仅用于测试。Release 构建会在本地缓存为空时下载并校验指定版本的 GeoIP 和 GeoSite 文件。使用独立配置进行回环测试且不修改系统代理时，请按[隔离启动说明](docs/macos-client.zh-CN.md#71-启动和本地验证)运行 Debug 版。
 
 ## 接入公司 VPN
+
+以下操作使用 macOS AppKit 客户端。Android 版暂不提供 OpenConnect。
 
 公司允许使用 OpenConnect 和分流模式，且网关支持 Cisco AnyConnect SSL VPN 时，可单独安装 OpenConnect。在 Fastway 断开时按 **⌘7**，保存网关、证书和批准的公司目标。连接系统代理或 TUN 后，回到 **公司 VPN** 页面登录。
 
@@ -80,13 +91,15 @@ Fastway 自动识别 Clash、Surge、Shadowrocket、Stash、Quantumult X、v2ray
 
 ## 自建私人网关
 
+网关能提供的传输方式多于手机当前支持的范围。以下传输和 UDP 设置适用于 Mac，[Android 配对模式](Android/README.md#私人网关)有独立的目标限制。
+
 - 用 `fastway-server` [配对设备](deploy/private-proxy.md#首次部署)。生成的 H2 配置复用经过 TLS 1.3 双向认证的连接。私人节点省略 `network` 时使用 HTTP/1.1。
 - [预览由一个 Linux 服务管理的多个工作进程](deploy/private-proxy.md#用一个服务运行多个工作进程)。可在本机或通过 SSH 管理。要[转发应用 UDP](deploy/private-proxy.md#转发应用-udp)，需要为节点设置 `udp: true`，并在网关放行目标端口。
 - 单台配对的 H2 网关可[对比传输方式](docs/guide.zh-CN.md#对比私人协议)或[配对原生 WireGuard](deploy/wireguard-mac/README.md)。独立的 [`fwp-wg` 和 `fwp-h3` 配置](deploy/privacy.md)使用专用监听器，私人路径失败时停止转发。请勿把 `fwp-wg` 后端暴露到公网。
 
 ## 性能实测
 
-以下测试覆盖本地代理与配对网关，未测量公司 VPN 吞吐。比较耗时时，请同时查看失败次数和收到目标地址的节点。
+以下测试覆盖本地代理与配对网关，未测量 Android 或公司 VPN 吞吐。比较耗时时，请同时查看失败次数和收到目标地址的节点。
 
 在[探测成功但业务 CONNECT 失败的实验](docs/benchmarks.zh-CN.md#探测正常业务连接却失败时)中，`adaptive` 前两次失败，随后 22 次仅连接备用节点。`url-test` 的 24 次请求全部成功，每次两个节点都能看到目标地址。
 

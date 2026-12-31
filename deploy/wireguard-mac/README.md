@@ -10,6 +10,10 @@ Use this procedure for one local H2 node. Fastway runs WireGuard in userspace be
 
 Do not reuse TLS credentials as WireGuard keys. A subscription cannot supply this pairing. Before changing the server, confirm which of the three profiles you use.
 
+## Choose the device
+
+The procedure below is for the Mac's userspace WireGuard peer. For an Android phone, [export a new CSR](../../Android/README.md#private-gateway) and use the paired TLS listener. Keep the Mac's WireGuard private key on the Mac. The APK does not accept a WireGuard configuration or use this endpoint for app UDP.
+
 ## Verify the selected destination
 
 Use a test address outside your [company VPN list](../../docs/guide.md#company-vpn). A protected destination stays on the company path or is blocked. Switching between H2 and native WireGuard cannot make that destination eligible for this gateway.

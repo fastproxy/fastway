@@ -1,9 +1,13 @@
+use super::super::Identity;
 use super::*;
 use anyhow::Context;
 use quinn::{
     Connection, Endpoint, RecvStream, SendStream,
     crypto::rustls::QuicServerConfig,
-    rustls::{pki_types::PrivatePkcs8KeyDer, server::WebPkiClientVerifier},
+    rustls::{
+        self, RootCertStore, crypto::ring, pki_types::PrivatePkcs8KeyDer,
+        server::WebPkiClientVerifier,
+    },
 };
 use std::{io, net::Ipv4Addr};
 use tokio::{
@@ -58,6 +62,8 @@ fn peer(ip: &str, require_client: bool) -> Result<(Endpoint, Client)> {
     let gateway = rcgen::generate_simple_self_signed(vec![ip.into()])?;
     let device = rcgen::generate_simple_self_signed(vec!["device.test".into()])?;
     let identity = Identity {
+        #[cfg(feature = "mobile")]
+        peer_checked: None,
         ca: gateway.cert.der().clone(),
         cert: device.cert.der().clone(),
         key: PrivatePkcs8KeyDer::from(device.signing_key.serialize_der()),
@@ -84,7 +90,7 @@ fn peer(ip: &str, require_client: bool) -> Result<(Endpoint, Client)> {
     config.transport_config(Arc::new(transport));
     let endpoint = Endpoint::server(config, "127.0.0.1:0".parse()?)?;
     let remote = SocketAddrV4::new(Ipv4Addr::LOCALHOST, endpoint.local_addr()?.port());
-    Ok((endpoint, Client::new(remote, identity)?))
+    Ok((endpoint, Client::new(remote, identity.quic_config()?)))
 }
 
 async fn authenticate(

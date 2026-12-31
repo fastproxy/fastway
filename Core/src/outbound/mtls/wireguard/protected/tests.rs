@@ -44,6 +44,8 @@ fn pair(remote: SocketAddr, server_ip: &str, mtls: bool) -> Result<(Setup, TlsAc
         server_name: ServerName::IpAddress(remote.ip().into()),
         tls: Arc::new(client_tls),
         pinned: None,
+        #[cfg(feature = "mobile")]
+        peer_checked: None,
         pool: None,
         pacing: Default::default(),
     };

@@ -294,7 +294,7 @@ def run_tls(binary, test_binary=None, *, reference="mihomo", mihomo_direct=False
         baseline = gateway.completed if gateway else 0
         (root / "nodes.json").write_text(json.dumps(nodes))
         test = "outbound::datagram::tests::udp_interop_with_local_certificates"
-        command = (["cargo", "test", "--locked", "--bin", "fastway-core", test, "--"]
+        command = (["cargo", "test", "--locked", "--lib", test, "--"]
                    if test_binary is None else [test_binary.resolve(strict=True), test])
         result = subprocess.run([*command, "--ignored", "--exact", "--nocapture"],
                                 cwd="Core" if test_binary is None else root,

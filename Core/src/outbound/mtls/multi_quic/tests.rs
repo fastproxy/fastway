@@ -4,7 +4,10 @@ use anyhow::Context;
 use bytes::Bytes;
 use quinn::{
     crypto::rustls::QuicServerConfig,
-    rustls::{pki_types::PrivatePkcs8KeyDer, server::WebPkiClientVerifier},
+    rustls::{
+        self, RootCertStore, crypto::ring, pki_types::PrivatePkcs8KeyDer,
+        server::WebPkiClientVerifier,
+    },
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -21,7 +24,10 @@ fn peer(
     alpn: &[u8],
 ) -> Result<(Endpoint, Client)> {
     let (endpoint, remote, identity) = pair(ip, require_client, alpn)?;
-    Ok((endpoint, Client::new(kind, remote, identity)?))
+    Ok((
+        endpoint,
+        Client::new(kind, remote, identity.quic_config()?)?,
+    ))
 }
 
 fn masque_peer() -> Result<(Endpoint, Client)> {
@@ -33,6 +39,8 @@ fn pair(ip: &str, require_client: bool, alpn: &[u8]) -> Result<(Endpoint, Socket
     let gateway = rcgen::generate_simple_self_signed(vec![ip.into()])?;
     let device = rcgen::generate_simple_self_signed(vec!["device.test".into()])?;
     let identity = Identity {
+        #[cfg(feature = "mobile")]
+        peer_checked: None,
         ca: gateway.cert.der().clone(),
         cert: device.cert.der().clone(),
         key: PrivatePkcs8KeyDer::from(device.signing_key.serialize_der()),

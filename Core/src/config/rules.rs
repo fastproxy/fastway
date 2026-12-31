@@ -175,6 +175,13 @@ fn take_no_resolve(fields: &mut Vec<&str>) -> bool {
 impl Predicate {
     fn parse(fields: &[&str], no_resolve: bool, depth: usize, parser: &mut Parser) -> Result<Self> {
         ensure!(depth < 12, "rule nesting is too deep");
+        #[cfg(target_os = "android")]
+        ensure!(
+            !fields
+                .first()
+                .is_some_and(|kind| kind.starts_with("PROCESS-")),
+            "process rules are unavailable on Android"
+        );
         let word = |value: &str| value.trim_end_matches('.').to_ascii_lowercase();
         ensure!(!fields.contains(&""), "empty rule parameter");
         Ok(match fields {

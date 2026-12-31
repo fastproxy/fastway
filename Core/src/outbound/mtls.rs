@@ -11,6 +11,8 @@ mod wireguard;
 pub(crate) use peers::{Peer, PrivatePeers};
 pub(super) mod multiplex;
 mod pacing;
+#[cfg(feature = "mobile")]
+pub(crate) mod paired;
 
 use std::{
     fs::{self, File},
@@ -88,6 +90,8 @@ pub(crate) struct Client {
     server_name: ServerName<'static>,
     tls: Arc<ClientConfig>,
     pinned: Option<Transport>,
+    #[cfg(feature = "mobile")]
+    peer_checked: Option<crate::mobile::PeerChecked>,
     pool: Option<Box<datagram::Sessions<multiplex::Pool>>>,
     pacing: pacing::Pacing,
 }
@@ -96,12 +100,67 @@ struct Identity {
     ca: CertificateDer<'static>,
     cert: CertificateDer<'static>,
     key: PrivatePkcs8KeyDer<'static>,
+    #[cfg(feature = "mobile")]
+    peer_checked: Option<crate::mobile::PeerChecked>,
+}
+
+impl Identity {
+    fn tcp_config(self) -> Result<ClientConfig> {
+        let mut roots = RootCertStore::empty();
+        roots.add(self.ca)?;
+        let mut tls = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .with_root_certificates(roots)
+            .with_client_auth_cert(vec![self.cert], self.key.into())?;
+        tls.resumption = rustls::client::Resumption::disabled();
+        tls.enable_early_data = false;
+        Ok(tls)
+    }
+
+    // Quinn uses its own rustls build and a distinct ClientConfig type.
+    fn quic_config(self) -> Result<quinn::rustls::ClientConfig> {
+        use quinn::rustls::{self, ClientConfig, RootCertStore, crypto::ring};
+        let mut roots = RootCertStore::empty();
+        roots.add(self.ca)?;
+        let provider = Arc::new(ring::default_provider());
+        let builder = ClientConfig::builder_with_provider(provider.clone())
+            .with_protocol_versions(&[&rustls::version::TLS13])?;
+        #[cfg(feature = "mobile")]
+        let builder = if let Some(checked) = self.peer_checked {
+            let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
+                Arc::new(roots),
+                provider,
+            )
+            .build()?;
+            builder
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(paired::Observer { verifier, checked }))
+        } else {
+            builder.with_root_certificates(roots)
+        };
+        #[cfg(not(feature = "mobile"))]
+        let builder = builder.with_root_certificates(roots);
+        let mut tls = builder.with_client_auth_cert(vec![self.cert], self.key.into())?;
+        tls.resumption = rustls::client::Resumption::disabled();
+        tls.enable_early_data = false;
+        Ok(tls)
+    }
+}
+
+fn quic_config(node: &Node, ip: Ipv4Addr) -> Result<quinn::rustls::ClientConfig> {
+    #[cfg(feature = "mobile")]
+    if let Some(paired) = &node.paired_tls {
+        return Ok(paired.endpoint(ip, node.port)?.quic.as_ref().clone());
+    }
+    load_identity(ip, node.port)?.quic_config()
 }
 
 fn load_identity(ip: Ipv4Addr, port: u16) -> Result<Identity> {
     let home = PathBuf::from(std::env::var_os("HOME").context("missing home directory")?);
     let dir = identity_dir(&home, ip, port)?;
     Ok(Identity {
+        #[cfg(feature = "mobile")]
+        peer_checked: None,
         ca: CertificateDer::from_pem_reader(credential(&dir, "server-ca.crt")?)?,
         cert: CertificateDer::from_pem_reader(credential(&dir, "client.crt")?)?,
         key: PrivatePkcs8KeyDer::from_pem_reader(credential(&dir, "client.key")?)?,
@@ -135,15 +194,14 @@ impl Client {
                 && node.reality_opts.is_none(),
             "unexpected credentials or server name"
         );
-        let Identity { ca, cert, key } = load_identity(ip, node.port)?;
-        let mut roots = RootCertStore::empty();
-        roots.add(ca)?;
-        let mut config = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
-            .with_protocol_versions(&[&rustls::version::TLS13])?
-            .with_root_certificates(roots)
-            .with_client_auth_cert(vec![cert], key.into())?;
-        config.resumption = rustls::client::Resumption::disabled();
-        config.enable_early_data = false;
+        #[cfg(feature = "mobile")]
+        let mut config = if let Some(paired) = &node.paired_tls {
+            paired.endpoint(ip, node.port)?.tcp.as_ref().clone()
+        } else {
+            load_identity(ip, node.port)?.tcp_config()?
+        };
+        #[cfg(not(feature = "mobile"))]
+        let mut config = load_identity(ip, node.port)?.tcp_config()?;
         if let Some(kind) = pinned {
             config.alpn_protocols = vec![kind.alpn().to_vec()];
         } else {
@@ -159,6 +217,8 @@ impl Client {
             server_name: ServerName::IpAddress(ip.into()),
             tls: Arc::new(config),
             pinned,
+            #[cfg(feature = "mobile")]
+            peer_checked: node.paired_tls.as_ref().map(|tls| tls.checked.clone()),
         })
     }
 
@@ -249,6 +309,14 @@ impl Client {
                     .is_some_and(|kind| client.get_ref().1.alpn_protocol() != Some(kind.alpn()))
             {
                 return Err(Failure::Tls(Kind::Rejected));
+            }
+            #[cfg(feature = "mobile")]
+            if let Some(checked) = &self.peer_checked {
+                let tls = client.get_ref().1;
+                let leaf = tls.peer_certificates().and_then(|c| c.first());
+                if tls.alpn_protocol().is_none() || !leaf.is_some_and(|cert| checked(cert)) {
+                    return Err(Failure::Tls(Kind::Rejected));
+                }
             }
             Ok(client)
         }
@@ -365,6 +433,8 @@ mod tests {
                 server_name: ServerName::IpAddress(Ipv4Addr::LOCALHOST.into()),
                 tls: Arc::new(config),
                 pinned: None,
+                #[cfg(feature = "mobile")]
+                peer_checked: None,
             }))
         }
     }

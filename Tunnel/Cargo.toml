@@ -22,7 +22,7 @@ strip = "symbols"
 version = "=0.8.16"
 features = ["async"]
 
-[dependencies.system-configuration]
+[target.'cfg(target_os = "macos")'.dependencies.system-configuration]
 version = "0.8"
 
 [dependencies.libc]

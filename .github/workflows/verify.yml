@@ -6,6 +6,37 @@ permissions:
   contents: read
 
 jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.build/android-rust
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Prepare the ARM64 toolchain
+        run: |
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          (cd Android/native && rustup target add aarch64-linux-android)
+      - name: Verify the embedded core and packet relay
+        run: |
+          bash -n Android/build-native.sh
+          python3 -m compileall -q Tests/Android
+          (cd Core && cargo clippy --locked --all-targets --features mobile -- -D warnings && cargo test --locked --features mobile)
+          (cd Android/native && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked)
+      - name: Lint and assemble the native APK
+        run: |
+          (cd Android && ./gradlew --no-daemon :app:lintDebug :app:assembleRelease)
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 Android/app/build/outputs/apk/release/app-release-unsigned.apk
+          python3 -B Tests/Android/check_apk.py Android/app/build/outputs/apk/release/app-release-unsigned.apk
+
   macos:
     runs-on: macos-26
     timeout-minutes: 60

@@ -152,6 +152,9 @@ fn udp_over_tcp<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<bool>,
 #[derive(Clone, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub struct Node {
+    #[cfg(feature = "mobile")]
+    #[serde(skip)]
+    pub(crate) paired_tls: Option<crate::outbound::PairedTls>,
     pub name: String,
     #[serde(rename = "type")]
     pub kind: String,

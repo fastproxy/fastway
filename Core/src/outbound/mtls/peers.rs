@@ -17,7 +17,7 @@ use xray_transport::{DnsResolver, TransportDialer};
 
 use super::{
     BoxStream, Client, Destination, Failure, Transport, encrypted, extended_http, hysteria2,
-    legacy, load_identity, multi_quic, multi_tcp, validate_target, wireguard,
+    legacy, multi_quic, multi_tcp, quic_config, validate_target, wireguard,
 };
 use crate::{
     config::{Node, Profile},
@@ -92,8 +92,8 @@ impl Peer {
                 let ip = node.server.parse()?;
                 Backend::Hy2(hysteria2::Client::new(
                     SocketAddrV4::new(ip, port),
-                    load_identity(ip, node.port)?,
-                )?)
+                    quic_config(node, ip)?,
+                ))
             }
             Listener::Primary | Listener::Tcp => Backend::Tcp(Client::build(
                 node,
@@ -107,7 +107,7 @@ impl Peer {
                 Backend::Quic(multi_quic::Client::new(
                     kind,
                     SocketAddrV4::new(ip, port),
-                    load_identity(ip, node.port)?,
+                    quic_config(node, ip)?,
                 )?)
             }
         };

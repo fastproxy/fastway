@@ -1,4 +1,7 @@
-use std::{net::SocketAddr, path::PathBuf, time::Duration};
+#[cfg(not(target_os = "android"))]
+use std::time::Duration;
+use std::{net::SocketAddr, path::PathBuf};
+#[cfg(not(target_os = "android"))]
 use tokio::{sync::Semaphore, time::timeout};
 
 #[cfg(target_os = "macos")]
@@ -15,6 +18,12 @@ pub(crate) struct Source {
 }
 
 impl Source {
+    #[cfg(target_os = "android")]
+    pub(crate) async fn executable(&self, _: bool) -> Option<PathBuf> {
+        None
+    }
+
+    #[cfg(not(target_os = "android"))]
     pub(crate) async fn executable(&self, udp: bool) -> Option<PathBuf> {
         // No port cache: after close the kernel can immediately reuse a tuple.
         static SLOTS: Semaphore = Semaphore::const_new(4);
@@ -32,6 +41,7 @@ impl Source {
         .ok()?
     }
 
+    #[cfg(not(target_os = "android"))]
     fn matches(self, local: SocketAddr, remote: SocketAddr, udp: bool) -> bool {
         let src = self.local.ip().to_canonical();
         let local_ip = local.ip().to_canonical();

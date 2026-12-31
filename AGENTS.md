@@ -1,6 +1,19 @@
 # Working on Fastway
 
-Fastway includes a native macOS proxy client, a Rust forwarding core, and an optional private gateway with separate TCP and QUIC listeners. Treat network security and performance as release criteria. A faster path must preserve the user's routing choices, authentication, and recovery behavior.
+Fastway includes native Android and macOS clients, a shared Rust forwarding core and a Linux gateway. Treat network security and performance as release criteria. A faster path must preserve the user's routing choices, authentication, and recovery behavior.
+
+## Android changes
+
+| Responsibility | Implementation | Relevant check |
+| --- | --- | --- |
+| VPN lifecycle, permissions and app selection | [Service](Android/app/src/main/java/org/fastway/android/FastwayVpnService.java), [app selection](Android/app/src/main/java/org/fastway/android/AppRouting.java) | [Subscription emulator test](Tests/Android/subscription.py) |
+| Embedded routing and imports | [Mobile core](Core/src/mobile.rs), [profile](Core/src/mobile/profile.rs) | [Import and preview](Tests/Android/import_profile.py) |
+| Device identity and gateway transport | [Identity](Android/native/src/identity.rs), [gateway](Android/native/src/gateway.rs) | [Paired gateway](Tests/Android/private.py) |
+| ARM64 package | [Gradle](Android/app/build.gradle), [Rust build](Android/build-native.sh) | [APK contents](Tests/Android/check_apk.py) |
+
+Follow the [Android build and verification guide](Android/README.md#build). Test the normal Core feature set and `--features mobile`. Keep debug signing local. Verify that the unsigned release passes the APK content and alignment checks. Use a fresh disposable emulator for the interactive tests. Never authorize a personal phone or uninstall its app during routine checks.
+
+Keep Android profile mode separate from private pairing. Test actual TCP and UDP recipients. The paired Android gateway currently allows public IPv4 TCP on 80 and 443 only. Verify blocked traffic while the interface survives a worker failure. Revoking the VPN or killing the process can restore direct access.
 
 ## Company VPN changes
 
@@ -39,7 +52,7 @@ Use temporary identities and the [OpenConnect loopback procedure](docs/benchmark
 | Private Hysteria 2 client, listener, and loopback tests | `Core/src/outbound/mtls/hysteria2.rs`, `Server/src/tunnel/hysteria2.rs`, `Tests/Integration/test_private_hysteria2.py` |
 | Private connection quality and handshake pacing | `Core/src/state/quality.rs`, `Core/src/outbound/mtls/pacing.rs`, `Sources/Fastway/OverviewPage.swift` |
 
-The Swift package and the three Rust crates build separately. Run Cargo inside the relevant crate so rustup reads its toolchain file. Keep all three lockfiles. Change vendored sources only for a specific compatibility need. Preserve their notices and record local changes.
+The Swift packages, Android Gradle project and Rust crates build separately. Run Cargo inside the relevant crate so rustup reads its toolchain file. Keep the Cargo lockfiles for Core, Server, Tunnel and Android/native. Change vendored sources only for a specific compatibility need. Preserve their notices and record local changes.
 
 ## Protect the network path
 

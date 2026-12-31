@@ -15,7 +15,7 @@ use tokio::{
     time::timeout,
 };
 
-use super::{CancellationToken, Engine, Header, IO_TIMEOUT, MTU, UDP_IDLE, dns::Dns};
+use super::{CancellationToken, Header, IO_TIMEOUT, MTU, UDP_IDLE, UdpRelay, dns::Dns};
 
 const MAX_FLOWS: usize = 256;
 const QUEUE_DEPTH: usize = 8;
@@ -51,27 +51,22 @@ impl Flow {
             }
         }
     }
+}
 
-    async fn relay(
-        self,
-        engine: Engine,
-        domain: Option<String>,
-        mut requests: mpsc::Receiver<Vec<u8>>,
-        output: mpsc::Sender<Vec<u8>>,
-    ) -> io::Result<()> {
-        let mut stream = engine
-            .open(Header {
-                local: self.local,
-                remote: self.remote,
-                udp: true,
-                domain,
-            })
-            .await?;
+pub struct UdpFlow {
+    flow: Flow,
+    requests: mpsc::Receiver<Vec<u8>>,
+    output: mpsc::Sender<Vec<u8>>,
+}
+
+impl UdpFlow {
+    /// Exchange u16-length-prefixed datagrams until either side closes or idles.
+    pub async fn forward(mut self, mut stream: tokio::net::UnixStream) -> io::Result<()> {
         let mut packet = [0; MTU as usize];
         let mut length = [0; 2];
         loop {
             tokio::select! {
-                request = requests.recv() => {
+                request = self.requests.recv() => {
                     let Some(frame) = request else { return Ok(()) };
                     timeout(IO_TIMEOUT, stream.write_all(&frame)).await??;
                 }
@@ -88,7 +83,7 @@ impl Flow {
                             if skipped != size as u64 { return Err(io::ErrorKind::UnexpectedEof.into()) }
                         } else {
                             stream.read_exact(&mut packet[..size]).await?;
-                            self.respond(&packet[..size], &output);
+                            self.flow.respond(&packet[..size], &self.output);
                         }
                         Ok::<_,io::Error>(())
                     }).await??;
@@ -101,9 +96,9 @@ impl Flow {
 
 // Keep raw TCP on ipstack's device path. Intercept UDP before its unbounded
 // per-stream queues so a blocked peer cannot retain a burst of datagrams.
-pub(super) struct Device<D> {
+pub(super) struct Device<D, R> {
     inner: D,
-    engine: Engine,
+    udp: Option<R>,
     dns: Arc<Mutex<Dns>>,
     stop: CancellationToken,
     failure: Arc<OnceLock<io::ErrorKind>>,
@@ -114,10 +109,10 @@ pub(super) struct Device<D> {
     pending: Option<Vec<u8>>,
 }
 
-impl<D> Device<D> {
+impl<D, R: UdpRelay> Device<D, R> {
     pub(super) fn new(
         inner: D,
-        engine: Engine,
+        udp: Option<R>,
         dns: Arc<Mutex<Dns>>,
         stop: CancellationToken,
         failure: Arc<OnceLock<io::ErrorKind>>,
@@ -125,7 +120,7 @@ impl<D> Device<D> {
         let (output, replies) = mpsc::channel(REPLIES);
         Self {
             inner,
-            engine,
+            udp,
             dns,
             stop,
             failure,
@@ -187,6 +182,7 @@ impl<D> Device<D> {
     }
 
     fn dispatch(&mut self, flow: Flow, data: &[u8]) {
+        let Some(relay) = &self.udp else { return };
         let queue = match self.flows.get(&flow) {
             Some(queue) if !queue.is_closed() => queue,
             _ => {
@@ -203,11 +199,21 @@ impl<D> Device<D> {
                 let Ok(domain) = self.dns.lock().unwrap().lookup(flow.remote.ip()) else {
                     return;
                 };
-                let (tx, rx) = mpsc::channel(QUEUE_DEPTH);
-                let engine = self.engine;
-                let output = self.output.clone();
+                let relay = relay.clone();
+                let (tx, requests) = mpsc::channel(QUEUE_DEPTH);
+                let datagrams = UdpFlow {
+                    flow,
+                    requests,
+                    output: self.output.clone(),
+                };
+                let header = Header {
+                    local: flow.local,
+                    remote: flow.remote,
+                    udp: true,
+                    domain,
+                };
                 self.tasks.spawn(async move {
-                    let _ = flow.relay(engine, domain, rx, output).await;
+                    let _ = relay.relay_udp(header, datagrams).await;
                     flow
                 });
                 self.flows.entry(flow).insert_entry(tx).into_mut()
@@ -222,7 +228,7 @@ impl<D> Device<D> {
     }
 }
 
-impl<D: AsyncRead + AsyncWrite + Unpin> AsyncRead for Device<D> {
+impl<D: AsyncRead + AsyncWrite + Unpin, R: UdpRelay> AsyncRead for Device<D, R> {
     fn poll_read(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -264,7 +270,7 @@ impl<D: AsyncRead + AsyncWrite + Unpin> AsyncRead for Device<D> {
     }
 }
 
-impl<D: AsyncWrite + Unpin> AsyncWrite for Device<D> {
+impl<D: AsyncWrite + Unpin, R: UdpRelay> AsyncWrite for Device<D, R> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,

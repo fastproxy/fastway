@@ -19,6 +19,10 @@ The study ranks paths by the time to complete the same work. Privacy and bandwid
 | Long round trips | Continue testing H3 with BBR on the server. The first download benefited more than mixed workloads. BBR was an experimental setting here. |
 | Less disclosure before a visit | Set `x-fastway-preconnect: false` at the top of the local profile to avoid speculative tunnels to websites. A first visit can take longer. Fastway can still reuse a gateway session. |
 
+## What carries over to a phone?
+
+The timing tables use the browser and network stack named in each trial. Android uses a VPN service and an in-process packet relay. To repeat the workload, record the app selection, the actual protocol and whether the browser reused a session. In [phone gateway mode](../Android/README.md#private-gateway), a QUIC transport to the gateway does not carry browser UDP. Confirm whether the browser fell back to TCP before comparing page times.
+
 ## Repeat the comparison with current profiles
 
 1. Start with a single paired H2 node and a fixed target set. Record which endpoint received each connection.

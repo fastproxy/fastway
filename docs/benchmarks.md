@@ -13,6 +13,18 @@ Start with the failure you can reproduce. A healthy probe and a failed applicati
 
 Build both revisions in release mode with their own lockfiles. Record the source revisions, sample count, failures, median and range. Check the route, peer counters and returned bytes. Keep loopback CPU costs separate from simulated links and live HTTPS timings. For page-load results, see the [browser study](private-browser-study.md).
 
+## Verify Android paths before comparing speeds
+
+Run the [Android checks](../Android/README.md#verify) with synthetic data. Keep three results separate.
+
+| Workload | What to verify |
+| --- | --- |
+| Subscription or local profile | Check the receiving node, DNS result, UDP replies and the rule shown under **流量**. A confirmed node test downloads 1 MiB from `speed.cloudflare.com`. |
+| Paired gateway | Verify the CSR, server IP and TCP reply. A protocol comparison transfers about 1.25 MiB per confirmed test through the gateway to `speed.cloudflare.com`. |
+| Interrupted service | Record the app selection, whether the VPN interface remained open and which retry restored forwarding. Test a new request after recovery. |
+
+The first two manual speed tests contact an external service. Leave them off during loopback tests. Record Android API level, ABI, build variant, trial count, failures, median and range. Keep device serials and real subscription names private. The desktop figures below do not establish a phone speedup.
+
 ## Verify company routing before measuring latency
 
 The [company VPN suite](../Tests/Integration/test_company_vpn.py) checks paths and session behavior. Its elapsed test time includes certificate setup and simulated faults. Keep it out of throughput comparisons.

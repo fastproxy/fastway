@@ -20,7 +20,7 @@ fn read(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn document(data: &[u8]) -> Result<Value> {
+pub(crate) fn document(data: &[u8]) -> Result<Value> {
     let mapping = parse_yaml::<serde_yaml::Mapping>(data)?;
     let value = serde_json::to_value(mapping)?;
     ensure!(value.is_object(), "expected a configuration object");
@@ -72,7 +72,7 @@ fn check_script(original: &Value, proposed: &Value) -> bool {
 }
 
 #[derive(Default, Serialize)]
-struct Report {
+pub(crate) struct Report {
     warnings: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
@@ -81,7 +81,14 @@ struct Report {
     rules: usize,
 }
 
-fn explain(error: &anyhow::Error) -> String {
+pub(crate) fn explain(error: &anyhow::Error) -> String {
+    #[cfg(target_os = "android")]
+    if error
+        .chain()
+        .any(|e| e.to_string() == "process rules are unavailable on Android")
+    {
+        return "此配置包含桌面进程规则。Android 无法匹配进程名称或路径，请调整规则后再导入，或通过设置选择 VPN 应用。".into();
+    }
     for cause in error.chain() {
         let message = cause.to_string();
         if let Some(number) = message
@@ -203,6 +210,32 @@ async fn inspect(
         report.warnings.push(effect.into());
     }
     let profile = CompiledProfile::parse(&bytes)?;
+    describe(
+        report,
+        &profile,
+        &raw,
+        Source::Desktop {
+            scripted: original.is_some(),
+        },
+    );
+    State::check(profile, assets).await
+}
+
+pub(crate) enum Source {
+    Desktop {
+        scripted: bool,
+    },
+    #[cfg(feature = "mobile")]
+    Android,
+}
+
+pub(crate) fn describe(
+    report: &mut Report,
+    profile: &CompiledProfile,
+    raw: &Value,
+    source: Source,
+) {
+    let detailed = !matches!(source, Source::Desktop { scripted: false });
     let local = &profile.profile;
     report.proxies = local.proxies.len();
     report.groups = profile.groups.len();
@@ -218,7 +251,7 @@ async fn inspect(
             "自适应组会根据探测、建连耗时和下载速度为新连接选路。同组节点可能收到目标地址。自动选路时全部失效将停止转发，直到探测恢复。".into(),
         );
     }
-    if original.is_some() || privacy || profile.uses_adaptive() {
+    if detailed || privacy || profile.uses_adaptive() {
         let direct = profile
             .rules
             .iter()
@@ -247,12 +280,57 @@ async fn inspect(
             );
         }
     }
+    let (tun, proxy, control) = match source {
+        Source::Desktop { .. } => (
+            "请在应用中选择 TUN，配置里的路由选项不生效。",
+            "本地混合代理始终只监听回环地址。",
+            "应用单独管理本机控制接口。",
+        ),
+        #[cfg(feature = "mobile")]
+        Source::Android => {
+            if profile.groups.iter().any(|g| g.config.service_checks) {
+                report.warnings.push("优化选路会通过节点检测 chatgpt.com 和 openai.com。使用手动 select 策略组可关闭定时测速。".into());
+            } else if profile.groups.iter().any(|g| {
+                g.config.url.as_deref() == Some("https://chatgpt.com/robots.txt")
+                    && g.config.kind != "select"
+            }) {
+                report.warnings.push(
+                    "此配置会通过节点检测 chatgpt.com。使用手动 select 策略组可关闭定时测速。"
+                        .into(),
+                );
+            }
+            if local.mode == crate::config::Mode::Direct {
+                report
+                    .warnings
+                    .push("当前为全局直连模式，应用流量将绕过代理。".into());
+            }
+            if [
+                "mixed-port",
+                "port",
+                "socks-port",
+                "redir-port",
+                "tproxy-port",
+            ]
+            .iter()
+            .any(|field| raw.get(field).is_some())
+            {
+                report
+                    .warnings
+                    .push("Android 使用系统 VPN，不会开启配置中的本地代理端口。".into());
+            }
+            (
+                "连接后由 Android 系统 VPN 接管所选应用。",
+                "Android 不向局域网提供代理服务。",
+                "Android 不启动外部控制接口。",
+            )
+        }
+    };
     for (field, impact) in [
         ("script", "不会执行配置内的脚本。扩展规则不会自动生效。"),
         ("dns", "Fastway 使用自身的解析与 TUN 虚拟 DNS 设置。"),
-        ("tun", "请在应用中选择 TUN，配置里的路由选项不生效。"),
-        ("allow-lan", "本地混合代理始终只监听回环地址。"),
-        ("external-controller", "应用单独管理本机控制接口。"),
+        ("tun", tun),
+        ("allow-lan", proxy),
+        ("external-controller", control),
         ("geox-url", "不自动下载地理数据库，请核对本地数据。"),
         ("sniffer", "不会根据嗅探到的流量内容重写域名。"),
     ] {
@@ -302,7 +380,6 @@ async fn inspect(
             );
         }
     }
-    State::check(profile, assets).await
 }
 
 pub async fn check(path: &Path, assets: Option<&Path>, original: Option<&Path>) -> Result<()> {

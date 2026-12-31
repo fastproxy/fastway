@@ -6,6 +6,10 @@ Choose one mode for one paired device. Build the client and server from the same
 
 **Before opening ports**, distinguish the public listener from the WireGuard backend. Keep backend UDP 51821 private. These profiles have no automatic fallback to a subscription or to direct access. Explicit direct rules still apply. Check them before connecting.
 
+## Choose the client before issuing a certificate
+
+Use these dedicated profiles with the desktop core. For the Android APK, follow [phone pairing](private-proxy.en.md#pair-an-android-phone). The phone imports a device certificate and server CA for its paired gateway. It cannot use a desktop WireGuard identity or load this dedicated profile through subscription import.
+
 ## Which service owns the connection?
 
 A paired Fastway listener uses its own device identity. For an employer-managed AnyConnect endpoint, follow [Company VPN](../docs/guide.md#company-vpn). Keep the organization's CA and client identity on the client. Do not copy them to this server or use the private listener as a fallback for protected targets.

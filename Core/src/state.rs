@@ -39,6 +39,8 @@ pub(crate) use private::DownloadWatch;
 use probes::ProbePool;
 use providers::Sources;
 pub use providers::subscription_catalog;
+#[cfg(feature = "mobile")]
+pub(crate) use providers::{StagedCache, mobile_catalog};
 use quality::Outcome;
 pub(crate) use standby::{Lease, public_ipv4, public_target};
 use stats::Trace;
@@ -63,7 +65,7 @@ fn network_error(kind: std::io::ErrorKind) -> bool {
     )
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SavedSelection {
     name: String,
@@ -103,13 +105,71 @@ pub enum DialError {
     Unavailable,
 }
 
+impl Catalog {
+    #[cfg(feature = "mobile")]
+    fn member_identity(&self, group: &str, name: &str) -> Option<String> {
+        let member = self
+            .groups
+            .get(group)?
+            .members
+            .iter()
+            .find(|m| m.label == name)?;
+        self.pin_identity(group, member)
+    }
+
+    fn restore_selections(
+        &mut self,
+        choices: &std::collections::BTreeMap<String, SavedSelection>,
+    ) -> Result<()> {
+        ensure!((1..=64).contains(&choices.len()), "invalid selection count");
+        let mut resolved = Vec::with_capacity(choices.len());
+        for (group, choice) in choices {
+            let matched = self
+                .groups
+                .get(group)
+                .and_then(|g| {
+                    g.members.iter().find(|member| {
+                        member.matches_saved_name(&choice.name)
+                            && self.pin_identity(group, member).as_ref() == Some(&choice.identity)
+                    })
+                })
+                .context("saved node changed")?;
+            resolved.push((group, matched.label.clone(), &choice.identity));
+        }
+        for (group, label, identity) in resolved {
+            self.select(group, Some(&label))?;
+            self.groups.get_mut(group).unwrap().binding = Some(identity.clone());
+        }
+        Ok(())
+    }
+}
+
 impl State {
     pub async fn new(
+        profile: CompiledProfile,
+        profile_dir: PathBuf,
+        state_dir: PathBuf,
+        mixed_port: u16,
+        monitor_connections: bool,
+    ) -> Result<Self> {
+        Self::with_selections(
+            profile,
+            profile_dir,
+            state_dir,
+            mixed_port,
+            monitor_connections,
+            &Default::default(),
+        )
+        .await
+    }
+
+    pub(crate) async fn with_selections(
         mut profile: CompiledProfile,
         profile_dir: PathBuf,
         state_dir: PathBuf,
         mixed_port: u16,
         monitor_connections: bool,
+        choices: &std::collections::BTreeMap<String, SavedSelection>,
     ) -> Result<Self> {
         let egress = Arc::new(crate::egress::initial()?);
         let standby = profile
@@ -148,7 +208,10 @@ impl State {
         let sources = Sources::new(profile_dir, state_dir, &profile);
         let rule_updates = rule_updates::Updates::load(&mut profile, &sources, &egress).await?;
         let (providers, staged) = sources.load(&profile, &egress).await;
-        let catalog = Catalog::build(Arc::new(profile), providers, egress, None)?;
+        let mut catalog = Catalog::build(Arc::new(profile), providers, egress, None)?;
+        if !choices.is_empty() {
+            catalog.restore_selections(choices)?;
+        }
         for cache in staged {
             cache.publish()?;
         }
@@ -294,30 +357,68 @@ impl State {
 
     pub fn restore_selections(
         &self,
-        mut choices: std::collections::BTreeMap<String, SavedSelection>,
+        choices: std::collections::BTreeMap<String, SavedSelection>,
     ) -> Result<()> {
-        ensure!((1..=64).contains(&choices.len()), "invalid selection count");
+        self.catalog.write().unwrap().restore_selections(&choices)
+    }
+
+    #[cfg(feature = "mobile")]
+    pub(crate) fn saved_selection(&self, group: &str, name: &str) -> Result<SavedSelection> {
+        let catalog = self.catalog.read().unwrap();
+        let identity = catalog
+            .member_identity(group, name)
+            .context("cannot save selection")?;
+        Ok(SavedSelection {
+            name: name.to_owned(),
+            identity,
+        })
+    }
+
+    #[cfg(feature = "mobile")]
+    pub(crate) fn publish_selection(
+        &self,
+        group: &str,
+        name: Option<&str>,
+        node_id: Option<u64>,
+        choice: Option<&SavedSelection>,
+        staged: Option<StagedCache>,
+    ) -> Result<()> {
         let mut catalog = self.catalog.write().unwrap();
-        for (group, choice) in &mut choices {
-            let matched = catalog
-                .groups
-                .get(group)
-                .and_then(|g| {
-                    g.members.iter().find(|member| {
-                        member.matches_saved_name(&choice.name)
-                            && catalog.pin_identity(group, member).as_ref()
-                                == Some(&choice.identity)
-                    })
-                })
-                .context("saved node changed")?;
-            choice.name.clone_from(&matched.label);
+        let selection = catalog.groups.get(group).context("unknown group")?;
+        if let Some(name) = name {
+            let member = selection
+                .members
+                .iter()
+                .find(|m| m.label == name && m.available)
+                .context("unknown member")?;
+            if let Some(id) = node_id {
+                ensure!(
+                    matches!(&member.target, catalog::Target::Node(key) if catalog.nodes[key].id == id),
+                    "node changed"
+                );
+            }
+            if let Some(choice) = choice {
+                ensure!(
+                    catalog.pin_identity(group, member).as_ref() == Some(&choice.identity),
+                    "selection changed"
+                );
+            }
+        } else {
+            ensure!(node_id.is_none(), "unexpected node ID");
         }
-        for (group, choice) in choices {
-            catalog.select(&group, Some(&choice.name))?;
-            let state = catalog.groups.get_mut(&group).context("unknown group")?;
-            state.binding = Some(choice.identity);
+        if let Some(staged) = staged {
+            staged.publish()?;
         }
+        catalog.select(group, name)?;
+        catalog.groups.get_mut(group).unwrap().binding = choice.map(|c| c.identity.clone());
         Ok(())
+    }
+
+    #[cfg(feature = "mobile")]
+    pub(crate) fn clear_bindings(&self) {
+        for group in self.catalog.write().unwrap().groups.values_mut() {
+            group.binding = None;
+        }
     }
 
     async fn private_probe(

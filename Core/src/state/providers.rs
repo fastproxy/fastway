@@ -256,11 +256,55 @@ impl Sources {
 }
 
 pub async fn subscription_catalog(
-    mut profile: CompiledProfile,
+    profile: CompiledProfile,
     profile_dir: PathBuf,
     state_dir: PathBuf,
     selected: Option<&str>,
 ) -> Result<()> {
+    let (catalog, staged) = cached_catalog(profile, profile_dir, state_dir, selected).await?;
+    let mut output = std::io::stdout().lock();
+    serde_json::to_writer(&mut output, &catalog.subscription_catalog())?;
+    output.flush()?;
+    if let Some(cache) = staged {
+        cache.publish()?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "mobile")]
+pub(crate) struct MobileCatalog(Catalog);
+
+#[cfg(feature = "mobile")]
+impl MobileCatalog {
+    pub(crate) fn status(self) -> serde_json::Value {
+        serde_json::json!(self.0.subscription_catalog())
+    }
+}
+
+#[cfg(feature = "mobile")]
+pub(crate) async fn mobile_catalog(
+    profile: CompiledProfile,
+    profile_dir: PathBuf,
+    state_dir: PathBuf,
+    selected: Option<&str>,
+    choices: &BTreeMap<String, super::SavedSelection>,
+) -> Result<MobileCatalog> {
+    let (mut catalog, staged) = cached_catalog(profile, profile_dir, state_dir, selected).await?;
+    if !choices.is_empty() {
+        catalog.restore_selections(choices)?;
+    }
+    if let Some(cache) = staged {
+        cache.publish()?;
+    }
+    Ok(MobileCatalog(catalog))
+}
+
+async fn cached_catalog(
+    mut profile: CompiledProfile,
+    profile_dir: PathBuf,
+    state_dir: PathBuf,
+    selected: Option<&str>,
+) -> Result<(Catalog, Option<StagedCache>)> {
     let sources = Sources::new(profile_dir, state_dir, &profile);
     let egress = Arc::new(crate::egress::configure(None)?);
     let mut providers = BTreeMap::new();
@@ -307,13 +351,7 @@ pub async fn subscription_catalog(
         defer_uncached_group_checks(&mut profile, &providers, previous.as_ref());
     }
     let catalog = Catalog::build(Arc::new(profile), providers, egress, None)?;
-    let mut output = std::io::stdout().lock();
-    serde_json::to_writer(&mut output, &catalog.subscription_catalog())?;
-    output.flush()?;
-    if let Some(cache) = staged {
-        cache.publish()?;
-    }
-    Ok(())
+    Ok((catalog, staged))
 }
 
 fn defer_uncached_group_checks(
@@ -628,7 +666,7 @@ fn compile_nodes(
 
 pub(super) const USAGE_HEADER: &[u8] = b"# Fastway-Usage: ";
 
-pub(super) struct StagedCache {
+pub(crate) struct StagedCache {
     path: PathBuf,
     temp: PathBuf,
 }
@@ -639,7 +677,7 @@ impl StagedCache {
         Self::stage(path, &[USAGE_HEADER, &header, b"\n", bytes]).await
     }
 
-    pub(super) async fn stage(path: PathBuf, parts: &[&[u8]]) -> Result<Self> {
+    pub(crate) async fn stage(path: PathBuf, parts: &[&[u8]]) -> Result<Self> {
         let temp = path.with_extension(format!("{}.temp", uuid::Uuid::new_v4()));
         let mut file = tokio::fs::OpenOptions::new()
             .mode(0o600)

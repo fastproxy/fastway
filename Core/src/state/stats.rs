@@ -100,7 +100,7 @@ impl Stats {
         }
     }
 
-    pub(super) fn totals(&self) -> (u64, u64, usize) {
+    pub(crate) fn totals(&self) -> (u64, u64, usize) {
         let (up, down) = self.shards.iter().fold((0, 0), |(up, down), shard| {
             (
                 up + shard.upload.load(Ordering::Relaxed),

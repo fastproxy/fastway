@@ -12,7 +12,7 @@ use bytes::BufMut;
 use quinn::{
     Connection, Endpoint, RecvStream, SendStream, TokioRuntime, TransportConfig,
     crypto::rustls::{HandshakeData, QuicClientConfig},
-    rustls::{self, ClientConfig, RootCertStore, client::Resumption, crypto::ring},
+    rustls::ClientConfig,
 };
 use tokio::{
     sync::{Mutex, Semaphore},
@@ -91,18 +91,10 @@ impl Client {
     pub(super) fn new(
         kind: Transport,
         remote: SocketAddrV4,
-        Identity { ca, cert, key }: Identity,
+        mut tls: ClientConfig,
     ) -> Result<Self> {
         ensure!(kind.listener() == Listener::Quic, "expected private QUIC");
-        let mut roots = RootCertStore::empty();
-        roots.add(ca)?;
-        let mut tls = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
-            .with_protocol_versions(&[&rustls::version::TLS13])?
-            .with_root_certificates(roots)
-            .with_client_auth_cert(vec![cert], key.into())?;
         tls.alpn_protocols = vec![kind.alpn().to_vec()];
-        tls.resumption = Resumption::disabled();
-        tls.enable_early_data = false;
         Ok(Self {
             kind,
             remote,
@@ -119,7 +111,7 @@ impl Client {
                 carrier: Carrier::NativeUdp,
                 ..Pool::default()
             })),
-            ..Self::new(Transport::H3, remote, identity)?
+            ..Self::new(Transport::H3, remote, identity.quic_config()?)?
         })
     }
 

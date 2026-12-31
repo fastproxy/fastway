@@ -1,6 +1,6 @@
 # macOS 客户端视觉规范
 
-状态：已在 `Client/` 中实施。本文规定新客户端的品牌色、语义令牌、主视觉、组件状态和动效，与[技术方案](macos-client.zh-CN.md)配套使用。
+本文规定 `Client/` 中 SwiftUI 预览版的品牌资产、语义颜色、组件状态和动效。[Android 客户端](../Android/README.md#安卓客户端)沿用相近的图标与图表风格，实际尺寸、深色资源和系统栏适配由 [Android 资源目录](../Android/app/src/main/res/) 管理。Mac 窗口尺寸和快捷键只适用于下文的桌面组件。
 
 ## 1. 品牌资产
 

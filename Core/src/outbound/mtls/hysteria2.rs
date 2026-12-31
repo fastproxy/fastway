@@ -9,10 +9,7 @@ use std::{
 
 use anyhow::{Result, ensure};
 use quinn::rustls::{
-    self, ClientConfig, RootCertStore, SignatureScheme,
-    client::{ResolvesClientCert, Resumption},
-    crypto::ring,
-    sign::CertifiedKey,
+    ClientConfig, SignatureScheme, client::ResolvesClientCert, sign::CertifiedKey,
 };
 use tokio::{
     sync::Mutex,
@@ -23,9 +20,7 @@ use xray_transport::{
     hysteria::{HysteriaClient, HysteriaConfig, HysteriaError},
 };
 
-use super::{
-    BoxStream, Destination, Failure, Identity, Node, load_identity, pacing::Pacing, validate_target,
-};
+use super::{BoxStream, Destination, Failure, Node, pacing::Pacing, quic_config, validate_target};
 
 const CONNECT: Duration = Duration::from_secs(6);
 const REUSE_GAP: Duration = Duration::from_secs(60);
@@ -81,7 +76,7 @@ impl ResolvesClientCert for ClientAuth {
 impl Client {
     pub(in crate::outbound) fn load(node: &Node) -> Result<Self> {
         let remote = Self::endpoint(node)?;
-        Self::new(remote, load_identity(*remote.ip(), remote.port())?)
+        Ok(Self::new(remote, quic_config(node, *remote.ip())?))
     }
 
     fn endpoint(node: &Node) -> Result<SocketAddrV4> {
@@ -98,22 +93,14 @@ impl Client {
         Ok(SocketAddrV4::new(node.server.parse()?, node.port))
     }
 
-    pub(super) fn new(remote: SocketAddrV4, Identity { ca, cert, key }: Identity) -> Result<Self> {
-        let mut roots = RootCertStore::empty();
-        roots.add(ca)?;
-        let mut tls = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
-            .with_protocol_versions(&[&rustls::version::TLS13])?
-            .with_root_certificates(roots)
-            .with_client_auth_cert(vec![cert], key.into())?;
+    pub(super) fn new(remote: SocketAddrV4, mut tls: ClientConfig) -> Self {
         tls.alpn_protocols = vec![b"h3".to_vec()];
-        tls.resumption = Resumption::disabled();
-        tls.enable_early_data = false;
-        Ok(Self {
+        Self {
             remote,
             tls,
             current: Default::default(),
             pacing: Pacing::default(),
-        })
+        }
     }
 
     async fn authenticate(&self, dialer: &TransportDialer) -> Result<HysteriaClient, Failure> {

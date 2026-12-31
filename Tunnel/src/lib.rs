@@ -1,6 +1,7 @@
 //! Packet forwarding only. The host owns routes and DNS registration.
 mod dns;
 mod packets;
+pub use packets::UdpFlow;
 #[path = "../../Shared/tun_flow.rs"]
 pub mod wire;
 
@@ -77,84 +78,163 @@ pub fn packet_runtime() -> io::Result<tokio::runtime::Runtime> {
         .build()
 }
 
-/// Run on a multithreaded runtime with raw IP packets (no utun family prefix).
+pub trait TcpRelay: Clone + Send + 'static {
+    /// Unless the relay opts in, only local DNS handles UDP.
+    fn udp(self) -> Option<impl UdpRelay> {
+        None::<Engine>
+    }
+
+    fn relay(
+        self,
+        header: Header,
+        stream: impl AsyncRead + AsyncWrite + Unpin + Send,
+    ) -> impl Future<Output = io::Result<()>> + Send;
+}
+
+pub trait UdpRelay: Clone + Send + Unpin + 'static {
+    fn relay_udp(
+        self,
+        header: Header,
+        flow: UdpFlow,
+    ) -> impl Future<Output = io::Result<()>> + Send;
+}
+
+impl TcpRelay for Engine {
+    fn udp(self) -> Option<impl UdpRelay> {
+        Some(self)
+    }
+
+    async fn relay(
+        self,
+        header: Header,
+        mut stream: impl AsyncRead + AsyncWrite + Unpin + Send,
+    ) -> io::Result<()> {
+        let mut core = self.open(header).await?;
+        copy_bidirectional(&mut stream, &mut core).await?;
+        Ok(())
+    }
+}
+
+impl UdpRelay for Engine {
+    async fn relay_udp(self, header: Header, flow: UdpFlow) -> io::Result<()> {
+        flow.forward(self.open(header).await?).await
+    }
+}
+
 pub async fn run_packets<D>(device: D, engine: Engine, stop: CancellationToken) -> io::Result<()>
 where
     D: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    if tokio::runtime::Handle::current().runtime_flavor()
-        != tokio::runtime::RuntimeFlavor::MultiThread
+    run_packets_with(device, engine, stop).await
+}
+
+/// Run on raw IP packets. Without a UDP engine, only DNS gets UDP replies.
+pub async fn run_packets_with<D>(
+    device: D,
+    relay: impl TcpRelay,
+    stop: CancellationToken,
+) -> io::Result<()>
+where
+    D: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    PacketSession::default().run(device, relay, stop).await
+}
+
+/// Virtual addresses belong to the lifetime of the OS interface. A restarted
+/// packet worker must never reassign an address an app may still have cached.
+#[derive(Default)]
+pub struct PacketSession {
+    dns: Arc<Mutex<dns::Dns>>,
+}
+
+impl PacketSession {
+    pub async fn run<D>(
+        &mut self,
+        device: D,
+        relay: impl TcpRelay,
+        stop: CancellationToken,
+    ) -> io::Result<()>
+    where
+        D: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "TUN requires a multithreaded runtime",
-        ));
-    }
-    let mut tcp = TcpConfig::default();
-    tcp.timeout = Duration::from_secs(600);
-    tcp.options = Some(vec![TcpOptions::MaximumSegmentSize(MTU - 60)]);
-    let mut config = IpStackConfig::default();
-    config.mtu(MTU)?.with_tcp_config(tcp);
-    let dns = Arc::new(Mutex::new(dns::Dns::default()));
-    let failure = Arc::new(OnceLock::new());
-    let device = packets::Device::new(device, engine, dns.clone(), stop.clone(), failure.clone());
-    let mut stack = IpStack::new(config, device);
-    let mut sessions = JoinSet::new();
-    let result = loop {
-        tokio::select! {
-            biased;
-            _ = stop.cancelled() => break Ok(()),
-            result = sessions.join_next(), if !sessions.is_empty() => {
-                if let Some(Err(error)) = result {
-                    break Err(io::Error::other(error));
-                }
-            }
-            stream = stack.accept() => {
-                let stream = match stream {
-                    Ok(stream) => stream,
-                    Err(error) => break Err(error.into()),
-                };
-                if sessions.len() < 512 {
-                    sessions.spawn(forward(stream, engine, dns.clone()));
-                }
-            }
-        }
-    };
-    sessions.abort_all();
-    while let Some(result) = sessions.join_next().await {
-        if let Err(error) = result
-            && !error.is_cancelled()
+        if tokio::runtime::Handle::current().runtime_flavor()
+            != tokio::runtime::RuntimeFlavor::MultiThread
         {
-            return Err(io::Error::other(error));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "TUN requires a multithreaded runtime",
+            ));
         }
-    }
-    match failure.get() {
-        Some(kind) => Err((*kind).into()),
-        None => result,
+        let mut tcp = TcpConfig::default();
+        tcp.timeout = Duration::from_secs(600);
+        tcp.options = Some(vec![TcpOptions::MaximumSegmentSize(MTU - 60)]);
+        let mut config = IpStackConfig::default();
+        config.mtu(MTU)?.with_tcp_config(tcp);
+        let dns = &self.dns;
+        let failure = Arc::new(OnceLock::new());
+        let device = packets::Device::new(
+            device,
+            relay.clone().udp(),
+            dns.clone(),
+            stop.clone(),
+            failure.clone(),
+        );
+        let mut stack = IpStack::new(config, device);
+        let mut sessions = JoinSet::new();
+        let result = loop {
+            tokio::select! {
+                biased;
+                _ = stop.cancelled() => break Ok(()),
+                result = sessions.join_next(), if !sessions.is_empty() => {
+                    if let Some(Err(error)) = result {
+                        break Err(io::Error::other(error));
+                    }
+                }
+                stream = stack.accept() => {
+                    let stream = match stream {
+                        Ok(stream) => stream,
+                        Err(error) => break Err(error.into()),
+                    };
+                    if sessions.len() < 512 {
+                        sessions.spawn(forward(stream, relay.clone(), dns.clone()));
+                    }
+                }
+            }
+        };
+        sessions.abort_all();
+        while let Some(result) = sessions.join_next().await {
+            if let Err(error) = result
+                && !error.is_cancelled()
+            {
+                return Err(io::Error::other(error));
+            }
+        }
+        match failure.get() {
+            Some(kind) => Err((*kind).into()),
+            None => result,
+        }
     }
 }
 
 async fn forward(
     stream: IpStackStream,
-    engine: Engine,
+    relay: impl TcpRelay,
     dns: Arc<Mutex<dns::Dns>>,
 ) -> io::Result<()> {
     match stream {
         IpStackStream::Tcp(tcp) if tcp.peer_addr().port() == 53 => {
             serve_tcp_dns(tcp, &dns).await?;
         }
-        IpStackStream::Tcp(mut tcp) => {
+        IpStackStream::Tcp(tcp) => {
             let remote = tcp.peer_addr();
             let domain = dns.lock().unwrap().lookup(remote.ip())?;
-            let mut core = engine
-                .open(Header {
-                    local: tcp.local_addr(),
-                    remote,
-                    udp: false,
-                    domain,
-                })
-                .await?;
-            copy_bidirectional(&mut tcp, &mut core).await?;
+            let header = Header {
+                local: tcp.local_addr(),
+                remote,
+                udp: false,
+                domain,
+            };
+            relay.relay(header, tcp).await?;
         }
         _ => {}
     }

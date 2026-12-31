@@ -1,0 +1,17 @@
+<resources>
+    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">@color/fw_accent</item>
+        <item name="android:alertDialogTheme">@style/FastwayDialog</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+    <style name="FastwayDialog" parent="android:style/ThemeOverlay.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/dialog_surface</item>
+        <item name="android:colorAccent">@color/fw_accent</item>
+        <item name="android:textColorPrimary">@color/fw_text_primary</item>
+        <item name="android:textColorSecondary">@color/fw_text_secondary</item>
+    </style>
+</resources>

@@ -4,11 +4,18 @@
 
 | Artifact | Check before distribution |
 | --- | --- |
+| Android APK | Check `assets/LICENSE`, `assets/THIRD-PARTY.txt` and the bundled rule data in the final archive. |
 | macOS app or installer | Inspect `Contents/Resources/ThirdParty.txt` in the packaged app and verify the bundled geographic data. |
 | Linux core | Generate the core notices for the binary's target triple. Include any separately supplied data licenses. |
 | Linux gateway | Generate gateway notices from the Server lockfile. The administration CLI ships in the same binary. |
 
 Use the [notice generator](scripts/distribution-notices.py) for the full dependency inventory. The table below highlights components with additional context. Mihomo is a separate reference executable supplied by the tester. Fastway does not bundle it.
+
+## Android build inputs
+
+The [Android build](Android/build-native.sh) links Core with the mobile feature and the Tunnel packet worker into `libfastway_android.so`. Use the [Android lockfile](Android/native/Cargo.lock) for the JNI and networking dependency graph. The standalone Linux inventory does not describe this binary.
+
+The Gradle wrapper pins its distribution checksum in [gradle-wrapper.properties](Android/gradle/wrapper/gradle-wrapper.properties). Keep the wrapper notices with its scripts. Verify the APK contents separately from the Gradle download.
 
 ## External OpenConnect executable
 
@@ -42,6 +49,7 @@ For protocol comparison and separate loopback tests we used the [early](https://
 
 ```sh
 mkdir -p .build
+python3 -B scripts/distribution-notices.py --android --target aarch64-linux-android --output .build/android-notices.txt
 python3 -B scripts/distribution-notices.py --output .build/app-notices.txt
 python3 -B scripts/distribution-notices.py --core --target aarch64-unknown-linux-musl --output .build/core-notices.txt
 python3 -B scripts/distribution-notices.py --gateway --target x86_64-unknown-linux-gnu --output .build/gateway-notices.txt

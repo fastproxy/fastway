@@ -435,6 +435,15 @@ impl State {
     }
 
     pub async fn probe(&self, group: &str, node: &str) -> Result<Option<u64>> {
+        self.probe_node(group, node, None).await
+    }
+
+    pub(crate) async fn probe_node(
+        &self,
+        group: &str,
+        node: &str,
+        id: Option<u64>,
+    ) -> Result<Option<u64>> {
         let key = {
             let catalog = self.catalog.read().unwrap();
             let group = catalog.groups.get(group).context("unknown group")?;
@@ -443,6 +452,7 @@ impl State {
                 .iter()
                 .find(|m| m.label == node)
                 .and_then(|m| m.probe.clone())
+                .filter(|key| id.is_none_or(|expected| expected == key.entry))
                 .context("unknown or unsupported node")?
         };
         Ok(self.probe_one(key).await)

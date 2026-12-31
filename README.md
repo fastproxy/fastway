@@ -4,15 +4,24 @@
 
 English · [简体中文](README.zh-CN.md) · [User guide](docs/guide.md) · [Private gateway](deploy/private-proxy.en.md) · [Benchmarks](docs/benchmarks.md)
 
-Fastway is a native macOS client for subscriptions, self-hosted gateways and company VPN access. Its Rust core also runs as a standalone proxy on Linux. You can keep internal services on an approved VPN while other connections follow your usual rules.
+Fastway runs the same Rust forwarding core on Android, macOS and Linux. On Android, the VPN service runs on your phone. You can use a subscription without a Mac, a separate proxy process or a server of your own.
 
-| I want to… | Start here |
-| --- | --- |
-| Import nodes without choosing a format | [Connect on macOS](#start-on-macos) |
-| Keep work domains on an approved VPN | [Configure OpenConnect](#connect-to-a-company-vpn) |
-| Balance several subscriptions or gateways | [Choose a policy](#who-receives-a-connection) |
-| Run my own server | [Pair a Linux gateway](#run-a-private-gateway) |
-| Compare failure behavior and latency | [Read the measurements](#performance-under-load) |
+| Device | Start here | Traffic entry point |
+| --- | --- | --- |
+| Android 13+ on ARM64 | [Build the APK](Android/README.md#build) · [Connect](#start-on-android) | Android VPN with per-app selection |
+| macOS 13+ | [AppKit client](#start-on-macos) | System proxy or TUN, plus optional [company VPN](#connect-to-a-company-vpn) |
+| Apple silicon, macOS 27 | [SwiftUI preview](#swiftui-client-preview) | Desktop or menu bar mode |
+| Linux | [Standalone core](deploy/linux.md) · [Private gateway](deploy/private-proxy.en.md) | Local HTTP and SOCKS proxy or a paired server |
+
+## Start on Android
+
+1. Install a signed ARM64 build on a test phone. [Build instructions](Android/README.md#build) cover the debug APK and the unsigned release output.
+2. Tap **添加订阅** and save a trusted HTTPS URL. Fastway fetches nodes immediately. For a local YAML or JSON file, tap **导入配置** and review the preview before replacing the profile.
+3. In **设置 → 应用分流**, choose which apps enter the VPN. Tap **连接** and approve the system prompt. Check the selected node under **节点** and inspect a new connection under **流量**.
+
+The default covers all apps except Fastway. Excluded apps and provider refreshes use the device network. [Check DNS, recovery and URL visibility](Android/README.md#profiles-and-traffic-scope).
+
+For a server you operate, disconnect and [pair the phone](Android/README.md#private-gateway) separately. This mode forwards TCP to public IPv4 destinations on ports 80 and 443. Use a compatible subscription or imported profile for application UDP.
 
 ## Start on macOS
 
@@ -38,11 +47,13 @@ A new client in [`Client/`](docs/macos-client.zh-CN.md) needs macOS 27 on Apple 
 open Client/.build/xcode/Build/Products/Release/Fastway.app
 ```
 
-Both clients share one profile directory. Only one can connect at a time. The preview blocks access to saved company destinations while the company VPN is offline. Use the AppKit client to configure and sign in to the company VPN.
+The two Mac clients share one profile directory. Only one can connect at a time. The preview blocks access to saved company destinations while the company VPN is offline. Use the AppKit client to configure and sign in to the company VPN.
 
 Debug and Release both use the real core. Sample data is confined to tests. Release builds fetch and verify pinned GeoIP and GeoSite files when the local cache is empty. For loopback testing with a separate profile and no system proxy changes, use the [isolated Debug setup](docs/macos-client.zh-CN.md#71-启动和本地验证).
 
 ## Connect to a company VPN
+
+These steps use the macOS AppKit client. Android does not include OpenConnect.
 
 Use this with an IT-approved Cisco AnyConnect SSL VPN that permits split tunneling. Install OpenConnect separately. While Fastway is disconnected, press **⌘7** and save the gateway, certificates and approved destinations. Connect the system proxy or TUN, then sign in under **公司 VPN**.
 
@@ -80,13 +91,15 @@ Check **节点** for application UDP support. QUIC to a node alone does not esta
 
 ## Run a private gateway
 
+The server can serve different client capabilities. The following transport and UDP controls apply to the Mac. [Android pairing](Android/README.md#private-gateway) has a narrower destination policy.
+
 - [Pair a device](deploy/private-proxy.en.md#first-deployment) with `fastway-server`. The generated H2 profile reuses TLS 1.3 connections with mutual authentication. A private node without `network` uses HTTP/1.1.
 - [Preview one Linux service with several workers](deploy/private-proxy.en.md#run-one-service-with-multiple-workers). Management runs locally or over SSH. For [application UDP](deploy/private-proxy.en.md#forward-app-udp), enable `udp: true` on the node and allow destination ports on the gateway.
 - For a single paired H2 node, [compare transports](docs/guide.md#compare-private-transports) or [pair native WireGuard](deploy/wireguard-mac/README.md). The dedicated [`fwp-wg` and `fwp-h3` profiles](deploy/privacy.en.md) use separate listeners and stop on private path failure. Keep the `fwp-wg` backend off the public network.
 
 ## Performance under load
 
-The results below cover local proxy and paired gateway workloads. They do not measure company VPN throughput. Check which peers received a destination along with the time and failure count.
+The results below cover local proxy and paired gateway workloads. They do not measure Android or company VPN throughput. Check which peers received a destination along with the time and failure count.
 
 [When probes passed but CONNECT failed](docs/benchmarks.md#when-probes-pass-but-real-connections-fail), `adaptive` failed twice and sent the remaining 22 requests only to the backup. `url-test` completed all 24 requests and disclosed each destination to both nodes.
 

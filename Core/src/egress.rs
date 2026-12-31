@@ -81,10 +81,51 @@ pub fn initial() -> Result<Egress> {
     configure(network)
 }
 
+#[cfg(feature = "mobile")]
+pub(crate) fn mobile_source(url: &url::Url) -> bool {
+    url.username().is_empty()
+        && url.password().is_none()
+        && (url.scheme() == "https"
+            || (url.scheme() == "http"
+                && match url.host() {
+                    Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                    Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                    _ => false,
+                }))
+}
+
+fn subscription_client() -> reqwest::ClientBuilder {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(12));
+    #[cfg(feature = "mobile")]
+    {
+        // Subscription addresses may carry tokens. Never forward them in Referer.
+        client
+            .referer(false)
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() > 5
+                    || !mobile_source(attempt.url())
+                    || (attempt.url().scheme() == "http"
+                        && attempt
+                            .previous()
+                            .iter()
+                            .any(|from| from.scheme() == "https"))
+                {
+                    attempt.error("subscription redirect rejected")
+                } else {
+                    attempt.follow()
+                }
+            }))
+    }
+    #[cfg(not(feature = "mobile"))]
+    client.redirect(reqwest::redirect::Policy::limited(5))
+}
+
 pub fn configure(network: Option<PhysicalNetwork>) -> Result<Egress> {
     let mut dialer = TransportDialer::system()?;
     let mut dns: Arc<dyn DnsResolver> = Arc::new(SystemDnsResolver);
-    let mut http = reqwest::Client::builder();
+    let mut http = subscription_client();
     let interface = network.as_ref().map(|net| net.interface.clone());
     if let Some(PhysicalNetwork {
         interface: iface,
@@ -125,10 +166,6 @@ pub fn configure(network: Option<PhysicalNetwork>) -> Result<Egress> {
         interface,
         dialer: Arc::new(dialer),
         resolver: cache,
-        client: http
-            .no_proxy()
-            .timeout(Duration::from_secs(12))
-            .redirect(reqwest::redirect::Policy::limited(5))
-            .build()?,
+        client: http.build()?,
     })
 }

@@ -121,6 +121,8 @@ mod hysteria;
 mod hysteria2;
 mod mieru;
 mod mtls;
+#[cfg(feature = "mobile")]
+pub(crate) use mtls::paired::PairedTls;
 mod naive;
 #[path = "../../Shared/private_ss.rs"]
 mod private_ss;

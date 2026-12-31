@@ -110,10 +110,10 @@ fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PrivateSelection {
-    mode: String,
+pub(crate) struct PrivateSelection {
+    pub(crate) mode: String,
     #[serde(default, deserialize_with = "present")]
-    protocol: Option<String>,
+    pub(crate) protocol: Option<String>,
 }
 
 async fn select_private(
@@ -131,13 +131,13 @@ async fn select_private(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PrivateComparison {
+pub(crate) struct PrivateComparison {
     #[serde(default, deserialize_with = "present")]
     protocols: Option<Vec<String>>,
 }
 
 impl PrivateComparison {
-    fn transports(self, wireguard: bool) -> Option<Vec<Transport>> {
+    pub(crate) fn transports(self, wireguard: bool) -> Option<Vec<Transport>> {
         let enabled = |transport: &Transport| wireguard || *transport != Transport::WireGuard;
         let Some(ids) = self.protocols else {
             return Some(Transport::ALL.iter().copied().filter(enabled).collect());

@@ -1,0 +1,21 @@
+<resources>
+    <color name="fw_accent">#C42307</color>
+    <color name="fw_accent_fill">#E02B0C</color>
+    <color name="fw_text_primary">#07080A</color>
+    <color name="fw_text_secondary">#515860</color>
+    <color name="fw_text_on_accent">#FFFFFF</color>
+    <color name="fw_status_success">#187536</color>
+    <color name="fw_status_processing">#B83C08</color>
+    <color name="fw_status_error">#A8093F</color>
+    <color name="fw_status_inactive">#5F666F</color>
+    <color name="fw_stage_top">#FFFFFF</color>
+    <color name="fw_system_navigation">#202127</color>
+    <color name="fw_stage_bottom">#E6EBEF</color>
+    <color name="fw_stage_plane">#DCE2E7</color>
+    <color name="fw_stage_bar">#C6CDD4</color>
+    <color name="fw_stage_tile">#FFFFFF</color>
+    <color name="fw_data_series">#FF310F</color>
+    <color name="fw_separator">#DCE2E7</color>
+    <color name="fw_control">#7A818A</color>
+    <color name="fw_selection">#FCE9E4</color>
+</resources>

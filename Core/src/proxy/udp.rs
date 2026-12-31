@@ -179,8 +179,8 @@ pub(super) async fn associate(
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
-pub(super) async fn tunnel(
+#[cfg(any(target_os = "macos", feature = "mobile"))]
+pub(crate) async fn tunnel(
     stream: tokio::net::UnixStream,
     state: &State,
     source: Source,
@@ -200,7 +200,7 @@ pub(super) async fn tunnel(
 
 enum Input {
     Socks(mpsc::Receiver<Bytes>, Arc<OnceLock<CancellationToken>>),
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", feature = "mobile"))]
     Tun(tokio::net::unix::OwnedReadHalf),
 }
 
@@ -210,7 +210,7 @@ enum Output {
         from: SocketAddr,
         reply: Vec<u8>,
     },
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", feature = "mobile"))]
     Tun(tokio::net::unix::OwnedWriteHalf),
 }
 
@@ -220,7 +220,7 @@ impl Input {
             Self::Socks(_, policy) => {
                 policy.get_or_init(|| token.clone());
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", feature = "mobile"))]
             Self::Tun(_) => {}
         }
     }
@@ -228,7 +228,7 @@ impl Input {
     async fn receive(&mut self) -> Result<Option<Bytes>> {
         match self {
             Self::Socks(queue, _) => Ok(queue.recv().await),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", feature = "mobile"))]
             Self::Tun(stream) => {
                 let size = usize::from(stream.read_u16().await?);
                 ensure!(size <= MAX_DATAGRAM, "overlong UDP packet");
@@ -259,7 +259,7 @@ impl Output {
                 );
                 reply.truncate(header_len);
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", feature = "mobile"))]
             Self::Tun(stream) => {
                 if data.len() > MAX_DATAGRAM {
                     return Ok(false);

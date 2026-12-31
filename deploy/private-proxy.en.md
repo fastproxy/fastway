@@ -25,6 +25,12 @@ Preview the intended flags with `fastway-server plan --unified --workers 2 --jso
 - The generated profile sets `x-fastway-preconnect: true`. After a real reply, Fastway can prepare one spare connection per host for `chatgpt.com`, `api.openai.com`, and `openai.com` on port 443. Each connection uses mutual TLS. The client sends no early page request. Unused spares expire after six seconds. After two unused spares for one host, Fastway pauses refills for that host. A predictable request interval allows one delayed refill. Two replies within six seconds can restart refills. A usable spare resets the expiry count when a request takes it. Set this field to `false` to disable spares while keeping H2 reuse. A spare sends another CONNECT for the same site even if you never return.
 - Private keys are stored in restricted files. Processes running under your account and administrators may be able to read them. Other local processes can use the running loopback proxy. The YAML file alone cannot connect a new device. Keep identity directories out of repositories, reports, and subscription providers.
 
+## Pair an Android phone
+
+Start with a new listener and the [phone pairing screen](../Android/README.md#private-gateway). The phone generates its own key. In step 2 below, use the exported `client.csr` in place of the desktop request. Never provision the phone with another client's key.
+
+After issuance, return only `pair/client/client.crt` and `pair/client/server-ca.crt`. Enter the same IPv4 address and primary port on the phone. Test a public IPv4 web destination over TCP 443. The phone's private mode blocks LAN, IPv6, application UDP and other TCP ports. Selecting a QUIC transport does not change that policy. The multi-gateway profile and standby instructions below apply to desktop clients.
+
 ## First deployment
 
 The commands below install a unified service. For HTTPS only, omit `--unified --workers 2` from preflight, validation and installation. Stop if any step fails. Keep an existing gateway running until you have reviewed the [migration procedure](#move-an-existing-gateway).

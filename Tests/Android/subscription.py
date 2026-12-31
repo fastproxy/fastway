@@ -1,0 +1,155 @@
+"""Exercise a test APK on a fresh, unlocked English AOSP ARM64 phone emulator.
+
+Set ANDROID_HOME. Run from the repository root, for example
+python3 -B Tests/Android/subscription.py --serial emulator-5554 \
+    --apk Android/app/build/outputs/apk/debug/app-debug.apk
+
+Use a disposable, isolated AVD. The test approves the system VPN and notification
+dialogs, routes device traffic through test peers, and uninstalls its app on exit.
+"""
+
+import argparse
+from contextlib import ExitStack
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import socket
+from socketserver import BaseRequestHandler, StreamRequestHandler, ThreadingTCPServer, UDPServer
+import struct
+import threading
+
+from emulator import DOMAIN, LOCAL, Emulator, serve
+
+HOST = "10.0.2.2"  # Android Emulator alias for the host's loopback interface.
+IP = "192.0.2.1"
+
+
+class Fixture(BaseHTTPRequestHandler):
+    timeout = 5
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if not self.server.subscription or self.path != "/x":
+            self.send_error(404)
+            return
+        nodes = self.server.nodes
+        if not nodes:
+            self.server.bad_refresh.set()
+        body = json.dumps({"proxies": nodes}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/yaml")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Subscription-Userinfo", "upload=3000000000; download=14500000000; total=100000000000")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_CONNECT(self):
+        if self.server.subscription or self.path not in (f"{DOMAIN}:443", f"{IP}:443"):
+            self.send_error(502)
+            return
+        self.server.calls.append((self.server.node, self.path))
+        self.send_response_only(200)
+        self.end_headers()
+        if self.rfile.readline(32) == b"fixture\n":
+            self.wfile.write(f"{self.server.node} {self.path}\n".encode())
+
+
+class Associate(StreamRequestHandler):
+    timeout = 20
+
+    def handle(self):
+        if self.rfile.read(3) != b"\x05\x01\x00":
+            return
+        self.wfile.write(b"\x05\x00")
+        hello = self.rfile.read(4)
+        if hello[:3] != b"\x05\x03\x00" or hello[3:] not in (b"\x01", b"\x04"):
+            return
+        self.rfile.read(6 if hello[3] == 1 else 18)
+        self.wfile.write(b"\x05\x00\x00\x01" + socket.inet_aton(HOST) + struct.pack("!H", self.server.udp))
+        self.rfile.read(1)  # Lifetime of the SOCKS5 UDP association.
+
+
+class Datagram(BaseRequestHandler):
+    def handle(self):
+        data, sock = self.request
+        header = b"\0\0\0\x01" + socket.inet_aton(IP) + struct.pack("!H", 5010)
+        if data == header + b"fixture\n":
+            sock.sendto(header + b"UDP received\n", self.client_address)
+
+
+def exercise(device, stack):
+    calls = []
+    nodes = []
+    for name in ("Alpha", "Bravo"):
+        peer = serve(stack, ThreadingHTTPServer, Fixture, subscription=False, node=name, calls=calls)
+        nodes.append(dict(name=name, type="http", server=LOCAL, port=device.reverse(stack, peer)))
+    source = serve(stack, ThreadingHTTPServer, Fixture, subscription=True, nodes=nodes, bad_refresh=threading.Event())
+    port = device.reverse(stack, source)
+    device.install(stack)
+    device.tap("添加订阅")
+    device.tap("订阅地址", password=True)
+    device.shell(f"input text http://{LOCAL}:{port}/x")
+    device.tap("保存")
+    device.find("订阅已保存")
+    device.tap("设置")
+    device.find(r"剩余 82\.50 GB")
+    print("Subscription and quota loaded", flush=True)
+
+    device.tap("概览")
+    device.connect_first_time()
+    device.tap("节点")
+    device.tap("Alpha")
+    device.tap("固定此节点")
+    device.find(r".*已固定\s+Alpha.*")
+
+    expected = []
+
+    def tcp(node, target):
+        expected.append((node, f"{target}:443"))
+        device.send(target, f"{node} {target}:443")
+        if calls != expected:
+            raise AssertionError(f"Unexpected CONNECT recipients {calls}, expected {expected}")
+        print(f"{target} via {node}", flush=True)
+
+    tcp("Alpha", DOMAIN)
+    tcp("Alpha", IP)
+    device.tap("Bravo")
+    device.tap("选择并记住")
+    device.find(r".*已记住\s+Bravo.*")
+    tcp("Bravo", DOMAIN)
+    device.disconnect()
+    device.tap("连接")
+    device.find("断开")
+    tcp("Bravo", IP)
+
+    source.nodes = []
+    device.tap("设置")
+    device.tap("立即刷新")
+    device.find("无法更新订阅。.*")
+    if not source.bad_refresh.is_set():
+        raise AssertionError("Refresh did not request the invalid subscription")
+    tcp("Bravo", DOMAIN)
+
+    relay = serve(stack, UDPServer, Datagram)
+    control = serve(stack, ThreadingTCPServer, Associate, udp=relay.server_address[1], daemon_threads=True)
+    source.nodes = nodes + [dict(name="Charlie", type="socks5", server=HOST, port=control.server_address[1], udp=True)]
+    device.tap("立即刷新")
+    device.find(".+ 已刷新")
+    device.tap("节点")
+    device.tap("Charlie")
+    device.tap("固定此节点")
+    device.find(r".*已固定\s+Charlie.*")
+    device.send(IP, "UDP received", udp=True)
+    device.disconnect()
+    print("SOCKS5 UDP returned and TUN removed", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--serial", required=True)
+    parser.add_argument("--apk", type=Path, required=True)
+    args = parser.parse_args()
+    with ExitStack() as cleanup:
+        exercise(Emulator(args.serial, args.apk), cleanup)

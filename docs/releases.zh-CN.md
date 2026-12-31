@@ -4,7 +4,14 @@
 
 各平台的客户端通过 Git tag 独立发布。每次发布生成一个 GitHub Release，并附带包含全部平台的 `latest.json`。应用读取该文件判断是否有新版本。
 
-目前已接入 macOS（SwiftUI 客户端）。
+目前只有 macOS SwiftUI 客户端接入这套发布流程。推送 Android 代码会触发构建检查，不会自动发布 APK，也不会更新手机上的应用。
+
+| 产物 | 版本来源 | 发布前检查 |
+| --- | --- | --- |
+| macOS SwiftUI 磁盘映像 | `macos-*` 标签 | 退出旧版后再安装，核对清单和校验文件 |
+| Android ARM64 APK | [Gradle 配置](../Android/app/build.gradle) 中的 `versionName` 和 `versionCode` | [核对 APK 内容和对齐](../Android/README.md#build)，再使用独立保管的发布密钥签名 |
+
+调试包使用调试签名，发布构建默认生成未签名 APK。两者均不应作为已签名的正式更新上传。私钥、口令、设备标识和本地 SDK 配置不进入仓库。后续若接入 Android 自动发布，还需按第 7 节接入发布清单。
 
 ## 2. 组成
 

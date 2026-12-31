@@ -11,6 +11,8 @@ use crate::config::{CompiledProfile, MAX_PROFILE, Profile, checked_url, parse_ya
 
 mod formats;
 
+pub(crate) const NEW_PROFILE: &str = "x-fastway-optimized: true";
+
 pub enum Edit {
     Set(u64),
     Add(u64),
@@ -25,7 +27,7 @@ pub fn edit(path: &Path, edit: Edit, selected: Option<&str>) -> Result<()> {
     );
     let fresh = !path.try_exists()?;
     let data = if fresh {
-        b"x-fastway-optimized: true".to_vec()
+        NEW_PROFILE.as_bytes().to_vec()
     } else {
         let metadata = std::fs::metadata(path)?;
         ensure!(metadata.is_file(), "expected a regular configuration file");
@@ -36,20 +38,41 @@ pub fn edit(path: &Path, edit: Edit, selected: Option<&str>) -> Result<()> {
         std::fs::read(path)?
     };
     let profile: Profile = parse_yaml(&data)?;
-    let mut document: Mapping = parse_yaml(&data)?;
+    let result = edited(
+        &data,
+        &profile,
+        fresh,
+        edit,
+        selected,
+        std::io::stdin().lock(),
+    )?;
+    CompiledProfile::parse(result.as_bytes())?;
+    std::io::stdout().lock().write_all(result.as_bytes())?;
+    Ok(())
+}
+
+pub(crate) fn edited(
+    data: &[u8],
+    profile: &Profile,
+    fresh: bool,
+    edit: Edit,
+    selected: Option<&str>,
+    input: impl Read,
+) -> Result<String> {
+    let mut document: Mapping = parse_yaml(data)?;
     match edit {
         Edit::AutoPolicy(policy) => {
             ensure!(
                 matches!(policy.as_str(), "adaptive" | "url-test")
-                    && auto_policy(&profile).is_some(),
+                    && auto_policy(profile).is_some(),
                 "cannot switch this policy. Import a revised YAML profile"
             );
-            ensure_auto_group(&mut document, &profile);
+            ensure_auto_group(&mut document, profile);
             group_mapping(&mut document, "AUTO")?.insert("type".into(), policy.into());
         }
         Edit::Remove(name) => {
             ensure!(
-                can_remove(&profile) && profile.proxy_providers.contains_key(&name),
+                can_remove(profile) && profile.proxy_providers.contains_key(&name),
                 "cannot remove this source safely. Import a revised YAML profile"
             );
             mapping_field(&mut document, "proxy-providers")?.remove(&name);
@@ -63,24 +86,25 @@ pub fn edit(path: &Path, edit: Edit, selected: Option<&str>) -> Result<()> {
                 (1..=1440).contains(&minutes),
                 "refresh interval must be 1–1440 minutes"
             );
-            let mut input = String::new();
-            std::io::stdin()
-                .lock()
-                .take(8193)
-                .read_to_string(&mut input)?;
-            ensure!(input.len() <= 8192, "subscription address is too long");
-            let address = (!input.trim().is_empty())
-                .then(|| checked_url(input.trim()))
+            let mut address_text = String::new();
+            input.take(8193).read_to_string(&mut address_text)?;
+            ensure!(
+                address_text.len() <= 8192,
+                "subscription address is too long"
+            );
+            let input = address_text.trim();
+            let address = (!input.is_empty())
+                .then(|| checked_url(input))
                 .transpose()?;
             let target = match edit {
                 Edit::Add(_) => None,
-                _ => edit_target(&profile, selected, address.as_ref())?,
+                _ => edit_target(profile, selected, address.as_ref())?,
             };
             let name = if let Some(name) = target {
                 name.to_owned()
             } else {
                 ensure!(address.is_some(), "provide a subscription address");
-                append_source(&mut document, &profile, fresh)?
+                append_source(&mut document, profile, fresh)?
             };
             let providers = mapping_field(&mut document, "proxy-providers")?;
             let provider = mapping_field(providers, &name)?;
@@ -103,10 +127,7 @@ pub fn edit(path: &Path, edit: Edit, selected: Option<&str>) -> Result<()> {
             }
         }
     }
-    let result = serde_yaml::to_string(&document)?;
-    CompiledProfile::parse(result.as_bytes())?;
-    std::io::stdout().lock().write_all(result.as_bytes())?;
-    Ok(())
+    Ok(serde_yaml::to_string(&document)?)
 }
 
 fn edit_target<'a>(
@@ -224,7 +245,7 @@ fn auto_policy(profile: &Profile) -> Option<&str> {
     matches!(kind, "url-test" | "adaptive").then_some(kind)
 }
 
-fn simple_auto(profile: &Profile) -> bool {
+pub(crate) fn simple_auto(profile: &Profile) -> bool {
     profile.proxies.is_empty()
         && !profile.proxy_providers.is_empty()
         && profile
@@ -279,19 +300,39 @@ fn mapping_field<'a>(source: &'a mut Mapping, name: &str) -> Result<&'a mut Mapp
         .context("invalid provider settings")
 }
 
-pub fn settings(path: &Path) -> Result<()> {
-    use serde::Serialize;
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Settings<'a> {
+    pub name: &'a str,
+    pub address: &'a Url,
+    pub refresh_minutes: u64,
+    pub add_group: Option<&'a str>,
+    pub can_remove: bool,
+    pub auto_policy: Option<&'a str>,
+}
 
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Settings<'a> {
-        name: &'a str,
-        address: &'a str,
-        refresh_minutes: u64,
-        add_group: Option<&'a str>,
-        can_remove: bool,
-        auto_policy: Option<&'a str>,
-    }
+pub(crate) fn subscriptions(profile: &Profile) -> Vec<Settings<'_>> {
+    let add_group = add_group(profile);
+    let can_remove = can_remove(profile);
+    let auto_policy = auto_policy(profile);
+    profile
+        .proxy_providers
+        .iter()
+        .filter_map(|(name, provider)| {
+            let address = provider.url.as_ref()?;
+            (provider.kind == "http").then(|| Settings {
+                name,
+                address,
+                refresh_minutes: provider.interval().as_secs() / 60,
+                add_group,
+                can_remove,
+                auto_policy,
+            })
+        })
+        .collect()
+}
+
+pub fn settings(path: &Path) -> Result<()> {
     let output = std::io::stdout().lock();
     if !path.is_file() {
         serde_json::to_writer(output, &[] as &[Settings<'_>])?;
@@ -302,24 +343,6 @@ pub fn settings(path: &Path) -> Result<()> {
         "configuration is too large"
     );
     let profile: Profile = parse_yaml(&std::fs::read(path)?)?;
-    let add_group = add_group(&profile);
-    let can_remove = can_remove(&profile);
-    let auto_policy = auto_policy(&profile);
-    let items: Vec<_> = profile
-        .proxy_providers
-        .iter()
-        .filter_map(|(name, provider)| {
-            let address = provider.url.as_ref()?;
-            (provider.kind == "http").then(|| Settings {
-                name,
-                address: address.as_str(),
-                refresh_minutes: provider.interval().as_secs() / 60,
-                add_group,
-                can_remove,
-                auto_policy,
-            })
-        })
-        .collect();
-    serde_json::to_writer(output, &items)?;
+    serde_json::to_writer(output, &subscriptions(&profile))?;
     Ok(())
 }

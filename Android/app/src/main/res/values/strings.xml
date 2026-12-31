@@ -1,0 +1,23 @@
+<resources>
+    <string name="mutual_tls">双向 TLS 1.3</string>
+    <string name="last_failed">上次转发请求失败</string>
+    <string name="last_success">上次转发请求成功</string>
+    <string name="awaiting_traffic">等待转发请求</string>
+    <string name="gateway_quality">近期成功 %1$d/%2$d%3$s</string>
+    <string name="pick">选择 %1$s</string>
+    <string name="replace">更换 %1$s</string>
+    <string name="live_speed">↓ 下载 %1$s　 ↑ 上传 %2$s</string>
+    <string name="apps_selected">已选 %1$d 项 · %2$s</string>
+    <string name="app_coverage">"系统 VPN  ·  %1$s"</string>
+    <string name="up_rate">"↓ 下载     ↑ 上传 %1$s"</string>
+    <string name="transport_selection">"新连接   ·   %1$s"</string>
+    <string name="transport_negotiated">"%1$s最近协商   %2$s"</string>
+    <string name="transport_effect">%1$s切换仅对本次会话的新连接生效。</string>
+    <string name="transport_test">测速经私人网关访问 speed.cloudflare.com，每项约 1.25 MiB。%1$s</string>
+    <string name="sort_by">"%1$s   ▾"</string>
+    <string name="checked_rule">"✓  %1$s"</string>
+    <string name="rule_action">"#%1$d   %2$s   →   %3$s"</string>
+    <string name="state_changed">配置或 VPN 状态已改变，请取消后重新打开。</string>
+    <string name="active_connections">活动连接 · %1$s</string>
+    <string name="flow_totals">"%1$s    %2$s"</string>
+</resources>

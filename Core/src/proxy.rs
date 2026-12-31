@@ -30,6 +30,8 @@ use crate::{
 };
 
 mod udp;
+#[cfg(any(target_os = "macos", feature = "mobile"))]
+pub(crate) use udp::tunnel as tun_udp;
 
 type ResponseBody = UnsyncBoxBody<Bytes, hyper::Error>;
 
@@ -198,7 +200,7 @@ async fn socks_handshake(socket: &mut TcpStream) -> Result<Command> {
 
 #[cfg(target_os = "macos")]
 pub(crate) async fn tun_flow(
-    mut stream: tokio::net::UnixStream,
+    stream: tokio::net::UnixStream,
     state: Arc<State>,
     source: Source,
     host: String,
@@ -207,9 +209,23 @@ pub(crate) async fn tun_flow(
 ) -> Result<()> {
     let destination = Destination::new(&host, source.remote.port())?;
     if udp {
-        return udp::tunnel(stream, &state, source, destination).await;
+        return tun_udp(stream, &state, source, destination).await;
     }
-    let outbound = state.connect_from(&destination, Some(source)).await?;
+    tun_tcp(stream, &state, source, destination, buffer, |_| {}).await
+}
+
+#[cfg(any(target_os = "macos", feature = "mobile"))]
+pub(crate) async fn tun_tcp(
+    mut stream: impl AsyncRead + AsyncWrite + Unpin,
+    state: &State,
+    source: Source,
+    destination: Destination,
+    buffer: usize,
+    on_dial: impl FnOnce(bool),
+) -> Result<()> {
+    let outbound = state.connect_from(&destination, Some(source)).await;
+    on_dial(outbound.is_ok());
+    let outbound = outbound?;
     let mut tracked = TrackedStream::new(outbound, &state.stats, destination);
     let cancel = tracked.cancelled();
     tokio::select! {

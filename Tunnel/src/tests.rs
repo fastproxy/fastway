@@ -527,3 +527,70 @@ async fn udp_congestion_cannot_starve_dns_or_accumulate_an_entire_burst() {
     .await
     .unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn tcp_only_relay_keeps_dns_local_and_drops_other_datagrams() {
+    #[derive(Clone)]
+    struct TcpOnly(Engine);
+    impl TcpRelay for TcpOnly {
+        async fn relay(
+            self,
+            header: Header,
+            stream: impl AsyncRead + AsyncWrite + Unpin + Send,
+        ) -> io::Result<()> {
+            self.0.relay(header, stream).await
+        }
+    }
+
+    timeout(Duration::from_secs(3), async {
+        let stub = Stub::new(12352, std::process::id() as i32);
+        let (device, mut peer) = tokio::io::duplex(4096);
+        let stop = CancellationToken::new();
+        let worker = tokio::spawn(run_packets_with(device, TcpOnly(stub.engine), stop.clone()));
+        let addr = resolve(&mut peer).await;
+        send_udp(&mut peer, addr, 443, b"blocked").await;
+        assert!(
+            timeout(Duration::from_millis(100), stub.listener.accept())
+                .await
+                .is_err()
+        );
+        assert_eq!(resolve(&mut peer).await, addr);
+        stop.cancel();
+        worker.await.unwrap().unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn restarting_the_packet_worker_preserves_cached_virtual_addresses() {
+    timeout(Duration::from_secs(4), async {
+        let stub = Stub::new(12355, std::process::id() as i32);
+        let mut session = PacketSession::default();
+        let (device, mut peer) = tokio::io::duplex(4096);
+        let stop = CancellationToken::new();
+        let (result, address) =
+            tokio::join!(session.run(device, stub.engine, stop.clone()), async {
+                let address = resolve(&mut peer).await;
+                drop(peer);
+                address
+            });
+        assert!(result.is_err());
+        let (device, mut peer) = tokio::io::duplex(4096);
+        let stop = CancellationToken::new();
+        let (result, ()) = tokio::join!(session.run(device, stub.engine, stop.clone()), async {
+            let mut other = QUERY.to_vec();
+            other[13..16].copy_from_slice(b"new");
+            send_udp(&mut peer, [198, 18, 0, 1], 53, &other).await;
+            let response = packet(&mut peer).await;
+            assert_ne!(response[response.len() - 4..], address);
+            send_udp(&mut peer, address, 443, b"cached").await;
+            let (_stream, header) = stub.accept().await;
+            assert_eq!(header.domain.as_deref(), Some("tun.example"));
+            stop.cancel();
+        });
+        result.unwrap();
+    })
+    .await
+    .unwrap();
+}

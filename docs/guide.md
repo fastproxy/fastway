@@ -2,6 +2,24 @@
 
 [Back to the README](../README.md) · [简体中文](guide.zh-CN.md) · [Private gateway](../deploy/private-proxy.en.md)
 
+## Android or Mac?
+
+| Task | Android | Mac |
+| --- | --- | --- |
+| Start forwarding | Approve the system VPN. [Select apps](../Android/README.md#profiles-and-traffic-scope) before connecting. | Choose the system proxy or TUN. |
+| Import local rules | Preview one self-contained file up to 8 MiB. Use inline rules or remote rule sets. | [Import local files and optional scripts](#local-clash-profiles). |
+| Choose a gateway | [Pair one device](../Android/README.md#private-gateway) separately from the subscription profile. | [Combine paired gateways](#route-gateways-and-subscriptions-separately) using distinct node names. |
+| Diagnose UDP | In profile mode, check the route, group and outbound. Private mode blocks app UDP. | Check [UDP eligibility](#udp-forwarding) and the configured gateway ports. |
+| Recover from an interruption | [Automatic recovery](../Android/README.md#profiles-and-traffic-scope) starts off. Revoking VPN permission can restore direct access. | Review the [TUN recovery log](#tun-recovery). |
+
+### Check a phone connection
+
+1. Compare one included app with one excluded app. Only included traffic appears in Fastway. Check **流量** for the actual route and matched rule.
+2. If a domain rule misses, check whether the app resolves names itself or uses encrypted DNS. A connection to a literal IP can match different rules.
+3. If a provider changes a pinned node, check the refresh result before clearing the cache. [Subscription management](../Android/README.md#connect-a-subscription) describes how to release a pin.
+
+### Set up the AppKit client
+
 Fastway applies your saved company targets to traffic that reaches the running core. Decide which apps use Fastway first. Then choose where each request should go.
 
 1. [Choose a local profile or subscription](#choose-a-profile).

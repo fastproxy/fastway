@@ -1,6 +1,6 @@
 # Fastway 0.3.3（构建 34）私人网关 UDP 和 SSR 验证
 
-**先区分两种 UDP 出口。** 本报告验证私人网关和公共代理，交付测试覆盖三个 Mac 安装包和四个 Linux 压缩包。私人网关要求节点和网关两端放行。现在的[公司目标](guide.zh-CN.md#命中公司目标后如何处理)使用独立隧道，不能从下表推断其 UDP 能力。
+本报告验证构建 34 的桌面私人 UDP 和公共 SSR。当前 Android 的[订阅或本地配置](../Android/README.md#导入配置与流量范围)可按节点能力转发应用 UDP。手机单独配对的网关只转发公网 IPv4 TCP 80 和 443。不要按本文的桌面设置推断手机网关也会转发 UDP。
 
 [私人网关](#私人网关) · [公共 SSR](#公共-ssr) · [逐轮数据](private-udp-benchmarks.csv) · [构建 35 回归](network-regressions.zh-CN.md)
 
