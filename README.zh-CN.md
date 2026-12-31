@@ -21,6 +21,19 @@ open dist/Fastway.app
 
 参阅[安装包、签名与离线构建](docs/guide.zh-CN.md#本机安装包)，或[独立运行内核](deploy/linux.md#build-the-standalone-core)。
 
+### SwiftUI 客户端预览
+
+[`Client/`](docs/macos-client.zh-CN.md) 中的新客户端需要搭载 Apple 芯片并运行 macOS 27 的 Mac，以及 Xcode 27、rustup 和 [XcodeGen](https://github.com/yonaskolb/XcodeGen)。界面支持英文、简体中文和繁体中文，并提供快捷指令、控制中心开关和用于设置路由模式的专注模式过滤器。系统代理和 TUN 连接尚未在真实网络中验证。可在**设置 → 网络**关闭 TUN 自动恢复及相应的[连通性检查](docs/guide.zh-CN.md#tun-自动恢复)。
+
+```sh
+./Client/scripts/build-client.sh release
+open Client/.build/xcode/Build/Products/Release/Fastway.app
+```
+
+两个客户端共用同一配置目录，同一时间只能有一个建立连接。
+
+Debug 和 Release 均使用真实内核，示例数据仅用于测试。Release 构建会在本地缓存为空时下载并校验指定版本的 GeoIP 和 GeoSite 文件。使用独立配置进行回环测试且不修改系统代理时，请按[隔离启动说明](docs/macos-client.zh-CN.md#71-启动和本地验证)运行 Debug 版。
+
 ## 哪些节点能看到目标地址？
 
 规则模式先按目标决定使用哪个组。手动固定节点后，组内优先使用该节点。

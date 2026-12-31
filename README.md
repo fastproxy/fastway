@@ -21,6 +21,19 @@ open dist/Fastway.app
 
 The interface is in Simplified Chinese. See [installation, signing and offline builds](docs/guide.md#local-installer) or [run the standalone core](deploy/linux.md#build-the-standalone-core).
 
+### SwiftUI client preview
+
+A new client in [`Client/`](docs/macos-client.zh-CN.md) needs macOS 27 on Apple silicon, Xcode 27, rustup, and [XcodeGen](https://github.com/yonaskolb/XcodeGen). It supports English, Simplified Chinese, and Traditional Chinese, along with Shortcuts, a Control Center toggle, and a Focus filter for the routing mode. System proxy and TUN connections have not been verified on a live network yet. Under **Settings → Network**, you can turn off automatic TUN recovery and its extra [connectivity checks](docs/guide.md#tun-recovery).
+
+```sh
+./Client/scripts/build-client.sh release
+open Client/.build/xcode/Build/Products/Release/Fastway.app
+```
+
+Both clients share one profile directory. Only one can connect at a time.
+
+Debug and Release both use the real core. Sample data is confined to tests. Release builds fetch and verify pinned GeoIP and GeoSite files when the local cache is empty. For loopback testing with a separate profile and no system proxy changes, use the [isolated Debug setup](docs/macos-client.zh-CN.md#71-启动和本地验证).
+
 ## Who receives a connection?
 
 Rules decide which group can handle a destination in rule mode. A manual pin overrides automatic selection within the group.

@@ -1,8 +1,8 @@
 import Foundation
 import OSLog
 
-package struct TunnelRecord: Codable {
-    package enum Event: Codable, Equatable {
+public struct TunnelRecord: Codable {
+    public enum Event: Codable, Equatable {
         case lost(reason: TunnelIssue)
         case retry(attempt: Int)
         case failed(attempt: Int, reason: TunnelIssue)
@@ -11,15 +11,15 @@ package struct TunnelRecord: Codable {
         case exhausted, disabled, cancelled, disconnected, switchedToProxy, quit, cleanupFailed
     }
 
-    package let time: Date
-    package let event: Event
+    public let time: Date
+    public let event: Event
     static let limit = 32
 }
 
 extension ProfileStore {
     fileprivate var tunnelEventsURL: URL { directory.appendingPathComponent("tun-events.json") }
 
-    package var tunnelEvents: [TunnelRecord] {
+    public var tunnelEvents: [TunnelRecord] {
         let fd = open(tunnelEventsURL.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { return [] }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -34,7 +34,7 @@ extension ProfileStore {
 }
 
 extension EngineSession {
-    package func recordTunnelEvent(_ event: TunnelRecord.Event, replacingLoss observed: TunnelIssue? = nil) {
+    public func recordTunnelEvent(_ event: TunnelRecord.Event, replacingLoss observed: TunnelIssue? = nil) {
         guard requiresCleanup else { return }
         var records = store.tunnelEvents
         var time = Date()

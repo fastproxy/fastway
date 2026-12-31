@@ -1,0 +1,66 @@
+{
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  },
+  "groups": [
+    {
+      "name": "02-Apex",
+      "layers": [
+        {
+          "name": "02-Apex",
+          "image-name": "02-Apex.svg",
+          "glass": false
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    },
+    {
+      "name": "01-Track",
+      "layers": [
+        {
+          "name": "01-Track",
+          "image-name": "01-Track.svg",
+          "glass": false
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    }
+  ],
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "srgb:0.125490,0.129412,0.152941,1",
+          "srgb:0.027451,0.031373,0.039216,1"
+        ]
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "srgb:0.066667,0.070588,0.086275,1",
+          "srgb:0.011765,0.015686,0.015686,1"
+        ]
+      }
+    }
+  ]
+}

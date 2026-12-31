@@ -11,6 +11,7 @@
 | Install a VPS · 部署网关 | [First deployment](../deploy/private-proxy.en.md#first-deployment) | [首次部署](../deploy/private-proxy.md#首次部署) |
 | Combine endpoints · 多台网关 | [Separate groups](../deploy/private-proxy.en.md#combine-paired-gateways) | [分组与配对](../deploy/private-proxy.md#组合多台网关) |
 | Use one dedicated listener · 专用监听器 | [FWP pairing](../deploy/privacy.en.md) | [固定隐私模式](../deploy/privacy.md) |
+| Try the SwiftUI client · SwiftUI 客户端 | [Preview build](../README.md#swiftui-client-preview) | [构建与验证](macos-client.zh-CN.md) |
 | Investigate a disconnect · 排查中断 | [TUN recovery](guide.md#tun-recovery) | [TUN 自动恢复](guide.zh-CN.md#tun-自动恢复) |
 
 [Linux core and packages · Linux 内核与打包](../deploy/linux.md) · [Native WireGuard · 原生 WireGuard](../deploy/wireguard-mac/README.md) · [Checks · 开发验证](../AGENTS.md) · [Third-party notices · 第三方声明](../THIRD_PARTY.md)

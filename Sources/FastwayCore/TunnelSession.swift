@@ -138,8 +138,6 @@ final class TunnelSession: TunnelTransport {
     }
 
     func verifyConnectivity(endpoints: [URL]) async throws {
-        // Publishing the DNS key precedes resolver propagation to client processes.
-        // Allow fresh HTTPS connections while macOS switches to the virtual resolver.
         var lastFailure = ""
         for delay in [0, 1, 2] {
             try await Task.sleep(for: .seconds(delay))
@@ -156,8 +154,6 @@ final class TunnelSession: TunnelTransport {
         try await TunnelService.ensureInstalled(program: program, allowInstallation: allowInstallation)
         try Task.checkCancellation()
         guard !released else { throw CancellationError() }
-        // The helper watches both the core and this EOF-bound process. Closing the
-        // writer releases utun without terminating the core or its active proxy port.
         let lease = Process()
         let input = Pipe()
         lease.executableURL = URL(fileURLWithPath: "/bin/cat")

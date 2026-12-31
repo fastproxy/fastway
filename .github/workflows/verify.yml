@@ -50,6 +50,21 @@ jobs:
           python3 -B -c 'import ssl; assert ssl.HAS_TLSv1_3'
           python3 -B -m unittest discover -s Tests/Integration -v
 
+  client:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify the signed client bundle
+        run: |
+          brew install xcodegen
+          SIGNING_IDENTITY=- ./Client/scripts/build-client.sh release
+      - name: Exercise the session layer and the core on loopback
+        working-directory: Client/Packages/FastwayKit
+        run: |
+          export FASTWAY_CORE_EXECUTABLE="$GITHUB_WORKSPACE/Client/.build/xcode/Build/Products/Release/Fastway.app/Contents/MacOS/fastway-core"
+          swift test
+
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 60

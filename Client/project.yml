@@ -1,0 +1,132 @@
+name: FastwayClient
+options:
+  deploymentTarget:
+    macOS: "27.0"
+  developmentLanguage: en
+  createIntermediateGroups: true
+  groupSortPosition: top
+packages:
+  FastwayKit:
+    path: Packages/FastwayKit
+  Fastway:
+    path: ..
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    ARCHS: arm64
+    MARKETING_VERSION: 1.0.0
+    CURRENT_PROJECT_VERSION: 1
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "-"
+    ENABLE_HARDENED_RUNTIME: true
+    ENABLE_USER_SCRIPT_SANDBOXING: false
+    SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+    SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY: true
+    SWIFT_UPCOMING_FEATURE_NONISOLATED_NONSENDING_BY_DEFAULT: true
+    SWIFT_UPCOMING_FEATURE_EXISTENTIAL_ANY: true
+    SWIFT_TREAT_WARNINGS_AS_ERRORS: true
+    SWIFT_EMIT_LOC_STRINGS: true
+  configs:
+    Release:
+      CODE_SIGN_INJECT_BASE_ENTITLEMENTS: false
+      DEPLOYMENT_POSTPROCESSING: true
+targets:
+  Fastway:
+    type: application
+    platform: macOS
+    sources:
+      - path: App
+        excludes: [Info.plist]
+      - path: Shared
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Fastway
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        LSApplicationCategoryType: public.app-category.utilities
+        NSHumanReadableCopyright: Fastway
+        NSFaceIDUsageDescription: Fastway confirms your identity before it shows a subscription address.
+    dependencies:
+      - package: FastwayKit
+      - target: FastwayControls
+        embed: true
+      - target: FastwayScript
+        embed: true
+        copy:
+          destination: executables
+      - target: FastwayRecovery
+        embed: true
+        copy:
+          destination: executables
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.aiomni.fastway.client
+        PRODUCT_MODULE_NAME: FastwayApp
+        ASSETCATALOG_COMPILER_APPICON_NAME: Fastway
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+    postBuildScripts:
+      - name: Embed Engine and Rule Resources
+        basedOnDependencyAnalysis: false
+        script: '"$SRCROOT/scripts/embed-core.sh"'
+        inputFiles:
+          - $(SRCROOT)/scripts/embed-core.sh
+          - $(SRCROOT)/../Core/target/release/fastway-core
+          - $(SRCROOT)/../Tunnel/target/release/fastway-tunnel
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(EXECUTABLE_FOLDER_PATH)/fastway-core
+          - $(TARGET_BUILD_DIR)/$(EXECUTABLE_FOLDER_PATH)/fastway-tunnel
+  FastwayControls:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: Extensions/Controls
+        excludes: [Info.plist, Controls.entitlements]
+      - path: Shared
+    info:
+      path: Extensions/Controls/Info.plist
+      properties:
+        CFBundleDisplayName: Fastway
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    dependencies:
+      - package: FastwayKit
+        product: ControlState
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.aiomni.fastway.client.controls
+        PRODUCT_MODULE_NAME: FastwayControlsExtension
+        CODE_SIGN_ENTITLEMENTS: Extensions/Controls/Controls.entitlements
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+  FastwayScript:
+    type: tool
+    platform: macOS
+    sources: [../Sources/FastwayScript]
+    dependencies:
+      - sdk: JavaScriptCore.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.aiomni.fastway.client.script
+  FastwayRecovery:
+    type: tool
+    platform: macOS
+    sources: [Tools/Recovery]
+    dependencies:
+      - package: Fastway
+        product: FastwayCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.aiomni.fastway.client.recovery
+        PRODUCT_MODULE_NAME: FastwayRecoveryTool
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+schemes:
+  Fastway:
+    build:
+      targets:
+        Fastway: all
+    run:
+      config: Debug

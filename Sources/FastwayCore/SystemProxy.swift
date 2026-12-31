@@ -94,8 +94,6 @@ final class SystemProxy {
             return !owned.contains { keys in keys.allSatisfy { Self.equal(active[$0], expected[$0]) } }
         }
 
-        // A prior commit may have succeeded without reaching configd. The
-        // marker also survives the GUI exiting between commit and apply.
         let reapply = contents["restoring"] as? Bool == true || !hasReleasedProxy()
         try edit(reapply: reapply) { preferences in
             guard let services = SCNetworkServiceCopyAll(preferences) as? [SCNetworkService] else {
@@ -131,8 +129,6 @@ final class SystemProxy {
             }
             return changed
         }
-        // configd publishes its dynamic store asynchronously. Leave the journal
-        // intact if the store cannot be read or still points at our listener.
         let deadline = ContinuousClock.now + .milliseconds(750)
         repeat {
             if hasReleasedProxy() {
@@ -168,8 +164,6 @@ final class SystemProxy {
 
     private func edit(reapply: Bool = false, _ operation: (SCPreferences) throws -> Bool) throws {
         let authorization = try authorizationReference()
-        // Acquire the right on our long-lived authorization, rather than leaving
-        // it to a fresh SCHelper session for every connect/disconnect operation.
         let status = "system.services.systemconfiguration.network".withCString { name in
             var item = AuthorizationItem(name: name, valueLength: 0, value: nil, flags: 0)
             return withUnsafeMutablePointer(to: &item) { item in

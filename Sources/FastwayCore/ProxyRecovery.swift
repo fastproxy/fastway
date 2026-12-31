@@ -2,7 +2,6 @@ import Darwin
 import Foundation
 import Security
 
-/// Outlives the GUI on a crash and restores only the journal belonging to that session.
 public enum ProxyRecovery {
     public static func run(arguments: [String]) throws {
         guard arguments.count == 2, UUID(uuidString: arguments[1]) != nil else {
@@ -10,8 +9,6 @@ public enum ProxyRecovery {
         }
         let directory = URL(fileURLWithPath: arguments[0], isDirectory: true)
         let owner = arguments[1]
-        // Transfer the session's authorization through the private inherited pipe,
-        // never through arguments, environment variables or the on-disk journal.
         var bytes = Data()
         while bytes.count < MemoryLayout<AuthorizationExternalForm>.size {
             guard let chunk = try FileHandle.standardInput.read(upToCount: MemoryLayout<AuthorizationExternalForm>.size - bytes.count),

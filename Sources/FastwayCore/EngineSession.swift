@@ -259,6 +259,10 @@ public final class EngineSession {
     }
 
     public func start() async throws -> (EngineClient, EngineSnapshot) {
+        try await start(usingTunnel: UserDefaults.standard.bool(forKey: Self.tunnelPreference))
+    }
+
+    public func start(usingTunnel: Bool) async throws -> (EngineClient, EngineSnapshot) {
         guard instanceLock == nil else { throw FastwayError.anotherInstance }
         let profile = try store.lock()
         instanceLock = profile
@@ -273,7 +277,7 @@ public final class EngineSession {
             process.executableURL = try executable()
             process.arguments = profileArguments + ["--proxy-port", "0", "--control-port", "0", "--supervised"]
             process.environment = ProcessInfo.processInfo.environment.merging(["FASTWAY_CONTROL_TOKEN": token]) { _, current in current }
-            if managesSystemProxy && UserDefaults.standard.bool(forKey: Self.tunnelPreference) {
+            if managesSystemProxy && usingTunnel {
                 let session = try makeTunnel()
                 process.environment?.merge(session.network.environment) { _, new in new }
                 tunnel = session
@@ -299,8 +303,6 @@ public final class EngineSession {
             proxyPort = ready.proxyPort
             if managesSystemProxy {
                 var reachable = false
-                // A cold subscription starts without latency history. Allow automatic
-                // selection to discover a working node, while the old network stays intact.
                 for attempt in 0..<3 {
                     try Task.checkCancellation()
                     guard process.isRunning else { throw FastwayError.engineStart("") }
@@ -330,7 +332,6 @@ public final class EngineSession {
 
     private func enableSystemProxy(port: UInt16) async throws {
         if systemProxy.needsRestore {
-            // A switch from an existing system-proxy session already owns these settings.
             guard recoveryProcess?.isRunning == true, systemProxy.isApplied(port: port) else {
                 throw FastwayError.proxyOverridden
             }
@@ -379,7 +380,7 @@ public final class EngineSession {
         if let issue = tunnel.issue { throw issue }
     }
 
-    package func confirmTunnelExit(_ observed: TunnelIssue) async -> TunnelIssue {
+    public func confirmTunnelExit(_ observed: TunnelIssue) async -> TunnelIssue {
         guard !Task.isCancelled, observed == .dnsMissing, let tunnel else { return observed }
         try? await tunnel.stop()
         return tunnel.exitReason(after: observed)
@@ -415,7 +416,6 @@ public final class EngineSession {
         defer { if self.process === process { switchingTunnel = false } }
         try await withdrawPendingTunnel(process)
         if let tunnel {
-            // Keep the working tunnel until macOS confirms the replacement proxy.
             if managesSystemProxy { try await enableSystemProxy(port: proxyPort) }
             try checkSession(process)
             try await tunnel.stop()
@@ -482,7 +482,6 @@ public final class EngineSession {
     }
 
     func stop(restoringProxy restore: () throws -> Void) throws {
-        // A passive instance must never take over another session's journal.
         guard instanceLock != nil else { return }
         stopping = true
         let hadTunnel = tunnel != nil || pendingTunnel != nil
@@ -506,7 +505,6 @@ public final class EngineSession {
     }
 
     private func disarmRecovery() {
-        // Only disarm after the system settings have been restored successfully.
         try? recoveryInput?.fileHandleForWriting.write(contentsOf: Data("disarm\n".utf8))
         try? recoveryInput?.fileHandleForWriting.close()
         recoveryInput = nil

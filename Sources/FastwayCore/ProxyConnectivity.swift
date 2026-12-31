@@ -1,6 +1,5 @@
 import Foundation
 
-/// Exercises the HTTP CONNECT data path before any system proxy settings change.
 struct ProxyConnectivity {
     static let endpoints = [
         URL(string: "https://www.gstatic.com/generate_204")!,

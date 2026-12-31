@@ -19,7 +19,6 @@ enum TunnelService {
     static func ensureInstalled(program: URL, allowInstallation: Bool = true) async throws {
         let config = try configuration()
         let expected = try SHA256.hash(data: Data(contentsOf: program))
-        // Compare plist properties, independent of XML serialization/key order.
         let expectedConfig = try PropertyListSerialization.propertyList(from: config, format: nil) as? NSDictionary
         if let bytes = try? Data(contentsOf: URL(fileURLWithPath: installed)),
            SHA256.hash(data: bytes) == expected,
@@ -31,8 +30,6 @@ enum TunnelService {
         guard allowInstallation else { throw TunnelIssue.serviceUnavailable }
         let digest = expected.map { String(format: "%02x", $0) }.joined()
         let source = "'" + program.path.replacingOccurrences(of: "'", with: "'\\''") + "'"
-        // Only root-owned copies are registered with launchd. Verify the staged
-        // executable before replacing anything in the service's installation.
         let script = """
         set -eu
         umask 077

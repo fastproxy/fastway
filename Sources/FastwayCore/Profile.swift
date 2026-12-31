@@ -90,8 +90,6 @@ public struct ProfileStore {
         }
     }
 
-    // A single lock protects the running engine, edits and crash recovery. The
-    // presence of the journal means neither of the two new files is committed.
     private var journal: URL { directory.appendingPathComponent("profile-recovery.plist") }
     var needsRecovery: Bool { FileManager.default.fileExists(atPath: journal.path) }
 
@@ -134,7 +132,6 @@ public struct ProfileStore {
         }
 
         deinit {
-            // A concurrently spawned process may still hold a copy until exec.
             while flock(descriptor, LOCK_UN) != 0 && errno == EINTR {}
             close(descriptor)
         }

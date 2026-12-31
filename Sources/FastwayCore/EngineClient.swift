@@ -279,8 +279,6 @@ public struct EngineClient: Sendable {
             }
             if job.cancelled { throw CancellationError() }
         } catch {
-            // The caller's task may already be cancelled. Use a separate task
-            // to stop the server-side job, leaving shared automatic probes intact.
             _ = try? await Task.detached { try await self.request(path, method: "DELETE") }.value
             throw error
         }

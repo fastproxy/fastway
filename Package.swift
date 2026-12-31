@@ -4,7 +4,10 @@ import PackageDescription
 let package = Package(
     name: "Fastway",
     platforms: [.macOS(.v13)],
-    products: [.executable(name: "Fastway", targets: ["Fastway"])],
+    products: [
+        .executable(name: "Fastway", targets: ["Fastway"]),
+        .library(name: "FastwayCore", targets: ["FastwayCore"])
+    ],
     targets: [
         .target(name: "FastwayCore"),
         .executableTarget(name: "Fastway", dependencies: ["FastwayCore"]),

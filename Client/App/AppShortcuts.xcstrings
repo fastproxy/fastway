@@ -1,0 +1,186 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "Connect ${applicationName}": {
+      "localizations": {
+        "en": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "Connect ${applicationName}",
+              "Turn on ${applicationName}"
+            ]
+          }
+        },
+        "zh-Hans": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "连接 ${applicationName}",
+              "打开 ${applicationName} 连接"
+            ]
+          }
+        },
+        "zh-Hant": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "連線 ${applicationName}",
+              "開啟 ${applicationName} 連線"
+            ]
+          }
+        }
+      }
+    },
+    "Disconnect ${applicationName}": {
+      "localizations": {
+        "en": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "Disconnect ${applicationName}",
+              "Turn off ${applicationName}"
+            ]
+          }
+        },
+        "zh-Hans": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "断开 ${applicationName}",
+              "关闭 ${applicationName} 连接"
+            ]
+          }
+        },
+        "zh-Hant": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "中斷 ${applicationName} 連線",
+              "關閉 ${applicationName} 連線"
+            ]
+          }
+        }
+      }
+    },
+    "Get ${applicationName} status": {
+      "localizations": {
+        "en": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "Get ${applicationName} status",
+              "Is ${applicationName} connected"
+            ]
+          }
+        },
+        "zh-Hans": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "查看 ${applicationName} 状态",
+              "${applicationName} 连接了吗"
+            ]
+          }
+        },
+        "zh-Hant": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "查看 ${applicationName} 狀態",
+              "${applicationName} 連線了嗎"
+            ]
+          }
+        }
+      }
+    },
+    "Set ${applicationName} to ${mode}": {
+      "localizations": {
+        "en": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "Set ${applicationName} to ${mode}",
+              "Set the routing mode in ${applicationName}"
+            ]
+          }
+        },
+        "zh-Hans": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "将 ${applicationName} 设为${mode}",
+              "设置 ${applicationName} 的路由模式"
+            ]
+          }
+        },
+        "zh-Hant": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "將 ${applicationName} 設為${mode}",
+              "設定 ${applicationName} 的路由模式"
+            ]
+          }
+        }
+      }
+    },
+    "Refresh the ${applicationName} subscription": {
+      "localizations": {
+        "en": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "Refresh the ${applicationName} subscription"
+            ]
+          }
+        },
+        "zh-Hans": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "刷新 ${applicationName} 订阅"
+            ]
+          }
+        },
+        "zh-Hant": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "更新 ${applicationName} 訂閱"
+            ]
+          }
+        }
+      }
+    },
+    "Open ${target} in ${applicationName}": {
+      "localizations": {
+        "en": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "Open ${target} in ${applicationName}"
+            ]
+          }
+        },
+        "zh-Hans": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "在 ${applicationName} 中打开${target}"
+            ]
+          }
+        },
+        "zh-Hant": {
+          "stringSet": {
+            "state": "translated",
+            "values": [
+              "在 ${applicationName} 中打開${target}"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

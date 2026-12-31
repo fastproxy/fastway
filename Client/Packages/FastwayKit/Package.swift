@@ -1,0 +1,68 @@
+// swift-tools-version: 6.4
+import PackageDescription
+
+let strict: [SwiftSetting] = [
+    .enableUpcomingFeature("ExistentialAny"),
+    .enableUpcomingFeature("MemberImportVisibility"),
+    .enableUpcomingFeature("NonisolatedNonsendingByDefault")
+]
+let interface = strict + [.defaultIsolation(MainActor.self)]
+
+func feature(_ name: String) -> Target {
+    .target(
+        name: name,
+        dependencies: ["Domain", "Session", "DesignSystem"],
+        resources: [.process("Resources")],
+        swiftSettings: interface
+    )
+}
+
+let package = Package(
+    name: "FastwayKit",
+    defaultLocalization: "en",
+    platforms: [.macOS("27.0")],
+    products: [
+        .library(name: "FastwayKit", targets: [
+            "Domain", "Engine", "Session", "DesignSystem", "OverviewFeature", "TrafficFeature", "NodesFeature",
+            "RulesFeature", "PrivateServerFeature", "SettingsFeature", "MenuBarFeature", "Automation", "ControlState"
+        ]),
+        .library(name: "ControlState", targets: ["ControlState"])
+    ],
+    dependencies: [.package(name: "Fastway", path: "../../..")],
+    targets: [
+        .target(name: "Domain", resources: [.process("Resources")], swiftSettings: strict),
+        .target(
+            name: "Engine",
+            dependencies: ["Domain", .product(name: "FastwayCore", package: "Fastway")],
+            swiftSettings: interface
+        ),
+        .target(name: "Session", dependencies: ["Domain"], swiftSettings: interface),
+        .target(name: "Automation", dependencies: ["Domain", "Session"], swiftSettings: interface),
+        .target(name: "ControlState", swiftSettings: strict),
+        .target(name: "DesignSystem", resources: [.process("Resources")], swiftSettings: interface),
+        feature("OverviewFeature"),
+        feature("TrafficFeature"),
+        feature("NodesFeature"),
+        feature("RulesFeature"),
+        feature("PrivateServerFeature"),
+        feature("SettingsFeature"),
+        feature("MenuBarFeature"),
+        .target(name: "Fixtures", dependencies: ["Domain"], path: "Tests/Fixtures", swiftSettings: interface),
+        .testTarget(name: "SessionTests", dependencies: ["Session", "Domain", "Fixtures"], swiftSettings: interface),
+        .testTarget(name: "NodesFeatureTests", dependencies: ["NodesFeature", "Domain"], swiftSettings: interface),
+        .testTarget(name: "RulesFeatureTests", dependencies: ["RulesFeature", "Domain"], swiftSettings: interface),
+        .testTarget(
+            name: "TrafficFeatureTests", dependencies: ["TrafficFeature", "Session", "Domain", "DesignSystem", "Fixtures"],
+            swiftSettings: interface
+        ),
+        .testTarget(
+            name: "AutomationTests", dependencies: ["Automation", "Session", "Domain", "Fixtures"], swiftSettings: interface
+        ),
+        .testTarget(
+            name: "EngineTests",
+            dependencies: ["Engine", "Domain", "Session", .product(name: "FastwayCore", package: "Fastway")],
+            swiftSettings: interface
+        )
+    ],
+    swiftLanguageModes: [.v6]
+)
