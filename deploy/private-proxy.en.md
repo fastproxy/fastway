@@ -2,13 +2,13 @@
 
 [Back to the README](../README.md) · [简体中文](private-proxy.md) · [User guide](../docs/guide.md)
 
-This setup pairs one Mac with a Linux server that has a public IPv4 address. Fastway uses TLS 1.3 mutual authentication before sending HTTP CONNECT on the default TCP service. The client verifies the IP in the server certificate. Each side trusts a separate issuer for its peer.
+This setup pairs one Fastway client with a Linux server that has a public IPv4 address. Fastway uses TLS 1.3 mutual authentication before sending HTTP CONNECT on the default TCP service. The client verifies the IP in the server certificate. Each side trusts a separate issuer for its peer.
 
-For `fwp-wg` or `fwp-h3`, use the [dedicated gateway procedure](privacy.en.md). The H2 deployment script and its transport menu configure the existing listeners.
+For `fwp-wg` or `fwp-h3`, use the [dedicated gateway procedure](privacy.en.md). The CLI and transport menu below cover the H2 profile and its paired transports.
 
 ## What the gateway covers
 
-- Each service admits up to 32 pending handshakes, with at most eight per source IP. Devices behind one public address share that limit. Authentication, failure, cancellation, or an eight-second timeout releases the slot. The primary and Hysteria 2 services have independent limits. The multi-protocol service shares one budget across TCP and UDP.
+- Each listener group admits up to 32 pending handshakes, with at most eight per source IP. Devices behind one public address share that limit. Authentication, failure, cancellation, or an eight-second timeout releases the slot. The primary and Hysteria 2 groups have independent limits. The multi-protocol group shares one budget across TCP and UDP.
 - The server requires a trusted client certificate and omits the list of client CA names in the TLS certificate request. A connecting peer can still read the server certificate and its issuer.
 - The generated profile has one private node, no subscription, and no direct fallback. In rule mode a failed connection returns an error. Direct mode, quitting Fastway, or leaving TUN can allow direct access. Some apps ignore system proxy settings.
 - The gateway resolves hostnames and accepts public IPv4 destinations on TCP ports 80 and 443. It rejects local, private, metadata, and other reserved addresses. IPv6-only destinations and destination port 22 are unavailable. [App UDP](#forward-app-udp) requires an explicit allowlist.
@@ -51,15 +51,8 @@ These settings apply to the 21 TLS transports. [Paired WireGuard](wireguard-mac/
 
 Use Fastway 0.3.3 or later on both ends. The default remains off. Start with the destination ports your application actually needs. Any local process that can use Fastway's mixed proxy can use the ports you allow.
 
-1. For a **new gateway**, add `--udp-ports 443,3478-3481` to the deployment command below. The script configures the primary service and sets `udp: true` in the local profile. For an **existing gateway**, back up the unit and binary, upgrade the binary and add the option to the service's current `ExecStart`. Keep its credentials, listen address and mode flags. For the stock primary unit you can use `sudo systemctl edit fastway-server.service` with this drop-in.
-
-```ini
-[Service]
-ExecStart=
-ExecStart=/usr/local/bin/fastway-server --udp-ports 443,3478-3481 --listen 0.0.0.0:443 --credentials-dir %t/fastway-server
-```
-
-2. Run `sudo systemctl daemon-reload` and restart the changed service during a maintenance window. This interrupts its active connections. Check `systemctl is-active fastway-server.service`. Apply the option separately to each auxiliary, Hysteria 2 or BBR service you intend to use. Keep the mode flags and paths from that service's own unit. The option allows outbound UDP destination ports. It opens no additional listener.
+1. For a **new gateway**, add `--udp-ports 443,3478-3481` to the preflight, validation and installation commands. The installed profile generator sets `udp: true`. All worker groups share the allowlist.
+2. For an **existing managed unit**, run `sudo fastway-server config set --udp-ports 443,3478-3481` during a maintenance window, then `sudo fastway-server doctor`. A change restarts the active service. Use `--no-udp` to disable forwarding. With separate services, configure each selected unit's `ExecStart` independently, preserving its mode and paths. The list controls outbound destination ports and opens no extra listener.
 3. For an existing local profile, add `udp: true` to the paired node, keeping its real IP, port and transport. The address below is illustrative. Reconnect. Use TUN or a SOCKS5 client with UDP ASSOCIATE. Check the selected node, UDP traffic counters and a reply from a known destination. A successful TCP probe or a UDP label alone cannot confirm forwarding.
 
 ```yaml
@@ -74,6 +67,70 @@ All 21 paired transports can carry application datagrams in an authenticated str
 H2, Hysteria 2, Hysteria, TUIC v4/v5 and HTTP/3 use separate connections for application TCP and UDP. The first UDP destination needs its own mutual authentication. Later UDP destinations can reuse the connection. Each H2 pool holds up to two connections per traffic type, with up to 96 concurrent streams on each. Each QUIC transport caches one session per traffic type, with up to 64 concurrent streams per session. Both traffic types share the device identity, handshake backoff and uplink bandwidth.
 
 Each gateway process admits 128 UDP flows. It closes idle flows after 60 seconds. Traffic sent to destinations shares a 64 MiB/s budget with an 8 MiB burst and a minimum charge of 1 KiB per datagram. The usual certificate expiry rules apply. To disable forwarding, remove `udp: true` and reconnect. Remove the server option and restart the affected services to revoke access for all clients. The TCP policy stays on ports 80 and 443.
+
+## Run one service with multiple workers
+
+Use a Linux release build from this checkout and the [first deployment prerequisites](#first-deployment). One `fastway-server.service` runs one supervisor and three groups of workers. The groups share a binary and a paired identity. The table below lists the [21 transports](#add-the-multi-protocol-service).
+
+| Group | Default listeners | With `--workers 2` |
+| --- | --- | --- |
+| HTTPS | TCP 443 | 2 workers for HTTP/2 and HTTP/1.1 |
+| Hysteria 2 | UDP 443 | 2 workers for private Hysteria 2 |
+| Multi-protocol | TCP and UDP 8443 | 2 workers, each handling both listeners |
+
+The example runs seven processes. Without `--workers`, unified mode uses one worker per group. Omit all unified options for the original TCP-only deployment. WireGuard, dedicated privacy modes, and optional BBR listeners remain separate.
+
+### Preview the service
+
+Run the Linux binary on the VPS or use a local build to preview settings. These commands make no network requests or file changes.
+
+```sh
+./fastway-server plan --unified --workers 2 --json
+./fastway-server unit --unified --workers 2
+./fastway-server profile 192.0.2.10 --unified --workers 2
+```
+
+Use the same flags for [first deployment](#first-deployment). To replace 8443, add `--multi-port 18443`. The generated H2 profile stores the auxiliary port in `x-fastway-multi-port`. Identity lookup uses the primary port. The three groups share one optional [UDP destination list](#forward-app-udp). QUIC works with application UDP forwarding off.
+
+### Manage the service
+
+Run `fastway-server --help` on the VPS. From Windows PowerShell, Linux or macOS, run the same CLI over SSH. Replace `gateway` with your verified SSH alias. Use `sudo -n` only for a user with noninteractive privileges. Otherwise sign in and run `sudo` interactively. The CLI uses local systemd and opens no management port.
+
+```sh
+ssh gateway 'fastway-server status --json'
+ssh gateway 'sudo -n /usr/local/bin/fastway-server doctor --json'
+```
+
+PowerShell can read a field directly with `(ssh gateway 'fastway-server status --json' | ConvertFrom-Json).running_workers`. In automation, also check the SSH exit code. A connection failure may produce no JSON.
+
+| Command after `fastway-server` | Effect |
+| --- | --- |
+| `status`, `workers list` | Show service and boot state, worker PIDs and groups. Compare `running_workers` with `workers_per_group`. Status can succeed on a missing or stopped unit. |
+| `protocols list`, `protocols list --installed` | List all paired protocols or those configured in the managed unit. |
+| `config show`, `config validate` | Read the installed plan or validate its unit and credentials. Use sudo for validation. |
+| `verify`, `doctor` | With sudo, check the running executable, arguments, workers, socket ownership and the certificate copies in the runtime directory. Doctor also checks the installed credentials and reports individual failures. Check paired traffic separately. |
+| `logs -n 50`, `logs --follow` | Read up to 1,000 recent journal entries or follow new events. Use sudo if journal access is restricted. |
+| `start`, `stop`, `restart` | Control the running service. Stop and restart disconnect all groups. |
+| `enable`, `disable` | Change startup at boot without starting or stopping the service. |
+| `workers scale 4` | Set four workers per group on an active unified gateway. |
+| `config set --multi-port 18443`, `config set --https-only` | Update selected options or return to one HTTPS listener. Check the firewall and client profile when changing listeners. |
+
+Run changes with sudo. A changed configuration restarts all active groups and disconnects clients. A stopped unit stays stopped. Reapplying the same settings preserves the PID. If a restart or listener check fails, the CLI attempts to restore the previous unit and service state. After an interrupted change or failed rollback, inspect `status`, `logs` and the unit before retrying. The CLI refuses to rewrite customized units or units with drop-ins.
+
+Every management command accepts `--json`. The exit code is 0 on success, 1 for an operational failure and 2 for invalid arguments. Standard output contains one object with `ok` and an `error` string on failure. `logs --follow --json` produces one object per line. Agents can use the [Fastway VPS skill](../.agents/skills/fastway-vps/SKILL.md).
+
+Each worker owns its TCP or UDP sockets. Linux distributes new connections across workers sharing a port. One multiplexed connection stays with one worker. The supervisor keeps the sockets open when replacing a failed worker. Connections on that worker end. Fastway never replays them. More than eight replacements in one minute, or a failed worker startup, stops the supervisor. The unit limits automatic restarts.
+
+Workers divide the per-group handshake limits. One busy worker can reach its share before the others. Session and application UDP quotas apply per worker. The unit limits all processes together to 576 MiB and 192 tasks. Measure resource use before increasing the count. Unified supervisors reserve both port numbers across the Linux network namespace.
+
+### Move an existing gateway
+
+Keep the client identity and `/etc/fastway-server`. Back up the binary, units, overrides, boot settings and profile. Keep separate units if each group needs a different application UDP policy.
+
+1. Compare `fastway-server unit` with the current unit. Review any overrides before migrating. Replace the old binary with the matching Linux build during a maintenance window. A running process keeps its old executable until restart.
+2. Stop and disable any separate `fastway-multi` or `fastway-hysteria2` units occupying the new ports. Retain their files for rollback.
+3. For the standard HTTPS unit, run `sudo fastway-server restart` to load the new binary, then `sudo fastway-server config set --unified --workers 2`. Check `sudo fastway-server doctor --json` and test one protocol per group.
+4. Keep existing routing rules and match `x-fastway-multi-port` and any port overrides to the new listeners. To roll back, stop the unified unit, restore the saved files, run `sudo systemctl daemon-reload` and restore the original boot and running states.
 
 ## Add the multi-protocol service
 
@@ -151,40 +208,76 @@ To start the service at boot, run `sudo systemctl enable fastway-hysteria2.servi
 
 ## First deployment
 
-Use a dedicated Linux host with systemd, OpenSSL, iproute2, tar, coreutils, and TCP port 443 available. Verify its SSH host key against the provider console, then configure an SSH alias for noninteractive login. Deployment requires root or `--sudo` with noninteractive sudo. The script installs and enables a service. It does not configure SSH or your firewall.
+Use a Linux VPS with systemd, procfs, `/usr/bin/systemctl` and `/usr/bin/install`. Log queries use `/usr/bin/journalctl`. The service and administration CLI share one Rust binary. Python and a Mac are unnecessary for VPS management. No command changes SSH or firewall settings.
 
-On the Mac, build the app from the repository root.
+### 1. Prepare the VPS
 
-```sh
-./scripts/build-app.sh release
-```
+Obtain a verified Linux build for the VPS architecture. To build from source on matching Linux, run `(cd Server && cargo build --release --locked)` and use `Server/target/release/fastway-server`. Verify the SSH host key against the provider console. The examples use the alias `gateway` and documentation IP `192.0.2.10`. Substitute your host and its public IPv4 address.
 
-In a Linux environment matching the server architecture, build the server from the repository root. A macOS binary will not run on Linux.
+From the management computer, copy the binary to a new private working directory. Compare its SHA-256 hash with your trusted build before running it. Restrict inbound traffic to intended sources on TCP and UDP 443 and 8443 for unified mode. For HTTPS only, omit `--unified --workers 2` throughout and allow TCP 443.
 
 ```sh
-(cd Server && cargo build --release --locked)
+ssh gateway 'mkdir -m 700 fastway-setup'
+scp ./fastway-server gateway:fastway-setup/fastway-server
+ssh gateway 'cd fastway-setup && chmod 700 fastway-server && sha256sum fastway-server'
 ```
 
-Copy the Linux executable to a separate directory on the Mac. The example uses `$HOME/fastway-linux/`. Install Python 3.9 or later and OpenSSL 3. If `openssl` selects LibreSSL, set `OPENSSL` to the OpenSSL 3 executable.
-
-Replace both the SSH alias and documentation address below before running the [installer](../scripts/deploy-server.py).
+On the VPS, check for existing installations and busy ports. Preflight briefly binds new sockets without listening for requests. Use [migration](#move-an-existing-gateway) for an existing service.
 
 ```sh
-host=your-ssh-alias
-ip=192.0.2.1
-binary="$HOME/fastway-linux/fastway-server"
-python3 -B scripts/deploy-server.py "$host" "$ip" "$binary"
+cd ~/fastway-setup
+sudo ./fastway-server preflight --unified --workers 2 --json
 ```
 
-The installer refuses to overwrite an existing service, binary, credentials directory, or local identity. The server keeps its own private key and returns a certificate request. The Mac uses two temporary issuer keys for signing. The installer verifies file digests and starts a [systemd service](fastway-server.service) with a dynamic user and restricted privileges.
+### 2. Create the client request
 
-If SSH disconnects during activation, inspect `systemctl status fastway-server`, `ss -ltnp 'sport = :443'`, and `/etc/.fastway-*` on the host before retrying. Keep the local identity until you know the remote state.
+On the device that will run the Fastway client, create the key and public signing request in a new identity directory. Keep `client.key` on this device. If the operator uses a separate machine, exchange only the public CSR and public certificates over a trusted channel.
+
+```sh
+umask 077
+ip=192.0.2.10
+dir="$HOME/.fastway/identities/$ip-443"
+mkdir -p "$HOME/.fastway/identities"
+./fastway-server identity request --out "$dir"
+scp "$dir/client.csr" gateway:fastway-setup/client.csr
+```
+
+Use a build for the client OS here. If the device lacks a local Fastway server binary, replace the `identity request` line with these OpenSSL 3 commands.
+
+```sh
+mkdir -m 700 "$dir" &&
+  openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -sha256 \
+    -subj /CN=fastway-client -keyout "$dir/client.key" -out "$dir/client.csr"
+```
+
+### 3. Issue certificates and install on the VPS
+
+Verify that the CSR came from the intended device. As the setup user, issue the identities and check the staged credentials. The server key remains on the VPS. The CLI uses separate temporary issuer keys for each side and saves neither issuer key.
+
+```sh
+cd ~/fastway-setup
+./fastway-server identity issue --ip 192.0.2.10 --client-csr client.csr --out pair
+./fastway-server config validate --credentials-dir pair/server --unified --workers 2
+sudo ./fastway-server install --credentials-dir pair/server --unified --workers 2 --json
+sudo /usr/local/bin/fastway-server doctor --json
+/usr/local/bin/fastway-server profile 192.0.2.10 --installed > pair/client/fastway.yaml
+```
+
+Stop on any error. The installer copies itself to `/usr/local/bin/fastway-server`, stores credentials in `/etc/fastway-server`, and enables and starts `/etc/systemd/system/fastway-server.service`. The unit uses a dynamic user. The installer refuses to replace an existing unit, credentials directory or different binary. After verification, protect or remove the staged server key in `pair/server`. Preserve the installed credentials.
+
+### 4. Retrieve the public client files
+
+On the client device, use the same `dir` from step 2. Check that the key is owner-only and the endpoint directory has mode 0700. If the primary port differs from 443, use the matching `IP-PORT` directory throughout.
+
+```sh
+scp gateway:fastway-setup/pair/client/client.crt gateway:fastway-setup/pair/client/server-ca.crt gateway:fastway-setup/pair/client/fastway.yaml "$dir/"
+```
 
 ## Connect and verify
 
 1. Save your previous profile and its referenced files. Disconnect in Fastway and choose **导入配置**. Press ⇧⌘G in the file picker, enter `~/.fastway/identities/`, and choose `fastway.yaml` under the matching `IP-443` directory.
 2. Select **系统代理** or **TUN 代理**. The app should show the **Private** node.
-3. Run the matching command below. The [verifier](../scripts/verify-private.py) checks the public exit IP with Cloudflare, then requests a Google or Cloudflare 204 endpoint. For a server behind NAT, use the expected public exit IP. For the proxy check, replace 7890 with the port shown in the app.
+3. Optionally check external reachability from the client with the Python commands below. The [verifier](../scripts/verify-private.py) checks the public exit IP with Cloudflare, then requests a Google or Cloudflare 204 endpoint. For a server behind NAT, use the expected public exit IP. For the proxy check, replace 7890 with the port shown in the app.
 
 ```sh
 python3 -B scripts/verify-private.py "$ip" --tun
@@ -217,9 +310,9 @@ x-fastway-standby:
 
 ## Stop, renew, or recover
 
-On the server, `systemctl disable --now fastway-server` stops TCP sessions and disables TCP startup. If you installed the UDP service, run `systemctl disable --now fastway-hysteria2.service` as well before retiring an identity. If installed, also run `systemctl disable --now fastway-multi.service`. Each process holds its own copy of the credentials. To return to an old profile, disconnect and import that profile. To restore the application files manually, quit Fastway and restore `profile.yaml` and `profile.json` from the same backup.
+On the server, `sudo fastway-server stop` disconnects all managed groups. Run `sudo fastway-server disable` to disable startup at boot. If you installed the UDP service, run `systemctl disable --now fastway-hysteria2.service` as well before retiring an identity. If installed, also run `systemctl disable --now fastway-multi.service`. Each process holds its own copy of the credentials. To return to an old profile, disconnect and import that profile. To restore the application files manually, quit Fastway and restore `profile.yaml` and `profile.json` from the same backup.
 
-Device certificates last 365 days. The second command returns a nonzero status when the client certificate expires within 30 days.
+Device certificates last 365 days. On the server, `sudo fastway-server doctor --json` and `sudo fastway-server config validate --json` report remaining lifetimes in `valid_for.server_seconds` and `valid_for.client_ca_seconds`. Check the client certificate separately on its device. The second command returns a nonzero status when that certificate expires within 30 days.
 
 ```sh
 cert="$HOME/.fastway/identities/$ip-443/client.crt"

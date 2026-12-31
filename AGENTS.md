@@ -17,7 +17,7 @@ Fastway includes a native macOS proxy client, a Rust forwarding core, and an opt
 | TUN recovery and local event history | `Sources/Fastway/TunnelRecovery.swift`, `Sources/FastwayCore/TunnelEvents.swift`, `Tests/FastwayTests/TunnelRecoveryTests.swift` |
 | Packaging, bundled rule data and notices | `scripts/package-app.sh`, `scripts/package-linux.py`, `scripts/bundle-rules.py`, `scripts/distribution-notices.py` |
 | Privileged macOS helper, routes, and DNS | `Tunnel/src/` |
-| Private gateway and device identities | `Server/src/`, `scripts/issue-identity.sh`, `scripts/deploy-server.py`, `deploy/` |
+| Private gateway, VPS management and device identities | `Server/src/admin.rs`, `Server/src/admin/`, `Server/src/unified.rs`, `scripts/issue-identity.sh`, `deploy/`, [Fastway VPS skill](.agents/skills/fastway-vps/SKILL.md) |
 | Private Hysteria 2 client, listener, and loopback tests | `Core/src/outbound/mtls/hysteria2.rs`, `Server/src/tunnel/hysteria2.rs`, `Tests/Integration/test_private_hysteria2.py` |
 | Private connection quality and handshake pacing | `Core/src/state/quality.rs`, `Core/src/outbound/mtls/pacing.rs`, `Sources/Fastway/OverviewPage.swift` |
 
@@ -72,6 +72,8 @@ CI also expands the installer and runs integration tests with its bundled core. 
 Set `OPENSSL` to the OpenSSL 3 executable when needed. If the TLS 1.3 check fails, switch to a Python build with TLS 1.3 support. The `OPENSSL` variable does not change Python's SSL library.
 
 Check the test output for skips. The live tests in `SessionTests.swift` and `TunnelIntegrationTests.swift` can change system settings or install a privileged service. Leave their flags unset unless the user requests a live run on an isolated Mac. Server deployment and Pi migration also change real systems.
+
+`Server/tests/admin.rs` installs and changes a real unit. Run it as root only in a fresh, disposable Linux VM with systemd and only the loopback interface. From `Server/` in that guest, run `FASTWAY_DISPOSABLE_VM=1 cargo test --locked --test admin -- --ignored`. Discard the VM afterwards.
 
 For a performance change, run the [matching benchmark](docs/benchmarks.md) on release builds with the same workload and network. Record both revisions, successful requests, errors, sample count, median, and spread. Check the actual route and transferred data. Separate local control overhead, loopback forwarding, and real network latency.
 

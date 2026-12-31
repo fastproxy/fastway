@@ -55,7 +55,7 @@ fn configured_peers(mode: Credentials, quic: Quic) -> Result<(Listener, Endpoint
         cert: server.der().clone(),
         key: PrivatePkcs8KeyDer::from(server_key.serialize_der()),
     };
-    let listener = Listener::bind("127.0.0.1:0".parse()?, identity, quic)?;
+    let listener = Listener::bind(std::net::UdpSocket::bind("127.0.0.1:0")?, identity, quic)?;
     let tls = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_root_certificates(roots);

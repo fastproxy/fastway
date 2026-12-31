@@ -2,7 +2,6 @@ from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import hashlib
 import json
-import runpy
 import select
 import shutil
 import socket
@@ -232,9 +231,10 @@ class PrivateTransports(GatewayTestCase):
     def test_generated_gateway_profile_shares_authenticated_connections(self):
         mock = self.listener()
         self.install(mock.port)
-        render = runpy.run_path("scripts/deploy-server.py")["client_profile"]
+        config = subprocess.check_output([SERVER, "profile", LOCAL, "--listen", f"{LOCAL}:{mock.port}"],
+                                         text=True, timeout=5)
         self.engine = Engine(self.root, {}, {})
-        self.engine.config.write_text(render(LOCAL, mock.port))
+        self.engine.config.write_text(config)
         self.engine.start(self.ctx)
         targets = ["first.example.test:443", "second.example.test:443"]
         for target in targets:

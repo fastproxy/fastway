@@ -14,6 +14,7 @@ import datetime
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import ssl
 import subprocess
@@ -24,6 +25,7 @@ from test_core import verify
 from test_private_proxy import LOCAL, OPENSSL, context
 from test_private_transports import API
 from test_private_udp import PrivateUdpFixture, SERVICE
+from test_private_unified import children, loopback_sockets, sockets
 from test_udp import associate, frame, udp
 
 
@@ -154,6 +156,21 @@ class GatewayFlows(PrivateUdpFixture):
                 print("UDP round trip", protocol, flush=True)
 
     def test_tcp_and_udp_to_the_same_endpoint_remain_separate(self):
+        port = self.gateway("--udp-ports", "443")
+        self.gateway("--hysteria2", "--udp-ports", "443", port=port)
+        other = self.gateway("--multi", "--udp-ports", "443")
+        self.check_shared_destination(port, other)
+
+    def unified(self, *flags):
+        with socket.socket(type=socket.SOCK_DGRAM) as a, socket.socket(type=socket.SOCK_DGRAM) as b:
+            primary, multi = self.reserve_port(a), self.reserve_port(b)
+        self.gateway("--unified", "--workers", "2", "--multi-port", str(multi), *flags, port=primary)
+        return primary, multi
+
+    def test_unified_tcp_and_udp_on_all_transports(self):
+        self.check_shared_destination(*self.unified("--udp-ports", "443"))
+
+    def check_shared_destination(self, port, other):
         target = (self.address, 443)
         listener = self.ctx.enter_context(socket.socket())
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -163,9 +180,6 @@ class GatewayFlows(PrivateUdpFixture):
         origin = self.ctx.enter_context(socket.socket(type=socket.SOCK_DGRAM))
         origin.bind(target)
         origin.settimeout(5)
-        port = self.gateway("--udp-ports", "443")
-        self.gateway("--hysteria2", "--udp-ports", "443", port=port)
-        other = self.gateway("--multi", "--udp-ports", "443")
         engine = self.engine_instance = self.engine(
             port, network="h2", options={"x-fastway-multi-port": other})
         names = [row["id"] for row in json.loads(engine.api(API)[1])["rows"]]
@@ -198,6 +212,54 @@ class GatewayFlows(PrivateUdpFixture):
                     if row["multiplexed"]:
                         self.check_reuse(engine, name, listener, origin, target)
                     print("Shared destination", name, flush=True)
+
+    def test_quic_stream_survives_replacement_of_its_sibling_worker(self):
+        primary, multi = self.unified()
+        engine = self.engine_instance = self.engine(
+            primary, network="h2", options={"x-fastway-multi-port": multi})
+        listener = self.ctx.enter_context(socket.socket())
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind((self.address, 443))
+        listener.listen()
+        listener.settimeout(5)
+        for name, port in (("hysteria2", primary), ("tuic", multi)):
+            self.choose(name)
+            with self.subTest(name=name), verify.socks(engine.proxy, *listener.getsockname()) as stream, \
+                    listener.accept()[0] as peer:
+                stream.settimeout(5)
+                peer.settimeout(5)
+                stream.sendall(b"before")
+                self.assertEqual(verify.receive(peer, 6), b"before")
+                self.assertEqual(json.loads(engine.api(API)[1])["negotiated"], name)
+                self.replace_other_worker(port, peer.getpeername()[1])
+                stream.sendall(b"after")
+                self.assertEqual(verify.receive(peer, 5), b"after")
+                peer.sendall(b"reply")
+                self.assertEqual(verify.receive(stream, 5), b"reply")
+
+    def replace_other_worker(self, port, source):
+        parent = self.gateway_process.pid
+        original = children(parent)
+        udp = {fd for fd, local, _ in loopback_sockets("udp", "07") if local == port}
+        self.assertEqual(len(udp), 2)
+        workers = {pid: sockets(pid) for pid in original}
+        group = {pid for pid, fds in workers.items() if udp & fds}
+        self.assertEqual(len(group), 2)
+        active, = (f"socket:[{row[9]}]" for line in Path("/proc/net/tcp").read_text().splitlines()[1:]
+                   if (row := line.split())[3] == "01" and int(row[1].split(":")[1], 16) == source
+                   and int(row[2].split(":")[1], 16) == 443)
+        owner, = (pid for pid in group if active in workers[pid])
+        victim, = group - {owner}
+        os.kill(victim, signal.SIGKILL)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            current = children(parent)
+            if original - current == {victim} and len(current) == len(original):
+                replacement, = current - original
+                if sockets(replacement) & udp == workers[victim] & udp:
+                    return
+            time.sleep(0.02)
+        self.fail("replacement worker did not inherit its original UDP socket")
 
     def check_reuse(self, engine, name, listener, origin, target):
         # A new flow may reuse its own carrier, never the other network's.
@@ -286,7 +348,7 @@ class GatewayFlows(PrivateUdpFixture):
         with self.assertRaises(socket.timeout):
             self.client.recv(256)
 
-    def check_expiry(self, role):
+    def check_expiry(self, role, *, unified=False):
         destination = (self.address, 443)
         listener = self.ctx.enter_context(socket.socket())
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -294,8 +356,13 @@ class GatewayFlows(PrivateUdpFixture):
         listener.listen()
         listener.settimeout(5)
         end = short_certificate(self.pair, role)
-        port, origin = self.start()
-        _, hy2 = self.start("--hysteria2", port=port)
+        if unified:
+            origin, hy2 = self.origin(), self.origin()
+            ports = ",".join(str(s.getsockname()[1]) for s in (origin, hy2))
+            port, _ = self.unified("--udp-ports", ports)
+        else:
+            port, origin = self.start()
+            _, hy2 = self.start("--hysteria2", port=port)
         self.engine_instance = self.engine(port, network="h2")
         primary_peer = self.exchange(origin, role)
         h2_client, h2_relay, h2 = self.client, self.relay, self.engine_instance
@@ -358,6 +425,12 @@ class GatewayFlows(PrivateUdpFixture):
 
     def test_expired_gateway_stops_existing_and_new_udp(self):
         self.check_expiry("server")
+
+    def test_unified_expired_device_stops_active_and_new_flows(self):
+        self.check_expiry("client", unified=True)
+
+    def test_unified_expired_gateway_stops_active_and_new_flows(self):
+        self.check_expiry("server", unified=True)
 
     def test_disallowed_port_and_unavailable_transport_never_go_direct(self):
         port, primary = self.start()

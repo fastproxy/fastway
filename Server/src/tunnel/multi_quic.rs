@@ -1,6 +1,6 @@
 use std::{
     io,
-    net::{Ipv4Addr, SocketAddrV4},
+    net::{Ipv4Addr, SocketAddrV4, UdpSocket},
     sync::Arc,
 };
 
@@ -80,8 +80,8 @@ fn protocols() -> impl Iterator<Item = Transport> {
 }
 
 impl Listener {
-    pub fn bind(address: SocketAddrV4, identity: Identity, quic: Quic) -> Result<Self> {
-        Self::listen(address, identity, quic, None)
+    pub fn bind(socket: UdpSocket, identity: Identity, quic: Quic) -> Result<Self> {
+        Self::listen(socket, identity, quic, None)
     }
 
     pub fn bind_privacy(
@@ -90,11 +90,16 @@ impl Listener {
         quic: Quic,
         grant: Grant,
     ) -> Result<Self> {
-        Self::listen(address, identity, quic, Some(grant))
+        Self::listen(
+            UdpSocket::bind(address).context("Cannot bind UDP listener")?,
+            identity,
+            quic,
+            Some(grant),
+        )
     }
 
     fn listen(
-        address: SocketAddrV4,
+        socket: UdpSocket,
         identity: Identity,
         quic: Quic,
         grant: Option<Grant>,
@@ -130,8 +135,13 @@ impl Listener {
             .max_incoming(32)
             .incoming_buffer_size(64 * 1024)
             .migration(false);
-        let endpoint =
-            Endpoint::server(config, address.into()).context("Cannot bind UDP listener")?;
+        let endpoint = Endpoint::new(
+            Default::default(),
+            Some(config),
+            socket,
+            Arc::new(quinn::TokioRuntime),
+        )
+        .context("Cannot bind UDP listener")?;
         Ok(Self {
             quic,
             endpoint,

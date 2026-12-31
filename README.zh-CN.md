@@ -49,12 +49,15 @@ Linux 上的 SOCKS5 直连 TCP 可用 `splice` 在内核中转发。加密连接
 
 使用 `fwp-wg` 时，务必对公网关闭后端 UDP 51821。下文开放 WireGuard 端口的说明仅适用于旧版 H2 配置。配对时可为 WireGuard 隧道选用严格 DNS over TLS。HTTP/3 网关使用它的系统解析器。查看[Safari 和 Chrome 对照实测](docs/fwp-validation.zh-CN.md)及[此前的通话与故障恢复实测](docs/privacy-validation.zh-CN.md)。
 
-部署脚本新生成的配置使用 `network: h2`，多个请求可复用已认证的 TCP 连接。现有配置保持原样。省略 `network` 时仍使用 HTTP/1.1。
+在 Linux 网关上直接运行 `fastway-server`，也可从 Windows、Linux 或 macOS 通过 SSH 管理。服务和 CLI 集成在一个 Rust 二进制中，无需 Python，也无需开放管理端口。[首次部署](deploy/private-proxy.md#首次部署)介绍了配对和安装方法。
+
+`fastway-server profile` 生成的配置使用 `network: h2`，多个请求可复用已认证的 TCP 连接。现有配置保持原样。省略 `network` 时仍使用 HTTP/1.1。
 
 使用仅含一个已配对 H2 节点、没有订阅提供方的配置时，打开**服务器**或按 **⌘6** 即可[对比传输性能](docs/guide.zh-CN.md#对比私人协议)。切换只影响新连接，无需重连 TUN。选回**默认 H2** 可沿用配置中的分流和备用策略。
 
 | 目标 | 设置方法 |
 | --- | --- |
+| 一个 systemd 服务运行 21 种配对传输 | [部署多进程 Linux 网关](deploy/private-proxy.md#用一个服务运行多个工作进程)。运行 `fastway-server plan --unified --workers 2 --json` 可预览每组两个工作进程和一个主进程的方案。Agent 可以使用 [`$fastway-vps`](.agents/skills/fastway-vps/SKILL.md)。 |
 | 在 0.3.5 中按连接选择 H2 或 WireGuard | 使用独立密钥和 UDP 51821 [配对 WireGuard](deploy/wireguard-mac/README.md)。选择[按流量分流](docs/guide.zh-CN.md#按流量分流)，点击**应用设置**。日常浏览和已识别的 AI 服务走 H2，已知的视频和下载域名走 WireGuard。规则模式下，原有的直连和拒绝规则优先。 |
 | 对比更多传输方式 | [多协议服务](deploy/private-proxy.md#增设多协议服务)沿用原证书，监听 TCP 和 UDP 8443。还可以[并行部署 QUIC BBR](deploy/private-proxy.md#quic-bbr)。 |
 | 单独测试 Hysteria 2 | 保留 TCP 服务，在相同证书下[测试 UDP 443](deploy/private-proxy.md#并行测试-hysteria-2)。专用的[单节点配置](docs/guide.zh-CN.md#选择私人网关传输方式)不回退到 TCP，也不启用备用订阅。 |

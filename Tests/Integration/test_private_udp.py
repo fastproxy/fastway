@@ -1,10 +1,6 @@
-import argparse
 import errno
-import hashlib
-import io
 import json
 from pathlib import Path
-import runpy
 import secrets
 import select
 import shutil
@@ -13,7 +9,6 @@ import socketserver
 import ssl
 import struct
 import subprocess
-import tarfile
 import time
 
 from test_core import Engine, group, server, verify
@@ -309,20 +304,11 @@ class PrivateUdp(PrivateUdpFixture):
         self.assertFalse(mock.started.wait(0.3))
         self.assertEqual(mock.hits, [])
 
-    def test_deploy_uses_a_matching_opt_in_unit_and_profile(self):
-        deploy = runpy.run_path("scripts/deploy-server.py")
-        render = deploy["client_profile"]
-        program = self.root / "fixture"
-        program.write_bytes(b"test binary")
-        for ports in (None, "443,3478-3481"):
-            data = deploy["bundle"](program, self.pair / "server", ports)
-            with tarfile.open(fileobj=io.BytesIO(data)) as archive:
-                unit = archive.extractfile("fastway-server.service").read()
-                for line in archive.extractfile("SHA256SUMS").read().decode().splitlines():
-                    digest, name = line.split()
-                    self.assertEqual(hashlib.sha256(archive.extractfile(name).read()).hexdigest(), digest)
-            profile = render(LOCAL, 443, udp=ports is not None)
-            if ports is None:
+    def test_udp_opt_in_matches_unit_and_profile(self):
+        for flags in ([], ["--udp-ports", "443,3478-3481"]):
+            unit = subprocess.check_output([SERVER, "unit", *flags], timeout=5)
+            profile = subprocess.check_output([SERVER, "profile", LOCAL, *flags], text=True, timeout=5)
+            if not flags:
                 self.assertEqual(unit, Path("deploy/fastway-server.service").read_bytes())
                 self.assertNotIn("udp:", profile)
             else:
@@ -330,13 +316,14 @@ class PrivateUdp(PrivateUdpFixture):
                 self.assertIn("udp: true", profile)
 
     def test_bad_port_lists_never_start_or_change_the_unit(self):
-        parse = runpy.run_path("scripts/deploy-server.py")["udp_ports"]
         base = [SERVER, "--listen", f"{LOCAL}:12345", "--credentials-dir", self.pair / "server"]
         for ports in ["", "*", "1-65535", "53", "01024", "443\n", "443 --help",
                       "443,", "65536", "443-80", "1024-5120", ",".join(["443"] * 65)]:
             with self.subTest(ports=ports):
-                with self.assertRaises(argparse.ArgumentTypeError):
-                    parse(ports)
+                preview = subprocess.run([SERVER, "unit", "--udp-ports", ports, "--json"],
+                                         timeout=3, capture_output=True)
+                self.assertEqual(preview.returncode, 2)
+                self.assertFalse(json.loads(preview.stdout)["ok"])
                 result = subprocess.run([*base, "--udp-ports", ports], timeout=3, capture_output=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(b"--udp-ports", result.stderr)

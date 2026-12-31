@@ -4,12 +4,32 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use tokio::sync::OwnedSemaphorePermit;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 const PER_SOURCE: usize = 8;
 
-#[derive(Default)]
-pub struct Sources(Mutex<BTreeMap<IpAddr, usize>>);
+pub struct Sources {
+    counts: Mutex<BTreeMap<IpAddr, usize>>,
+    limit: usize,
+}
+
+impl Default for Sources {
+    fn default() -> Self {
+        Self {
+            counts: Mutex::default(),
+            limit: PER_SOURCE,
+        }
+    }
+}
+
+pub fn for_worker(index: usize, workers: usize) -> (Arc<Semaphore>, Arc<Sources>) {
+    let share = |total: usize| total / workers + usize::from(index < total % workers);
+    let sources = Sources {
+        limit: share(PER_SOURCE),
+        ..Sources::default()
+    };
+    (Arc::new(Semaphore::new(share(32))), Arc::new(sources))
+}
 
 pub struct Handshake {
     sources: Arc<Sources>,
@@ -19,9 +39,9 @@ pub struct Handshake {
 
 impl Sources {
     pub fn admit(self: &Arc<Self>, ip: IpAddr, slot: OwnedSemaphorePermit) -> Option<Handshake> {
-        let mut sources = self.0.lock().unwrap();
+        let mut sources = self.counts.lock().unwrap();
         let count = sources.entry(ip).or_default();
-        if *count >= PER_SOURCE {
+        if *count >= self.limit {
             return None;
         }
         *count += 1;
@@ -35,7 +55,7 @@ impl Sources {
 
 impl Drop for Handshake {
     fn drop(&mut self) {
-        let mut sources = self.sources.0.lock().unwrap();
+        let mut sources = self.sources.counts.lock().unwrap();
         let count = sources.get_mut(&self.ip).unwrap();
         *count -= 1;
         if *count == 0 {
@@ -48,7 +68,34 @@ impl Drop for Handshake {
 mod tests {
     use super::*;
     use std::net::Ipv4Addr;
-    use tokio::sync::Semaphore;
+
+    #[test]
+    fn same_source_and_global_handshakes_are_bounded_across_each_group() {
+        for workers in 1..=8 {
+            let mut total = 0;
+            let mut same_source = 0;
+            for index in 0..workers {
+                let (slots, sources) = for_worker(index, workers);
+                let mut active = Vec::new();
+                for host in 1..=32 {
+                    let ip = Ipv4Addr::new(127, 0, 0, host);
+                    while let Ok(slot) = slots.clone().try_acquire_owned() {
+                        let Some(guard) = sources.admit(ip.into(), slot) else {
+                            break;
+                        };
+                        if host == 1 {
+                            same_source += 1;
+                        }
+                        active.push(guard);
+                    }
+                }
+                assert!(!active.is_empty());
+                total += active.len();
+            }
+            assert_eq!(total, 32);
+            assert_eq!(same_source, 8);
+        }
+    }
 
     #[tokio::test]
     async fn full_source_leaves_capacity_for_others_and_recovers_on_cancellation() {
@@ -71,6 +118,6 @@ mod tests {
         assert!(admit(first).is_none());
         drop((pending, other));
         assert_eq!(slots.available_permits(), 32);
-        assert!(sources.0.lock().unwrap().is_empty());
+        assert!(sources.counts.lock().unwrap().is_empty());
     }
 }

@@ -60,7 +60,7 @@ fn configured_peers(
         let grant = Grant::for_test(pin.clone(), Instant::now() + Duration::from_secs(20));
         Listener::bind_privacy(address, identity, quic, grant)?
     } else {
-        Listener::bind(address, identity, quic)?
+        Listener::bind(std::net::UdpSocket::bind(address)?, identity, quic)?
     };
     let tls = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
         .with_protocol_versions(&[&rustls::version::TLS13])?

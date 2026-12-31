@@ -1,0 +1,4 @@
+interface:
+  display_name: "Fastway VPS"
+  short_description: "Manage a Linux VPS with the fastway-server CLI"
+  default_prompt: "Use $fastway-vps to preview a unified Fastway gateway with two workers per group and show how to verify it."

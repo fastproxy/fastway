@@ -1,4 +1,6 @@
+mod admin;
 mod admission;
+mod cli;
 mod privacy;
 mod privacy_wg;
 #[path = "../../Shared/private_transport.rs"]
@@ -8,19 +10,23 @@ mod private_udp;
 mod quic;
 mod target;
 mod tunnel;
+#[cfg(target_os = "linux")]
+mod unified;
 
 use std::{
-    ffi::OsString,
     fs::File,
-    net::SocketAddrV4,
+    io::Write,
+    net::{SocketAddrV4, TcpListener as TcpSocket, UdpSocket},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     process::ExitCode,
     sync::Arc,
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
+use cli::{Mode, Options};
 use nix::{libc, unistd::Uid};
 use private_transport::{Listener, Transport};
 use quic::Quic;
@@ -34,95 +40,12 @@ use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
 use tokio_rustls::TlsAcceptor;
 
 const HANDSHAKE: Duration = Duration::from_secs(8);
-const USAGE: &str = "fastway-server [--hysteria2 | --multi | --quic-bbr | --hysteria2-bbr | --fwp-h3 | --fwp-wg BACKEND_PORT] [--quic-stats] [--udp-ports PORTS] --listen 0.0.0.0:443 --credentials-dir PATH";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mode {
-    Primary,
-    Hy2,
-    Multi,
-    QuicBbr,
-    Hy2Bbr,
-    PrivacyH3,
-    PrivacyWg(u16),
-}
-
-struct Options {
-    address: SocketAddrV4,
-    dir: PathBuf,
-    mode: Mode,
-    stats: bool,
-    udp_ports: Option<tunnel::datagram::Ports>,
-}
-
-fn options(mut args: impl Iterator<Item = OsString>) -> Result<Options> {
-    let mut listen: Option<SocketAddrV4> = None;
-    let mut dir = None;
-    let mut mode = Mode::Primary;
-    let mut stats = false;
-    let mut udp_ports = None;
-    while let Some(arg) = args.next() {
-        match arg.to_str() {
-            Some("--listen") if listen.is_none() => {
-                listen = Some(
-                    args.next()
-                        .context(USAGE)?
-                        .to_str()
-                        .context(USAGE)?
-                        .parse()?,
-                );
-            }
-            Some("--udp-ports") if udp_ports.is_none() => {
-                let value = args.next().context(USAGE)?;
-                udp_ports = Some(
-                    tunnel::datagram::Ports::parse(value.to_str().context(USAGE)?)
-                        .context(USAGE)?,
-                );
-            }
-            Some("--credentials-dir") if dir.is_none() => {
-                let value = args.next().context(USAGE)?;
-                ensure!(
-                    !value.is_empty() && !value.as_encoded_bytes().starts_with(b"--"),
-                    USAGE
-                );
-                dir = Some(PathBuf::from(value));
-            }
-            Some("--hysteria2") if mode == Mode::Primary => mode = Mode::Hy2,
-            Some("--multi") if mode == Mode::Primary => mode = Mode::Multi,
-            Some("--quic-bbr") if mode == Mode::Primary => mode = Mode::QuicBbr,
-            Some("--hysteria2-bbr") if mode == Mode::Primary => mode = Mode::Hy2Bbr,
-            Some("--fwp-h3" | "--privacy-h3") if mode == Mode::Primary => mode = Mode::PrivacyH3,
-            Some("--fwp-wg" | "--privacy-wg") if mode == Mode::Primary => {
-                let arg = args.next().context(USAGE)?;
-                let port = arg.to_str().context(USAGE)?;
-                ensure!(
-                    !port.starts_with('0') && port.bytes().all(|b| b.is_ascii_digit()),
-                    USAGE
-                );
-                mode = Mode::PrivacyWg(port.parse()?);
-            }
-            Some("--quic-stats") if !stats => stats = true,
-            _ => bail!(USAGE),
-        }
-    }
-    ensure!(
-        !stats || matches!(mode, Mode::QuicBbr | Mode::Hy2Bbr),
-        USAGE
-    );
-    let address = listen.filter(|addr| addr.port() > 0).context(USAGE)?;
-    if let Mode::PrivacyWg(backend) = mode {
-        ensure!(backend != address.port() && udp_ports.is_none(), USAGE);
-    }
-    Ok(Options {
-        address,
-        dir: dir.context(USAGE)?,
-        stats,
-        udp_ports,
-        mode,
-    })
-}
 
 fn credential(dir: &Path, name: &str) -> Result<File> {
+    owned_credential(dir, name, Uid::effective().as_raw())
+}
+
+fn owned_credential(dir: &Path, name: &str, owner: u32) -> Result<File> {
     let file = File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -134,7 +57,7 @@ fn credential(dir: &Path, name: &str) -> Result<File> {
     );
     if name == "server.key" {
         ensure!(
-            meta.uid() == Uid::effective().as_raw()
+            meta.uid() == owner
                 && meta.nlink() == 1
                 && matches!(meta.mode() & 0o7777, 0o400 | 0o600),
             "unsafe key"
@@ -172,32 +95,99 @@ fn tls_config(identity: Identity) -> Result<ServerConfig> {
     Ok(config)
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    if let Err(error) = run().await {
-        eprintln!("{error}");
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
+fn main() -> ExitCode {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if admin::requested(&args) {
+        return admin::run(args);
+    }
+    let json = args.iter().any(|a| a == "--json");
+    let (flags, rest): (Vec<_>, Vec<_>) = args.into_iter().partition(|a| a == "--json");
+    let Ok(options) = cli::options(rest.into_iter()) else {
+        return admin::error(cli::USAGE, json, 2);
+    };
+    if flags.len() > 1 || json && !options.check {
+        return admin::error("Use --json with a management command or --check.", json, 2);
+    }
+    if options.check {
+        return admin::checked(&options.dir, options.mode, json);
+    }
+    match run(options) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => admin::error(&error.to_string(), false, 1),
     }
 }
 
-async fn run() -> Result<()> {
+#[derive(serde::Serialize)]
+struct CertificateLifetime {
+    server_seconds: u64,
+    client_ca_seconds: u64,
+}
+
+fn validate(dir: &Path, mode: Mode) -> Result<CertificateLifetime> {
+    let identity = identity(dir).context("Cannot load server credentials")?;
+    let server = tunnel::hysteria2::deadline(&identity.cert)?;
+    let client_ca = tunnel::hysteria2::deadline(&identity.client_ca)?;
+    if matches!(mode, Mode::PrivacyH3 | Mode::PrivacyWg(_)) {
+        privacy::Grant::load(dir, &identity.cert).context("Cannot load paired device")?;
+    }
+    tls_config(identity).context("Cannot load server credentials")?;
+    let now = tokio::time::Instant::now();
+    Ok(CertificateLifetime {
+        server_seconds: server.saturating_duration_since(now).as_secs(),
+        client_ca_seconds: client_ca.saturating_duration_since(now).as_secs(),
+    })
+}
+
+fn run(options: Options) -> Result<()> {
     let Options {
         address,
         dir,
         mode,
         stats,
         udp_ports,
-    } = options(std::env::args_os().skip(1)).context(USAGE)?;
+        ..
+    } = options;
+    let identity = identity(&dir).context("Cannot load server credentials")?;
     if let Some(ports) = udp_ports {
         ports.enable()?;
     }
-    let identity = identity(&dir).context("Cannot load server credentials")?;
-    let sessions = Arc::new(Semaphore::new(match mode {
-        Mode::Primary | Mode::Hy2 => 256,
-        Mode::Multi | Mode::QuicBbr | Mode::Hy2Bbr | Mode::PrivacyH3 | Mode::PrivacyWg(_) => 128,
-    }));
+    if let Mode::Unified {
+        workers,
+        multi_port,
+    } = mode
+    {
+        #[cfg(target_os = "linux")]
+        return unified::run(address, multi_port, workers, identity);
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (workers, multi_port);
+            anyhow::bail!("Unified mode requires Linux");
+        }
+    }
+    standalone(address, dir, mode, stats, identity)
+}
+
+#[tokio::main]
+async fn standalone(
+    address: SocketAddrV4,
+    dir: PathBuf,
+    mode: Mode,
+    stats: bool,
+    identity: Identity,
+) -> Result<()> {
+    let bind_udp = || UdpSocket::bind(address).context("Cannot bind UDP listener");
+    let bind_tcp = || TcpSocket::bind(address).context("Cannot bind listener");
+    let group = match mode {
+        Mode::Primary => Some(Group::Primary(bind_tcp()?)),
+        Mode::Hy2 => Some(Group::Hy2(bind_udp()?)),
+        Mode::Multi => Some(Group::Multi(bind_tcp()?, bind_udp()?)),
+        Mode::PrivacyH3 | Mode::PrivacyWg(_) | Mode::Hy2Bbr | Mode::QuicBbr => None,
+        Mode::Unified { .. } => unreachable!(),
+    };
+    if let Some(group) = group {
+        return group.serve(identity, None, 0, 1).await;
+    }
+    let sessions = Arc::new(Semaphore::new(128));
     let handshakes = Arc::new(Semaphore::new(32));
     let sources = Arc::new(admission::Sources::default());
     if matches!(mode, Mode::PrivacyH3 | Mode::PrivacyWg(_)) {
@@ -226,46 +216,97 @@ async fn run() -> Result<()> {
         };
         return grant.run(&dir, gateway).await;
     }
-    let quic = match mode {
-        Mode::QuicBbr | Mode::Hy2Bbr => Quic::bbr(stats)?,
-        _ => Quic::Default,
-    };
-    if matches!(mode, Mode::Hy2 | Mode::Hy2Bbr) {
-        return tunnel::hysteria2::Listener::bind(address, identity, quic)?
+    let quic = Quic::bbr(stats)?;
+    if mode == Mode::Hy2Bbr {
+        return tunnel::hysteria2::Listener::bind(bind_udp()?, identity, quic)?
             .serve(sessions, handshakes, sources)
             .await;
     }
-    if mode == Mode::QuicBbr {
-        return tunnel::multi_quic::Listener::bind(address, identity, quic)?
-            .serve(sessions, handshakes, sources)
-            .await;
-    }
-    let udp = if mode == Mode::Multi {
-        let peer = Identity {
-            client_ca: identity.client_ca.clone(),
-            cert: identity.cert.clone(),
-            key: identity.key.clone_key(),
+    tunnel::multi_quic::Listener::bind(bind_udp()?, identity, quic)?
+        .serve(sessions, handshakes, sources)
+        .await
+}
+
+enum Group {
+    Primary(TcpSocket),
+    Hy2(UdpSocket),
+    Multi(TcpSocket, UdpSocket),
+}
+
+impl Group {
+    async fn serve(
+        self,
+        identity: Identity,
+        ready: Option<UnixStream>,
+        index: usize,
+        workers: usize,
+    ) -> Result<()> {
+        let sessions = Arc::new(Semaphore::new(if matches!(self, Self::Multi(..)) {
+            128
+        } else {
+            256
+        }));
+        let (handshakes, sources) = admission::for_worker(index, workers);
+        let (tcp, udp) = match self {
+            Self::Primary(tcp) => (tcp, None),
+            Self::Hy2(udp) => {
+                let listener = tunnel::hysteria2::Listener::bind(udp, identity, Quic::Default)?;
+                initialized(ready)?;
+                return listener.serve(sessions, handshakes, sources).await;
+            }
+            Self::Multi(tcp, udp) => {
+                let peer = Identity {
+                    client_ca: identity.client_ca.clone(),
+                    cert: identity.cert.clone(),
+                    key: identity.key.clone_key(),
+                };
+                (
+                    tcp,
+                    Some(tunnel::multi_quic::Listener::bind(
+                        udp,
+                        peer,
+                        Quic::Default,
+                    )?),
+                )
+            }
         };
-        Some(tunnel::multi_quic::Listener::bind(address, peer, quic)?)
-    } else {
-        None
-    };
-    let tcp = serve_tcp(
-        address,
-        identity,
-        mode,
-        sessions.clone(),
-        handshakes.clone(),
-        sources.clone(),
-    );
-    if let Some(udp) = udp {
-        tokio::select! {
-            result = tcp => result,
-            result = udp.serve(sessions, handshakes, sources) => result,
+        tcp.set_nonblocking(true)?;
+        let listener = TcpListener::from_std(tcp)?;
+        let expires = tunnel::hysteria2::deadline(&identity.cert)?;
+        let mut config = tls_config(identity).context("Cannot load server credentials")?;
+        let multi = udp.is_some();
+        config.alpn_protocols = if multi {
+            tcp_transports().map(|p| p.alpn().to_vec()).collect()
+        } else {
+            vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+        };
+        let tls = TlsAcceptor::from(Arc::new(config));
+        initialized(ready)?;
+        let tcp = serve_tcp(
+            listener,
+            tls,
+            expires,
+            multi,
+            sessions.clone(),
+            handshakes.clone(),
+            sources.clone(),
+        );
+        if let Some(udp) = udp {
+            tokio::select! {
+                result = tcp => result,
+                result = udp.serve(sessions, handshakes, sources) => result,
+            }
+        } else {
+            tcp.await
         }
-    } else {
-        tcp.await
     }
+}
+
+fn initialized(ready: Option<UnixStream>) -> Result<()> {
+    if let Some(mut channel) = ready {
+        channel.write_all(&[1])?;
+    }
+    Ok(())
 }
 
 fn tcp_transports() -> impl Iterator<Item = Transport> {
@@ -276,24 +317,14 @@ fn tcp_transports() -> impl Iterator<Item = Transport> {
 }
 
 async fn serve_tcp(
-    address: SocketAddrV4,
-    identity: Identity,
-    mode: Mode,
+    listener: TcpListener,
+    tls: TlsAcceptor,
+    expires: tokio::time::Instant,
+    multi: bool,
     sessions: Arc<Semaphore>,
     handshakes: Arc<Semaphore>,
     sources: Arc<admission::Sources>,
 ) -> Result<()> {
-    let expires = tunnel::hysteria2::deadline(&identity.cert)?;
-    let mut config = tls_config(identity).context("Cannot load server credentials")?;
-    config.alpn_protocols = if mode == Mode::Multi {
-        tcp_transports().map(|p| p.alpn().to_vec()).collect()
-    } else {
-        vec![b"h2".to_vec(), b"http/1.1".to_vec()]
-    };
-    let tls = TlsAcceptor::from(Arc::new(config));
-    let listener = TcpListener::bind(address)
-        .await
-        .context("Cannot bind listener")?;
     loop {
         let session = sessions.clone().acquire_owned().await?;
         let slot = handshakes.clone().acquire_owned().await?;
@@ -327,7 +358,7 @@ async fn serve_tcp(
             }
             let serve = async move {
                 let alpn = client.get_ref().1.alpn_protocol();
-                if mode == Mode::Multi {
+                if multi {
                     if let Some(kind) = tcp_transports().find(|p| Some(p.alpn()) == alpn) {
                         let _ = tunnel::serve_private(kind, client).await;
                     }
@@ -345,118 +376,5 @@ async fn serve_tcp(
             };
             let _ = tokio::time::timeout_at(deadline, serve).await;
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bbr_listeners_are_exclusive_and_statistics_require_opt_in() {
-        let parse = |flags: &str| {
-            options(
-                format!("--listen 127.0.0.1:443 --credentials-dir credentials {flags}")
-                    .split_whitespace()
-                    .map(OsString::from),
-            )
-        };
-        for (flag, mode) in [
-            ("--hysteria2-bbr", Mode::Hy2Bbr),
-            ("--quic-bbr", Mode::QuicBbr),
-        ] {
-            let options = parse(flag).unwrap();
-            assert_eq!(options.mode, mode);
-            assert!(!options.stats);
-            let options = parse(&format!("--quic-stats {flag}")).unwrap();
-            assert_eq!(options.mode, mode);
-            assert!(options.stats);
-            for bad in [
-                "--multi",
-                "--hysteria2",
-                "--quic-bbr",
-                "--hysteria2-bbr",
-                "--quic-stats --quic-stats",
-            ] {
-                assert!(parse(&format!("{flag} {bad}")).is_err());
-            }
-        }
-        for bad in ["", "--multi", "--hysteria2"] {
-            assert!(parse(&format!("{bad} --quic-stats")).is_err());
-        }
-    }
-
-    #[test]
-    fn hysteria2_is_an_explicit_listener_choice() {
-        let parse = |line: &str| options(line.split_whitespace().map(OsString::from));
-        let required = "--listen 127.0.0.1:443 --credentials-dir credentials";
-        assert_eq!(parse(required).unwrap().mode, Mode::Primary);
-        assert_eq!(
-            parse(&format!("--hysteria2 {required}")).unwrap().mode,
-            Mode::Hy2
-        );
-        assert_eq!(
-            parse(&format!("{required} --hysteria2")).unwrap().mode,
-            Mode::Hy2
-        );
-        assert_eq!(
-            parse(&format!("{required} --multi")).unwrap().mode,
-            Mode::Multi
-        );
-        for bad in [
-            "--multi --multi",
-            "--multi --hysteria2",
-            "--hysteria2 --multi",
-        ] {
-            assert!(parse(&format!("{required} {bad}")).is_err());
-        }
-        assert!(parse("--listen 127.0.0.1:8443 --credentials-dir --multi").is_err());
-        assert!(parse(&format!("{required} --hysteria2 --hysteria2")).is_err());
-        assert!(parse("--listen 127.0.0.1:443 --credentials-dir --hysteria2").is_err());
-    }
-
-    #[test]
-    fn privacy_listeners_are_exclusive_and_cannot_use_the_public_port_for_local_wireguard() {
-        let parse = |flags: &str| {
-            options(
-                format!("--listen 127.0.0.1:443 --credentials-dir credentials {flags}")
-                    .split_whitespace()
-                    .map(OsString::from),
-            )
-        };
-        for flag in ["--fwp-wg", "--privacy-wg"] {
-            assert_eq!(
-                parse(&format!("{flag} 51821")).unwrap().mode,
-                Mode::PrivacyWg(51821)
-            );
-        }
-        for flag in ["--fwp-h3", "--privacy-h3"] {
-            assert_eq!(
-                parse(&format!("{flag} --udp-ports 443")).unwrap().mode,
-                Mode::PrivacyH3
-            );
-        }
-        for bad in [
-            "--fwp-raw",
-            "--privacy-unknown",
-            "--fwp-wg 99 --privacy-h3",
-            "--privacy-wg 99 --fwp-h3",
-            "--privacy-h3 --fwp-h3",
-            "--privacy-wg 99 --fwp-wg 99",
-            "--fwp-wg",
-            "--fwp-wg 0",
-            "--fwp-wg 443",
-            "--fwp-wg +10",
-            "--fwp-wg 001",
-            "--fwp-wg 65536",
-            "--fwp-wg 99 --udp-ports 443",
-            "--fwp-h3 --multi",
-            "--multi --fwp-wg 99",
-            "--fwp-h3 --fwp-wg 99",
-            "--fwp-wg 99 --fwp-h3",
-            "--fwp-h3 --quic-stats",
-        ] {
-            assert!(parse(bad).is_err(), "{bad}");
-        }
     }
 }

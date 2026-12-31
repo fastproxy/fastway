@@ -1,6 +1,6 @@
 use std::{
     io::{self, ErrorKind},
-    net::SocketAddrV4,
+    net::UdpSocket,
     sync::Arc,
 };
 
@@ -56,7 +56,7 @@ pub(crate) fn deadline(cert: &CertificateDer<'_>) -> Result<Instant> {
 }
 
 impl Listener {
-    pub fn bind(address: SocketAddrV4, identity: Identity, quic: Quic) -> Result<Self> {
+    pub fn bind(socket: UdpSocket, identity: Identity, quic: Quic) -> Result<Self> {
         let expires = deadline(&identity.cert)?;
         let mut tls = tls_config(identity).context("Cannot load server credentials")?;
         tls.alpn_protocols = vec![b"h3".to_vec()];
@@ -76,8 +76,13 @@ impl Listener {
             .max_incoming(32)
             .incoming_buffer_size(64 * 1024)
             .migration(false);
-        let endpoint =
-            Endpoint::server(config, address.into()).context("Cannot bind UDP listener")?;
+        let endpoint = Endpoint::new(
+            Default::default(),
+            Some(config),
+            socket,
+            Arc::new(quinn::TokioRuntime),
+        )
+        .context("Cannot bind UDP listener")?;
         Ok(Self {
             quic,
             endpoint,

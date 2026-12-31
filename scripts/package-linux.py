@@ -45,6 +45,10 @@ def collect(target, target_dir, temp, version, build):
         "内核需要单独的配置。使用 GEOIP 国家规则或 GEOSITE 时请按使用指南提供数据文件。\n"
         "网关需要单独配置监听地址和身份。应用 UDP 默认关闭，需在服务端以 --udp-ports 放行目标端口，"
         "并在本地配对节点开启 udp: true。升级已有网关之前请保留回退用的旧程序与配置。\n"
+        "在 Linux VPS 上运行 ./fastway-server --help 查看内置管理命令，可从 Windows、Linux 或 macOS 通过 SSH 调用。\n"
+        "The Linux gateway includes its own Rust CLI. Preview one systemd unit with\n"
+        "./fastway-server plan --unified --workers 2 --json\n"
+        "See deploy/private-proxy.en.md in the source tree for pairing and installation.\n"
         "每个第三方组件保留自己的许可。发布前请核对相应源代码和分发条件。\n"
     ).encode()
     assets["SHA256SUMS"] = "".join(checksum(data, name) for name, data in assets.items()).encode()

@@ -2,13 +2,13 @@
 
 [返回首页](../README.zh-CN.md) · [English](private-proxy.en.md) · [使用指南](../docs/guide.zh-CN.md)
 
-这套配置适合一台 Mac 和一台有公网 IPv4 的 Linux 服务器。Fastway 用 TLS 1.3 双向证书验证连接，默认的 TCP 服务再用 HTTP CONNECT 请求目标。两个方向使用独立的签发证书，客户端核对服务器证书中的 IP。服务端只接受指定签发方的客户端证书。
+这套配置适合一台 Fastway 客户端和一台有公网 IPv4 的 Linux 服务器。Fastway 用 TLS 1.3 双向证书验证连接，默认的 TCP 服务再用 HTTP CONNECT 请求目标。两个方向使用独立的签发证书，客户端核对服务器证书中的 IP。服务端只接受指定签发方的客户端证书。
 
-使用 `fwp-wg` 或 `fwp-h3` 时，请按[专用网关说明](privacy.md)配对。原有部署脚本和服务器页的协议切换菜单用于已有的 H2 方案。
+使用 `fwp-wg` 或 `fwp-h3` 时，请按[专用网关说明](privacy.md)配对。下方的 CLI 和服务器页的协议切换菜单适用于 H2 配置及其配对传输。
 
 ## 使用范围
 
-- 每项服务最多同时处理 32 个未完成的握手，同一来源 IP 最多占 8 个名额。共用公网 IP 的设备共享这一上限。认证完成、失败、取消或 8 秒超时后释放名额。原 TCP 和 Hysteria 2 服务各自执行这些限制。多协议服务的 TCP 与 UDP 共用一组限额。
+- 每组监听器最多同时处理 32 个未完成的握手，同一来源 IP 最多占 8 个名额。共用公网 IP 的设备共享这一上限。认证完成、失败、取消或 8 秒超时后释放名额。主服务和 Hysteria 2 各自执行这些限制。多协议组的 TCP 与 UDP 共用一组限额。
 - 服务端仍然要求可信的客户端证书。请求客户端证书时不再附带客户端 CA 名称列表。发起握手的一方仍能读取服务端证书和签发者信息。
 - 自动生成的配置只有一个节点，没有订阅和直连备用。选用规则模式时，连接失败会报错。手动切到直连、退出 Fastway 或关闭 TUN 后，系统可以直接联网。系统代理模式只覆盖遵守代理设置的应用。
 - 配置中的 `x-fastway-preconnect: true` 会在收到实际回包后为 `chatgpt.com`、`api.openai.com`、`openai.com` 的 443 端口各保留至多一个备用连接。预连接使用经过双向认证的通道，不会提前发送网页请求，闲置 6 秒后关闭。同一域名连续两次预连接过期后，暂停补充。若请求间隔有规律，允许再延后尝试一次。6 秒内收到两次实际回包也会恢复补充。命中可用的预连接后，过期计数清零。即使不再访问该站点，预连接也会多发送一次对该站点的 CONNECT。设为 `false` 可关闭网站预连接，保留 H2 网关连接复用。
@@ -18,7 +18,7 @@
 
 ## 复用连接和选择直连域名
 
-脚本新生成的配置使用 `network: h2`，国内直连默认关闭。现有配置保持原样。要复用网关连接，请在私人节点上添加 `network: h2`。示例还用 `x-fastway-domestic-direct: true` 开启了可选的国内直连。请编辑原有私人配置，保留实际服务器 IP、预连接选项、已有规则和备用截止时间。下面的示例使用文档专用地址。
+新生成的配置使用 `network: h2`，国内直连默认关闭。现有配置保持原样。要复用网关连接，请在私人节点上添加 `network: h2`。示例还用 `x-fastway-domestic-direct: true` 开启了可选的国内直连。请编辑原有私人配置，保留实际服务器 IP、预连接选项、已有规则和备用截止时间。下面的示例使用文档专用地址。
 
 ```yaml
 mode: rule
@@ -51,15 +51,8 @@ rules:
 
 客户端和网关都需升级到 0.3.3 或更新版，两端默认关闭。按应用实际需求放行目标端口。本机能访问 Fastway 混合代理的进程都能使用这些端口。
 
-1. **新网关**在下方首次部署命令中加上 `--udp-ports 443,3478-3481`。脚本会配置主服务，在生成的本地配置中设置 `udp: true`。**已有网关**请先备份服务文件和程序，升级程序后，在服务原有的 `ExecStart` 中添加该选项。保留原来的证书路径、监听地址和模式参数。使用默认主服务时，可执行 `sudo systemctl edit fastway-server.service` 写入以下覆盖配置。
-
-```ini
-[Service]
-ExecStart=
-ExecStart=/usr/local/bin/fastway-server --udp-ports 443,3478-3481 --listen 0.0.0.0:443 --credentials-dir %t/fastway-server
-```
-
-2. 执行 `sudo systemctl daemon-reload`，在维护时段重启已修改的服务。重启会中断现有连接。通过 `systemctl is-active fastway-server.service` 确认服务状态。如果还会使用多协议、Hysteria 2 或 BBR 服务，请分别为相应服务设置允许的端口，保留各自单元中的模式和路径。这里指定的是网关向外发送 UDP 的目标端口，无需新增监听端口。
+1. **新网关**请在预检、验证和安装命令中加上 `--udp-ports 443,3478-3481`。根据已安装单元生成的客户端配置会带上 `udp: true`。所有工作进程组共用同一份允许列表。
+2. **已有托管单元**请在维护时段运行 `sudo fastway-server config set --udp-ports 443,3478-3481`，再运行 `sudo fastway-server doctor`。变更会重启正在运行的服务。使用 `--no-udp` 可关闭转发。若单独部署了其他服务，请分别在对应单元的 `ExecStart` 中设置端口，保留原有模式和路径。此选项指定出站 UDP 目标端口，无需新增监听端口。
 3. 在已有本地配置的配对节点上加 `udp: true`，保留真实的服务器 IP、端口和传输模式。下方 IP 仅作示例。重连后使用 TUN 或支持 UDP ASSOCIATE 的 SOCKS5 客户端。确认选中的节点、UDP 流量计数和已知目标的实际回包。TCP 探测成功或界面出现 UDP 标记都不足以确认已转发。
 
 ```yaml
@@ -74,6 +67,70 @@ proxies:
 H2、Hysteria 2、Hysteria、TUIC v4/v5 和 HTTP/3 分别为应用 TCP 和 UDP 复用独立的连接。首个 UDP 目标会额外建立双向认证连接，后续目标可以复用它。每种流量在每个 H2 连接池中最多保留两条连接，每条最多 96 个并发流。每种 QUIC 传输为两类流量各缓存一个会话，每个会话最多 64 个并发流。两类流量共用设备身份和握手退避策略，仍会争用实际线路带宽。
 
 每个网关进程最多接纳 128 条 UDP 流，闲置 60 秒即关闭。向目标发送的数据共享 64 MiB/s 的额度，允许突发 8 MiB，每包至少按 1 KiB 计。证书过期规则照常生效。要停止转发，在本地移除 `udp: true` 后重连。要取消所有客户端的访问，还需移除服务器参数，重启相应服务。TCP 目标仍限 80 和 443。
+
+## 用一个服务运行多个工作进程
+
+请使用当前代码构建的 Linux 发布版，并满足[首次部署](#首次部署)的要求。一个 `fastway-server.service` 启动一个主进程和三组工作进程，共用同一份二进制文件和配对身份。各组覆盖的 [21 种传输](#增设多协议服务)见下文。
+
+| 分组 | 默认监听 | 使用 `--workers 2` |
+| --- | --- | --- |
+| HTTPS | TCP 443 | 2 个进程处理 HTTP/2 和 HTTP/1.1 |
+| Hysteria 2 | UDP 443 | 2 个进程处理私有 Hysteria 2 |
+| 多协议 | TCP 和 UDP 8443 | 2 个进程，每个都同时处理 TCP 和 UDP |
+
+这个例子共运行 7 个进程。省略 `--workers` 时每组默认 1 个工作进程。省略所有合并部署选项时保留原来的单进程 TCP 部署。WireGuard、专用隐私模式和可选的 BBR 监听器仍需另行配置。
+
+### 预览服务
+
+可以在 VPS 上使用 Linux 版本，也可以在本地使用为当前系统编译的版本。下面的预览命令不会联网或写入文件。
+
+```sh
+./fastway-server plan --unified --workers 2 --json
+./fastway-server unit --unified --workers 2
+./fastway-server profile 192.0.2.10 --unified --workers 2
+```
+
+[首次部署](#首次部署)时沿用预览参数。要替换 8443，加上 `--multi-port 18443`。生成的 H2 配置通过 `x-fastway-multi-port` 记录辅助端口，仍用主端口查找配对身份。三组共用可选的 [UDP 目标端口允许列表](#转发应用-udp)。关闭应用 UDP 转发时仍可使用 QUIC。
+
+### 管理服务
+
+在 VPS 上运行 `fastway-server --help`。使用 Windows PowerShell、Linux 或 macOS 时，可通过 SSH 调用同一个 CLI。把 `gateway` 换成已核对主机指纹的 SSH 别名。仅在管理员账号已有免交互授权时使用 `sudo -n`，否则登录 VPS 后交互式执行 `sudo`。CLI 调用本机 systemd，无需开放管理端口。
+
+```sh
+ssh gateway 'fastway-server status --json'
+ssh gateway 'sudo -n /usr/local/bin/fastway-server doctor --json'
+```
+
+PowerShell 可用 `(ssh gateway 'fastway-server status --json' | ConvertFrom-Json).running_workers` 直接读取字段。自动化管理时还需检查 SSH 退出码，连接失败时可能收不到 JSON。
+
+| 接在 `fastway-server` 后的命令 | 用途 |
+| --- | --- |
+| `status`、`workers list` | 查询服务、开机启动状态和各组进程 PID。对照 `running_workers` 和 `workers_per_group` 检查数量。服务停止或未安装时，状态查询仍可成功。 |
+| `protocols list`、`protocols list --installed` | 列出全部配对协议，或只列出已安装单元配置的协议。 |
+| `config show`、`config validate` | 查看已安装的配置，或用 sudo 检查服务单元和凭据。 |
+| `verify`、`doctor` | 用 sudo 核对运行中的程序和参数、工作进程、监听套接字的归属和运行目录中的证书副本。`doctor` 还会检查已安装的凭据并逐项报告失败原因。配对流量需要另行验证。 |
+| `logs -n 50`、`logs --follow` | 读取最多 1,000 条近期日志或持续跟踪新日志。日志权限受限时使用 sudo。 |
+| `start`、`stop`、`restart` | 启动、停止或重启服务。停止和重启会断开所有分组的连接。 |
+| `enable`、`disable` | 设置是否开机启动，当前运行状态保持不变。 |
+| `workers scale 4` | 把运行中的多进程服务调到每组 4 个进程。 |
+| `config set --multi-port 18443`、`config set --https-only` | 修改指定的设置，或恢复到单个 HTTPS 监听器。调整监听端口时同步检查防火墙和客户端配置。 |
+
+变更操作使用 sudo。修改配置会重启正在运行的各组进程，断开已有连接。已停止的服务保持停止，重复应用相同配置不会改变 PID。重启或监听检查失败时，CLI 会尝试恢复原单元和运行状态。操作中断或回滚失败后，先检查 `status`、`logs` 和单元内容。CLI 拒绝改写自定义单元或带有额外覆盖配置的单元。
+
+所有管理命令都支持 `--json`。退出码 0 表示成功，1 表示操作失败，2 表示参数错误。标准输出是包含 `ok` 的 JSON 对象，失败时还包含 `error` 字符串。`logs --follow --json` 每行输出一个对象。Agent 可使用仓库内的 [Fastway VPS 英文技能](../.agents/skills/fastway-vps/SKILL.md)。
+
+每个工作进程使用各自的监听套接字，Linux 在共享端口的进程间分配新连接。一条复用连接始终由同一进程处理。主进程会保留套接字并替换意外退出的工作进程。退出进程上的连接会中断，Fastway 不会重放请求。一分钟内替换次数超过 8 次或工作进程启动失败时，主进程退出。systemd 单元限制自动重启次数。
+
+各组的握手名额分给组内的工作进程，繁忙的进程可能先用完自己的份额。会话和应用 UDP 限额按进程执行。整个单元最多使用 576 MiB 内存和 192 个任务。增加进程数前请检查资源占用。主进程在当前 Linux 网络命名空间内为这个服务保留两个端口号。
+
+### 迁移已有网关
+
+保留客户端配对身份和 `/etc/fastway-server`。先备份旧程序、单元文件、覆盖配置、开机启动设置和客户端配置。若各组需要不同的应用 UDP 策略，请继续分开部署。
+
+1. 将 `fastway-server unit` 的输出与现有单元对比，迁移前逐项检查本地覆盖配置。在维护时段换上匹配的 Linux 程序。正在运行的旧进程需要重启才能加载新程序。
+2. 停止并禁用占用新端口的独立 `fastway-multi` 和 `fastway-hysteria2` 服务，保留原文件以便回退。
+3. 对于标准 HTTPS 单元，运行 `sudo fastway-server restart` 加载新程序，再运行 `sudo fastway-server config set --unified --workers 2`。用 `sudo fastway-server doctor --json` 检查服务，再从每组各选一种传输实际测试。
+4. 沿用已有路由规则，使 `x-fastway-multi-port` 和各端口覆盖项与新监听端口一致。如需回退，停止合并后的服务，恢复原文件，执行 `sudo systemctl daemon-reload`，再恢复原本的开机启动设置和运行状态。
 
 ## 增设多协议服务
 
@@ -172,38 +229,76 @@ x-fastway-standby:
 
 ## 首次部署
 
-目标机需要 systemd、OpenSSL、iproute2、tar、coreutils 和空闲的 TCP 443。先从云控制台核对 SSH 主机指纹，在本机为这台机器配置 SSH 别名，并确认可以无交互登录。部署脚本需要 root 权限，普通管理员账号可加 `--sudo` 使用免交互 sudo。脚本不修改 SSH 或防火墙。
+Linux VPS 需提供 systemd、procfs、`/usr/bin/systemctl` 和 `/usr/bin/install`，查询日志还需 `/usr/bin/journalctl`。服务和管理 CLI 集成在同一个 Rust 二进制中。管理 VPS 无需 Python 或 Mac，命令不会修改 SSH 和防火墙设置。
 
-在 Mac 上从项目根目录构建应用。
+### 1. 准备 VPS
 
-```sh
-./scripts/build-app.sh release
-```
+选择可信的、与 VPS 架构匹配的 Linux 构建。自行编译时，在同架构 Linux 的仓库根目录运行 `(cd Server && cargo build --release --locked)`，使用 `Server/target/release/fastway-server`。先从云控制台核对 SSH 主机指纹。示例使用 SSH 别名 `gateway` 和文档地址 `192.0.2.10`，请替换成自己的主机和公网 IPv4 地址。
 
-在与云主机同架构的 Linux 环境中，从项目根目录构建服务端。macOS 生成的 Mach-O 文件不能用于 Linux。
+从管理电脑将二进制上传到新的私有目录，对比可信构建的 SHA-256 后再执行。多进程模式需要允许指定来源访问 443 和 8443 的 TCP 和 UDP。仅部署 HTTPS 时，后续所有步骤都省略 `--unified --workers 2`，只放行 TCP 443。
 
 ```sh
-(cd Server && cargo build --release --locked)
+ssh gateway 'mkdir -m 700 fastway-setup'
+scp ./fastway-server gateway:fastway-setup/fastway-server
+ssh gateway 'cd fastway-setup && chmod 700 fastway-server && sha256sum fastway-server'
 ```
 
-将 Linux 的服务端文件复制到 Mac 的独立目录。以下示例假定它保存在 `$HOME/fastway-linux/`。请将 SSH 别名和文档示例地址 `192.0.2.1` 替换为实际值。客户端需要 Python 3.9 及以上和 OpenSSL 3。若系统使用 LibreSSL，可将 `OPENSSL` 指向已有的 OpenSSL 3 可执行文件。
+在 VPS 上检查已有安装和端口占用。预检会短暂绑定新端口，不会监听请求。已有服务请参照[迁移说明](#迁移已有网关)。
 
 ```sh
-host=your-ssh-alias
-ip=192.0.2.1
-binary="$HOME/fastway-linux/fastway-server"
-python3 -B scripts/deploy-server.py "$host" "$ip" "$binary"
+cd ~/fastway-setup
+sudo ./fastway-server preflight --unified --workers 2 --json
 ```
 
-脚本拒绝覆盖已有服务、程序、证书目录或本机身份。服务器在本机生成自己的私钥，只送回证书请求。Mac 在内存中生成两把临时签发密钥，签发后不保存它们。上传前后核对程序和证书的 SHA-256。服务以 systemd 动态用户启动，限制进程权限、内存和并发，随系统启动。
+### 2. 创建客户端证书请求
 
-若上传时 SSH 中断，先检查远端的 `systemctl status fastway-server`、`ss -ltnp 'sport = :443'` 和 `/etc/.fastway-*`。不要直接删除本机身份或覆盖运行中的服务。
+在实际运行 Fastway 客户端的设备上，新建身份目录并生成私钥和公开签名请求。`client.key` 始终保留在这台设备上。若管理电脑和客户端分开，只通过可信渠道交换公开的证书请求和证书。
+
+```sh
+umask 077
+ip=192.0.2.10
+dir="$HOME/.fastway/identities/$ip-443"
+mkdir -p "$HOME/.fastway/identities"
+./fastway-server identity request --out "$dir"
+scp "$dir/client.csr" gateway:fastway-setup/client.csr
+```
+
+此处使用对应客户端系统的构建。若设备上没有可执行的 `fastway-server`，可以用下面的 OpenSSL 3 命令替换 `identity request` 这一行。
+
+```sh
+mkdir -m 700 "$dir" &&
+  openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -sha256 \
+    -subj /CN=fastway-client -keyout "$dir/client.key" -out "$dir/client.csr"
+```
+
+### 3. 在 VPS 上签发证书并安装
+
+确认请求来自预期设备。使用上传文件的普通账号签发身份并检查待安装的凭据。服务端私钥留在 VPS 上。CLI 为两端使用不同的临时签发密钥，签发后不保存这些密钥。
+
+```sh
+cd ~/fastway-setup
+./fastway-server identity issue --ip 192.0.2.10 --client-csr client.csr --out pair
+./fastway-server config validate --credentials-dir pair/server --unified --workers 2
+sudo ./fastway-server install --credentials-dir pair/server --unified --workers 2 --json
+sudo /usr/local/bin/fastway-server doctor --json
+/usr/local/bin/fastway-server profile 192.0.2.10 --installed > pair/client/fastway.yaml
+```
+
+任何一步失败都先停下检查。安装命令将自身复制到 `/usr/local/bin/fastway-server`，将凭据存入 `/etc/fastway-server`，启动 `/etc/systemd/system/fastway-server.service` 并设置为开机启动。服务以动态用户运行。安装命令拒绝覆盖已有单元、凭据目录或其他二进制。验证通过后，妥善保管或清理 `pair/server` 中暂存的服务端私钥，保留已安装的凭据。
+
+### 4. 取回客户端公开文件
+
+在客户端设备上沿用第二步的 `dir`，确保私钥仅限本人读取，身份目录权限为 0700。若主端口不是 443，各步骤请统一使用对应的 `IP-PORT` 目录。
+
+```sh
+scp gateway:fastway-setup/pair/client/client.crt gateway:fastway-setup/pair/client/server-ca.crt gateway:fastway-setup/pair/client/fastway.yaml "$dir/"
+```
 
 ## 连接和验证
 
 1. 保留原配置及其关联文件。在 Fastway 中断开旧连接，点「导入配置」。按 ⇧⌘G 打开路径栏，输入 `~/.fastway/identities/`，进入对应的 `IP-443` 目录，选 `fastway.yaml`。
 2. 选择 TUN 或系统代理。连接后应显示服务节点 `Private`。如果应用报告配置不可用，确认正在使用带 `fastway-mtls` 支持的新版内核。
-3. 在项目根目录运行下面任一命令。测试通过 HTTPS 向 Cloudflare 核对出口，再请求 Google 或 Cloudflare 的 204 连接检查地址。若云主机通过 NAT 访问公网，使用云主机实际的出口地址作比较。
+3. 如需从客户端验证外网连接，可在项目根目录运行下面任一 Python 命令。测试通过 HTTPS 向 Cloudflare 核对出口，再请求 Google 或 Cloudflare 的 204 连接检查地址。若云主机通过 NAT 访问公网，使用云主机实际的出口地址作比较。
 
 ```sh
 python3 -B scripts/verify-private.py "$ip" --tun
@@ -213,9 +308,9 @@ python3 -B scripts/verify-private.py "$ip" --port 7890
 
 ## 停用、换证和恢复
 
-在服务器执行 `systemctl disable --now fastway-server` 可立即断开 TCP 会话并停止 TCP 服务的开机启动。若装过 UDP 服务，停用旧身份前还要执行 `systemctl disable --now fastway-hysteria2.service`。装有多协议服务时一并执行 `systemctl disable --now fastway-multi.service`。每个进程各自持有已加载的凭据。需要恢复旧网络时，先断开 Fastway，再导入原配置。使用备份恢复时，`profile.yaml` 与 `profile.json` 必须来自同一份备份，完全退出应用后才可还原。
+在服务器执行 `sudo fastway-server stop` 会断开所有托管分组的连接。执行 `sudo fastway-server disable` 可关闭开机启动。若装过 UDP 服务，停用旧身份前还要执行 `systemctl disable --now fastway-hysteria2.service`。装有多协议服务时一并执行 `systemctl disable --now fastway-multi.service`。每个进程各自持有已加载的凭据。需要恢复旧网络时，先断开 Fastway，再导入原配置。使用备份恢复时，`profile.yaml` 与 `profile.json` 必须来自同一份备份，完全退出应用后才可还原。
 
-证书有效期为 365 天。可用以下命令检查到期时间，第二条在到期前 30 天内返回非零退出码。
+设备证书有效期为 365 天。在服务器上运行 `sudo fastway-server doctor --json` 或 `sudo fastway-server config validate --json`，可从 `valid_for.server_seconds` 和 `valid_for.client_ca_seconds` 读取服务端证书和客户端 CA 的剩余有效秒数。客户端证书请在设备上单独检查，第二条命令在到期前 30 天内返回非零退出码。
 
 ```sh
 cert="$HOME/.fastway/identities/$ip-443/client.crt"

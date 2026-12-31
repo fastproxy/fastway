@@ -49,12 +49,15 @@ Two [paired privacy modes](deploy/privacy.en.md) are available in this developme
 
 For `fwp-wg`, keep backend UDP port 51821 closed to the public network. The public WireGuard instructions below apply only to the older H2 profile. At pairing time, you can enable strict DNS over TLS inside the WireGuard tunnel. The HTTP/3 gateway uses its system resolver. See the [Safari and Chrome comparison](docs/fwp-validation.zh-CN.md) and the [earlier call and recovery study](docs/privacy-validation.zh-CN.md) in Chinese.
 
-New profiles from the deployment script use `network: h2` to share authenticated TCP connections. Existing profiles keep their settings. Omitting `network` selects HTTP/1.1.
+Manage the Linux gateway directly with `fastway-server` or over SSH from Windows, Linux or macOS. The Rust binary includes the service and its CLI. It needs no Python or management port. [First deployment](deploy/private-proxy.en.md#first-deployment) covers pairing and installation.
+
+Profiles from `fastway-server profile` use `network: h2` to share authenticated TCP connections. Existing profiles keep their settings. Omitting `network` selects HTTP/1.1.
 
 With one paired H2 node and no subscription providers, open **服务器** (Server) or press **⌘6** to [compare transports](docs/guide.md#compare-private-transports). Changes apply to new connections without restarting TUN. Choose **默认 H2** to use the profile’s routing and standby settings.
 
 | Goal | Setup |
 | --- | --- |
+| Run 21 paired transports in one systemd service | [Deploy a unified Linux gateway](deploy/private-proxy.en.md#run-one-service-with-multiple-workers). Preview two workers per group and one supervisor with `fastway-server plan --unified --workers 2 --json`. Agents can use [`$fastway-vps`](.agents/skills/fastway-vps/SKILL.md). |
 | Choose H2 or WireGuard per connection in 0.3.5 | [Pair WireGuard](deploy/wireguard-mac/README.md) with its own keys on UDP 51821. Select [按流量分流](docs/guide.md#route-by-traffic) and click **应用设置**. Browsing and recognized AI services use H2. Known video and download hosts use WireGuard. Earlier direct and reject rules still apply in rule mode. |
 | Compare more transports | The [multi-protocol service](deploy/private-proxy.en.md#add-the-multi-protocol-service) uses the existing certificates on TCP and UDP 8443. You can also run [QUIC BBR listeners](deploy/private-proxy.en.md#quic-bbr) alongside it. |
 | Test Hysteria 2 separately | Keep the TCP service running and [test UDP 443](deploy/private-proxy.en.md#test-hysteria-2-alongside-tcp) with the same certificates. The dedicated [single-node profile](docs/guide.md#choose-a-private-gateway-transport) has no TCP fallback or standby. |
