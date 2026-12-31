@@ -49,7 +49,7 @@ cat > "$scratch/release.json" <<JSON
   "platform": "macos",
   "version": "$version",
   "minimumSystemVersion": "$minimum",
-  "requirements": "Requires macOS $minimum or later on Apple silicon. Open the disk image and drag Fastway to Applications. This build is not notarized. After the first launch is blocked, allow Fastway in System Settings > Privacy & Security.",
+  "requirements": "Requires macOS $minimum or later on Apple silicon. To update, choose Quit Fastway from its menu bar icon first. Open the disk image and drag Fastway to Applications. This build is not notarized. After the first launch is blocked, allow Fastway in System Settings > Privacy & Security.",
   "assets": [
     { "file": "$name", "architecture": "arm64", "kind": "dmg" }
   ]
