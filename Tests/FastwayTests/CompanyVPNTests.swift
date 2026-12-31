@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Testing
 @testable import Fastway
 @testable import FastwayCore
@@ -240,6 +241,9 @@ struct CompanyVPNTests {
         let pipe = Pipe()
         let control = try CompanyVPNControl(configuration: configuration(), writer: pipe.fileHandleForWriting)
         try pipe.fileHandleForReading.close()
+        var writer = pollfd(fd: pipe.fileHandleForWriting.fileDescriptor, events: Int16(POLLHUP | POLLERR), revents: 0)
+        let ready = poll(&writer, 1, 1000)
+        try #require(ready == 1 && writer.revents & writer.events != 0)
         #expect(throws: FastwayError.self) { try control.connect(keyPassword: "", password: "") }
         #expect(control.status == .disconnected)
     }

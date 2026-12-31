@@ -179,8 +179,8 @@ class PrivatePrivacy(PrivateUdpFixture):
                 self.assertFalse(select.select([direct, outside], [], [], 0.25)[0])
 
     def test_private_control_does_not_announce_the_protocol_before_authentication(self):
-        with udp() as outside, socket.socket() as listener, udp() as client:
-            port = outside.getsockname()[1]
+        with socket.socket(type=socket.SOCK_DGRAM) as outside, socket.socket() as listener, udp() as client:
+            port = self.reserve_port(outside)
             listener.bind((LOCAL, port))
             listener.listen()
             listener.settimeout(3)
