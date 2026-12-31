@@ -6,12 +6,16 @@ import SwiftUI
 struct ConnectionToolbar: ToolbarContent {
     let session: SessionStore
 
+    private var selectedTransport: Transport {
+        session.authorization != nil && session.phase == .connected ? .tunnel : session.transport
+    }
+
     var body: some ToolbarContent {
         if session.phase != .needsRecovery {
             ToolbarItem {
                 Picker(
                     tr("Connection Method"),
-                    selection: Binding(get: { session.transport }, set: { session.setTransport($0) })
+                    selection: Binding(get: { selectedTransport }, set: { session.setTransport($0) })
                 ) {
                     ForEach(Transport.allCases, id: \.self) { Text($0.title).tag($0) }
                 }

@@ -38,7 +38,7 @@ public enum SessionNotice: Equatable, Sendable {
         case .refreshFailed(let provider, _): tr("Refresh failed for \(provider)")
         case .recoveryFailed(let error): tr("Couldn’t restore network settings · \(error.message)")
         case .engine(let warning): warning.message
-        case .proxyOverridden: tr("System proxy changed by another app. Some traffic bypasses Fastway.")
+        case .proxyOverridden: tr("Some traffic bypasses Fastway. System proxy changed by another app.")
         case .engineExited: tr("Fastway background process exited")
         case .recoveryLost: tr("Recovery helper exited · System proxy restored")
         case .tunnelLost(nil): tr("TUN stopped or the network changed")

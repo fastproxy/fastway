@@ -95,6 +95,7 @@ final class AppModel {
             guard let self, preferences.notifiesOnDisconnect else { return }
             notifier.post(notice)
         }
+        session.onAuthorizationRequired = { [weak self] in self?.showMain() }
         observeAppearance()
         if !isIsolated {
             automation.start()

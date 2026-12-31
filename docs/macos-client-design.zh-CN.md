@@ -41,7 +41,7 @@
 | --- | --- | --- | --- |
 | `background.primary` | `#FFFFFF` | `#07080A` | 无渐变的内容区 |
 | `background.secondary` | `#F4F6F8` | `#202127` | 卡片、分组容器 |
-| `background.elevated` | `#FFFFFF` | `#292B32` | 弹窗 |
+| `background.elevated` | `#FFFFFF` | `#292B32` | 弹窗、浮动通知 |
 | `background.sidebar` | `#E6EBEF` | `#131418` | 侧边栏 |
 | `text.primary` | `#07080A` | `#FFFFFF` | 标题、正文 |
 | `text.secondary` | `#515860` | `#B6BCC4` | 说明、次要数值 |
@@ -153,6 +153,7 @@
 - 设置窗口使用侧边栏切换分类。工具栏标签的文字直接采用强调色，在深色外观下对比度不足。
 - 圆角：卡片 16，图标底板 9，导航项 8，分段标签 6。
 - 卡片使用 `stage.tile` 填充和 `separator` 描边，不使用阴影。
+- 全局通知使用 `NoticeCapsule`：顶部居中，单行，高度 36，最大宽度 420，使用 `background.elevated` 填充、`separator` 描边和浅阴影。阴影仅用于该浮层。
 - 内容区的次要操作使用系统带边框按钮，不使用玻璃按钮。玻璃效果仅用于工具栏和侧边栏。
 - 工具栏、搜索框和检查器使用系统的 `.toolbar`、`.searchable` 和 `.inspector`，不自绘替代品。
 - 概览页的连接方式、路由模式和连接按钮依次位于工具栏尾侧，连接按钮为唯一主操作；连接后改为无着色的“断开连接”。

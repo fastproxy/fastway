@@ -152,4 +152,80 @@ struct TransportTests {
         #expect(!engine.isRunning && !engine.requiresCleanup)
         #expect(engine.tunnelRecoveryAttempts == 1)
     }
+
+    @Test func firstTunnelConnectionWaitsForAuthorizationThenConnects() async throws {
+        let engine = FixtureEngine()
+        engine.preferredTransport = .tunnel
+        engine.tunnelNeedsAuthorization = true
+        let store = SessionStore(engine: engine, pollInterval: .milliseconds(5))
+        await store.start()
+        defer { try? store.prepareForQuit() }
+        var requests = 0
+        store.onAuthorizationRequired = { requests += 1 }
+        let refused = try #require(store.connect())
+        #expect(await refused.value == .tunnelAuthorizationRequired)
+        #expect(store.authorization == .explaining && store.phase == .disconnected && store.notice == nil)
+        #expect(!engine.isRunning && requests == 1)
+
+        engine.authorizationFailure = .tunnelAuthorizationCancelled
+        store.authorizeTunnel()
+        #expect(store.authorization == .waiting)
+        try await eventually { store.authorization == .failed(.tunnelAuthorizationCancelled) }
+        #expect(!engine.isRunning && store.notice == nil)
+
+        engine.authorizationFailure = nil
+        store.authorizeTunnel()
+        try await eventually { store.phase == .connected }
+        #expect(store.authorization == nil && store.transport == .tunnel)
+    }
+
+    @Test func authorizingWhileConnectedKeepsTheProxyUntilTheSwitch() async throws {
+        let (engine, store) = try await connected(.systemProxy)
+        defer { try? store.prepareForQuit() }
+        engine.tunnelNeedsAuthorization = true
+        engine.authorizationDelay = .milliseconds(80)
+        let refused = try #require(store.setTransport(.tunnel))
+        #expect(await refused.value == .tunnelAuthorizationRequired)
+        store.authorizeTunnel()
+        #expect(store.phase == .connected && store.transport == .systemProxy)
+        store.cancelAuthorization()
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(store.authorization == nil && store.transport == .systemProxy && engine.activeTransport == .systemProxy)
+
+        engine.tunnelNeedsAuthorization = true
+        _ = store.setTransport(.tunnel)
+        store.authorizeTunnel()
+        try await eventually { store.transport == .tunnel && store.phase == .connected }
+        #expect(engine.preferredTransport == .tunnel)
+    }
+
+    @Test func choosingTheSystemProxyInsteadOfAuthorizingConnects() async throws {
+        let engine = FixtureEngine()
+        engine.preferredTransport = .tunnel
+        engine.tunnelNeedsAuthorization = true
+        let store = SessionStore(engine: engine, pollInterval: .milliseconds(5))
+        await store.start()
+        defer { try? store.prepareForQuit() }
+        _ = store.connect()
+        store.connectWithSystemProxy()
+        try await eventually { store.phase == .connected }
+        #expect(store.authorization == nil && store.transport == .systemProxy)
+    }
+
+    @Test func unresponsiveServiceOffersARepair() async throws {
+        let engine = FixtureEngine()
+        engine.preferredTransport = .tunnel
+        engine.connectFailure = .tunnelFailed(.serviceUnavailable)
+        engine.connectDelay = .milliseconds(1)
+        let store = SessionStore(engine: engine, pollInterval: .milliseconds(5))
+        await store.start()
+        defer { try? store.prepareForQuit() }
+        let task = try #require(store.connect())
+        #expect(await task.value == .tunnelFailed(.serviceUnavailable))
+        #expect(store.authorization == .failed(.tunnelFailed(.serviceUnavailable)))
+        engine.connectFailure = nil
+        store.authorizeTunnel()
+        try await eventually { store.phase == .connected }
+        #expect(store.transport == .tunnel && store.authorization == nil && store.notice == nil)
+    }
 }

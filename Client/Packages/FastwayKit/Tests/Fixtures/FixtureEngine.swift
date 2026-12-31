@@ -9,6 +9,16 @@ public final class FixtureEngine: EngineService {
     public var supportsTransportChanges = true
     public var automaticallyRecoverTunnel = true
     public var transportFailure: ClientError?
+    public var tunnelNeedsAuthorization = false
+    public var authorizationFailure: ClientError?
+    public var authorizationDelay: Duration = .milliseconds(1)
+
+    public func authorizeTunnel() async throws {
+        try await Task.sleep(for: authorizationDelay)
+        if let authorizationFailure { throw authorizationFailure }
+        tunnelNeedsAuthorization = false
+    }
+
     public var tunnelRecoveryFailures: [TunnelRecoveryFailure] = []
     public private(set) var tunnelRecoveryAttempts = 0
     public var recoveryDelay: Duration = .milliseconds(1)

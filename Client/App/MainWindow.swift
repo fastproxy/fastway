@@ -34,6 +34,9 @@ struct MainWindow: View {
         }
         .importsProfile(isPresented: $app.isImporting, candidate: $app.importCandidate, session: app.session)
         .sheet(item: $app.editor) { SubscriptionSheet(session: app.session, editor: $0) }
+        .sheet(isPresented: Binding(
+            get: { app.session.authorization != nil }, set: { if !$0 { app.session.cancelAuthorization() } }
+        )) { TunnelAuthorizationSheet(session: app.session) }
         .dropDestination(for: URL.self) { urls, _ in
             guard app.session.canEditProfile, let url = urls.first(where: isProfile) else { return }
             app.importCandidate = url
@@ -53,13 +56,14 @@ private struct MainDetail: View {
     @Bindable var app: AppModel
 
     var body: some View {
-        VStack(spacing: 0) {
-            SessionFeedback(session: app.session, showsConnectionAlerts: app.page != .overview && !app.showsConnectionPlaceholder)
-                .padding(.horizontal, Theme.Spacing.page)
-            pages
-        }
-        .frame(minWidth: 760)
-        .stagePage(fadesBandsAtTop: app.page != .overview)
+        pages
+            .frame(minWidth: 760, maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .top) {
+                SessionFeedback(
+                    session: app.session, showsConnectionAlerts: app.page != .overview && !app.showsConnectionPlaceholder
+                )
+            }
+            .stagePage(fadesBandsAtTop: app.page != .overview)
     }
 
     @ViewBuilder private var pages: some View {

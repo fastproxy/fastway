@@ -54,6 +54,7 @@ struct LiveNetworkTests {
         await store.start()
         var failure: (any Error)?
         do {
+            if mode != .systemProxy, engine.tunnelNeedsAuthorization { try await engine.authorizeTunnel() }
             let launch = try #require(store.connect())
             if let error = await launch.value { throw error }
             let port = try #require(store.proxyPort)

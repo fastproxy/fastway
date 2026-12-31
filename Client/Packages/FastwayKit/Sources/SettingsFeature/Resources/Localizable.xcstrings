@@ -147,6 +147,22 @@
         }
       }
     },
+    "Afterward": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以后"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "之後"
+          }
+        }
+      }
+    },
     "Allow Fastway in System Settings > General > Login Items.": {
       "localizations": {
         "zh-Hans": {
@@ -175,6 +191,70 @@
           "stringUnit": {
             "state": "translated",
             "value": "外觀"
+          }
+        }
+      }
+    },
+    "Authorization was canceled. TUN is off and your network settings are unchanged.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系统授权已取消，TUN 没有开启，网络设置保持原样。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統授權已取消，TUN 沒有開啟，網路設定維持原樣。"
+          }
+        }
+      }
+    },
+    "Authorize Again": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新授权"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新授權"
+          }
+        }
+      }
+    },
+    "Authorize and Connect": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "授权并连接"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "授權並連線"
+          }
+        }
+      }
+    },
+    "Authorize and Switch": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "授权并切换"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "授權並切換"
           }
         }
       }
@@ -415,6 +495,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "清除所有策略群組記住的節點？"
+          }
+        }
+      }
+    },
+    "Close": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "關閉"
+          }
+        }
+      }
+    },
+    "Confirm in the macOS password window. If you don’t see it, it may be behind another window.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在 macOS 密码窗口中确认。没看到窗口时，它可能被其他窗口挡住。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請在 macOS 密碼視窗中確認。沒看到視窗時，它可能被其他視窗擋住。"
           }
         }
       }
@@ -819,6 +931,22 @@
         }
       }
     },
+    "Entered in a macOS window. Fastway never sees it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 macOS 系统窗口中输入，Fastway 不会读取"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 macOS 系統視窗中輸入，Fastway 不會讀取"
+          }
+        }
+      }
+    },
     "Every %lld minutes": {
       "localizations": {
         "en": {
@@ -1173,6 +1301,22 @@
         }
       }
     },
+    "Location": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装位置"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安裝位置"
+          }
+        }
+      }
+    },
     "Menu Bar": {
       "localizations": {
         "zh-Hans": {
@@ -1317,6 +1461,22 @@
         }
       }
     },
+    "Not authorized yet": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有授权"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "還沒有授權"
+          }
+        }
+      }
+    },
     "Not running": {
       "localizations": {
         "zh-Hans": {
@@ -1425,6 +1585,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "登入時打開"
+          }
+        }
+      }
+    },
+    "Password": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "密码"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "密碼"
           }
         }
       }
@@ -1989,6 +2165,70 @@
         }
       }
     },
+    "TUN handles TCP, UDP, and DNS for this Mac. It needs a system service to be installed first.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TUN 会接管这台 Mac 的 TCP、UDP 和 DNS，需要先安装一个系统服务。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TUN 會接管這部 Mac 的 TCP、UDP 和 DNS，需要先安裝一個系統服務。"
+          }
+        }
+      }
+    },
+    "TUN is off and your network settings are unchanged.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TUN 没有开启，网络设置保持原样。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TUN 沒有開啟，網路設定維持原樣。"
+          }
+        }
+      }
+    },
+    "TUN needs one-time authorization": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开启 TUN 需要一次授权"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開啟 TUN 需要一次授權"
+          }
+        }
+      }
+    },
+    "TUN turns on without asking, until the service is updated.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开关 TUN 不再询问，服务更新时需重新授权"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開關 TUN 不再詢問，服務更新時需重新授權"
+          }
+        }
+      }
+    },
     "Terminal": {
       "localizations": {
         "zh-Hans": {
@@ -2001,6 +2241,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "終端機"
+          }
+        }
+      }
+    },
+    "The TUN service isn’t responding": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TUN 服务没有响应"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TUN 服務沒有回應"
           }
         }
       }
@@ -2229,6 +2485,22 @@
         }
       }
     },
+    "Use System Proxy": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "改用系统代理"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "改用系統代理伺服器"
+          }
+        }
+      }
+    },
     "Used %@ of %@": {
       "localizations": {
         "zh-Hans": {
@@ -2273,6 +2545,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "有新版本 %@"
+          }
+        }
+      }
+    },
+    "Waiting for authorization…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待系统授权…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待系統授權…"
           }
         }
       }

@@ -161,6 +161,22 @@
         }
       }
     },
+    "Authorize TUN in Fastway to continue": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在 Fastway 中完成 TUN 授权"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請在 Fastway 中完成 TUN 授權"
+          }
+        }
+      }
+    },
     "Automatic": {
       "localizations": {
         "zh-Hans": {
@@ -1037,6 +1053,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "缺少核心，請重新安裝 Fastway"
+          }
+        }
+      }
+    },
+    "Fastway needs to install a system service to use TUN.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fastway 需要安装系统服务才能使用 TUN。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fastway 需要安裝系統服務才能使用 TUN。"
           }
         }
       }
@@ -1953,6 +1985,22 @@
         }
       }
     },
+    "Some traffic bypasses Fastway. System proxy changed by another app.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系统代理被其他应用更改，部分流量未经过 Fastway"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統代理伺服器已被其他 App 更改，部分流量未經過 Fastway"
+          }
+        }
+      }
+    },
     "Specific Protocol": {
       "localizations": {
         "zh-Hans": {
@@ -2077,22 +2125,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "系統代理伺服器適用於遵循系統設定的 App。TUN 接管 TCP、UDP 和 DNS，首次啟用需授權。"
-          }
-        }
-      }
-    },
-    "System proxy changed by another app. Some traffic bypasses Fastway.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "系统代理被其他应用更改，部分流量未经过 Fastway"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "系統代理伺服器已被其他 App 更改，部分流量未經過 Fastway"
           }
         }
       }

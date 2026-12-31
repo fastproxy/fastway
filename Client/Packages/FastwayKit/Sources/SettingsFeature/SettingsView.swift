@@ -53,11 +53,8 @@ public struct SettingsView: View {
                     .padding(Theme.Spacing.card)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
             }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                SessionFeedback(session: session, showsConnectionAlerts: true)
-                    .padding(.horizontal, Theme.Spacing.card)
-            }
             .scrollBounceBehavior(.basedOnSize)
+            .safeAreaInset(edge: .top, spacing: 0) { SessionFeedback(session: session, showsConnectionAlerts: true) }
             .stagePage()
             .navigationTitle(pane.title)
         }

@@ -2,7 +2,7 @@ import Foundation
 
 public enum ClientError: Error, Equatable, Sendable {
     case invalidProfile, profileTooLarge, missingProfile, missingEngine, subscriptionUnreadable, subscriptionRefreshFailed
-    case invalidSubscription, engineStartFailed, tunnelAuthorizationCancelled, tunnelFailed(TunnelFault), requestFailed(Int)
+    case invalidSubscription, engineStartFailed, tunnelAuthorizationRequired, tunnelAuthorizationCancelled, tunnelFailed(TunnelFault), requestFailed(Int)
     case noNetworkService, networkPermissionDenied, networkConfigurationFailed(Int), anotherInstanceRunning
     case savedSelectionUnavailable, savedSelectionLimit, profileRejected(ProfileIssue), subscriptionExists
     case companyVPNConfiguration, proxyUnreachable, proxyOverridden, tunnelWithdrawalTimeout, unknown(String)
@@ -21,6 +21,7 @@ public enum ClientError: Error, Equatable, Sendable {
             tr("Refresh failed · Existing nodes kept")
         case .invalidSubscription: tr("Invalid subscription address or refresh interval")
         case .engineStartFailed: tr("Couldn’t start the Fastway engine")
+        case .tunnelAuthorizationRequired: tr("Authorize TUN in Fastway to continue")
         case .tunnelAuthorizationCancelled: tr("TUN authorization canceled")
         case .tunnelFailed: tr("Couldn’t start TUN")
         case .tunnelWithdrawalTimeout: tr("Timed out waiting for TUN routes and DNS to be removed")

@@ -21,8 +21,10 @@ public protocol EngineService: AnyObject {
     var hasRememberedSelections: Bool { get }
     var rememberedGroups: Set<String> { get }
     var preferredTransport: Transport { get set }
+    var tunnelNeedsAuthorization: Bool { get }
 
     func recover() throws
+    func authorizeTunnel() async throws
     func connect() async throws -> EngineSnapshot
     func disconnect() throws
     func setTransport(_ transport: Transport) async throws

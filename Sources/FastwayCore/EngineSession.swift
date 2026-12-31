@@ -373,7 +373,7 @@ public final class EngineSession {
     private func startTunnel(_ tunnel: any TunnelTransport, process: Process, port: UInt16,
                              allowInstallation: Bool = true) async throws {
         try checkSession(process)
-        let helper = try executable().deletingLastPathComponent().appendingPathComponent("fastway-tunnel")
+        let helper = try tunnelProgram()
         try await tunnel.start(program: helper, pid: process.processIdentifier, port: port,
                                allowInstallation: allowInstallation)
         try checkSession(process)
@@ -534,6 +534,20 @@ public final class EngineSession {
         guard let url = override ?? sibling, FileManager.default.isExecutableFile(atPath: url.path)
         else { throw FastwayError.missingEngine }
         return url
+    }
+
+    private func tunnelProgram() throws -> URL {
+        try executable().deletingLastPathComponent().appendingPathComponent("fastway-tunnel")
+    }
+
+    public var tunnelNeedsInstallation: Bool {
+        guard managesSystemProxy, let program = try? tunnelProgram() else { return false }
+        return (try? TunnelService.isInstalled(program: program)) == false
+    }
+
+    public func installTunnelService(prompt: String) async throws {
+        if instanceLock == nil { _ = try store.lock() }
+        try await TunnelService.installOrRepair(program: tunnelProgram(), prompt: prompt)
     }
 
     private func disarmRecovery() {

@@ -120,6 +120,12 @@ public final class EngineAdapter: EngineService {
         do { try session.recover() } catch { throw ClientError(error) }
     }
 
+    public var tunnelNeedsAuthorization: Bool { supportsTransportChanges && session.tunnelNeedsInstallation }
+
+    public func authorizeTunnel() async throws {
+        try await translated { try await session.installTunnelService(prompt: TunnelAuthorization.systemPrompt) }
+    }
+
     public func connect() async throws -> Domain.EngineSnapshot {
         try await translated {
             let (client, snapshot) = try await session.start(usingTunnel: preferredTransport == .tunnel)

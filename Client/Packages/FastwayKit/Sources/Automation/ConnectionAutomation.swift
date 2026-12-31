@@ -31,7 +31,7 @@ public final class ConnectionAutomation {
 
     public func disconnect() async throws {
         let session = await currentSession()
-        guard session.phase != .disconnected else { return }
+        guard session.phase != .disconnected else { return session.cancelAuthorization() }
         try await finish(session.disconnect())
     }
 
@@ -44,6 +44,7 @@ public final class ConnectionAutomation {
     public func setTransport(_ transport: Transport) async throws {
         let session = await currentSession()
         guard session.phase != .needsRecovery else { throw AutomationError.needsRecovery }
+        if transport == .systemProxy { session.cancelAuthorization() }
         guard session.transport != transport else { return }
         guard session.canChangeTransport else { throw AutomationError.busy }
         guard session.phase == .connected else {

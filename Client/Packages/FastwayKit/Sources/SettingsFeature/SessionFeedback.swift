@@ -7,6 +7,8 @@ public import SwiftUI
 public struct SessionFeedback: View {
     private let session: SessionStore
     private let showsConnectionAlerts: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appearsActive) private var appearsActive
 
     public init(session: SessionStore, showsConnectionAlerts: Bool) {
         self.session = session
@@ -16,27 +18,25 @@ public struct SessionFeedback: View {
     public var body: some View {
         let providers = session.refreshingProviders.sorted()
         let result = session.operationNotice
-        let needsProfile = !session.hasProfile && session.phase == .disconnected
-        VStack(alignment: .leading, spacing: 0) {
-            if session.phase == .recoveringTunnel, showsConnectionAlerts {
-                FeedbackRow(
-                    title: [session.recoveryProgress, session.recoveryFault?.message].compactMap { $0 }.joined(separator: " · "),
-                    note: ConnectionPhase.recoveryWarning, tone: .processing
+        let items = [
+            connectionItem(needsProfile: !session.hasProfile && session.phase == .disconnected),
+            operationItem(providers: providers, result: result)
+        ].compactMap(\.self)
+        VStack(spacing: 8) {
+            ForEach(items) { item in
+                NoticeCapsule(
+                    item.title, detail: item.detail, tone: item.tone, actionTitle: item.actionTitle, action: item.action,
+                    detailsTitle: tr("Details"), dismissTitle: tr("Dismiss"), dismiss: item.dismiss
                 )
-            } else if let notice = session.notice, showsConnectionAlerts || session.phase.isOnline || needsProfile {
-                connectionRow(notice)
+                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
-            if session.isImporting {
-                FeedbackRow(
-                    title: tr("Checking configuration…"), tone: .processing,
-                    actionTitle: tr("Cancel Import"), action: { session.cancelImport() }
-                )
-            } else if !providers.isEmpty {
-                let names = providers.formatted(.list(type: .and))
-                FeedbackRow(title: tr("Refreshing \(names)…"), tone: .processing)
-            } else if let result {
-                resultRow(result)
-            }
+        }
+        .padding(.top, items.isEmpty ? 0 : 8)
+        .padding(.horizontal, Theme.Spacing.page)
+        .animation(.easeOut(duration: 0.2), value: items.map(\.title))
+        .onChange(of: items.map(\.title)) { previous, current in
+            guard appearsActive else { return }
+            for title in current where !previous.contains(title) { AccessibilityNotification.Announcement(title).post() }
         }
         .task(id: providers.isEmpty ? result : nil) {
             guard providers.isEmpty, let result, result.isSuccess else { return }
@@ -45,27 +45,50 @@ public struct SessionFeedback: View {
         }
     }
 
-    private func connectionRow(_ notice: SessionNotice) -> FeedbackRow {
+    private func connectionItem(needsProfile: Bool) -> FeedbackItem? {
+        if session.phase == .recoveringTunnel, showsConnectionAlerts {
+            return FeedbackItem(
+                slot: .connection, title: ConnectionPhase.recoveryWarning,
+                detail: [session.recoveryProgress, session.recoveryFault?.message].compactMap(\.self).joined(separator: "\n"),
+                tone: .processing
+            )
+        }
+        guard let notice = session.notice, showsConnectionAlerts || session.phase.isOnline || needsProfile else { return nil }
         let canRetry = session.canToggleConnection && !session.phase.isOnline
-        return FeedbackRow(
-            title: notice.message, detail: notice.technicalDetail, tone: .warning,
+        return FeedbackItem(
+            slot: .connection, title: notice.message, detail: notice.technicalDetail, tone: .warning,
             actionTitle: canRetry ? session.connectionActionTitle : nil, action: { session.toggleConnection() },
-            dismiss: canRetry ? nil : { session.dismissNotice() }
+            dismiss: session.phase == .needsRecovery || notice == .proxyOverridden ? nil : { session.dismissNotice() }
         )
     }
 
-    private func resultRow(_ result: SessionNotice) -> FeedbackRow {
+    private func operationItem(providers: [String], result: SessionNotice?) -> FeedbackItem? {
+        if session.isImporting {
+            return FeedbackItem(
+                slot: .operation, title: tr("Checking configuration…"), tone: .processing,
+                actionTitle: tr("Cancel Import"), action: { session.cancelImport() }
+            )
+        }
+        if !providers.isEmpty {
+            let names = providers.formatted(.list(type: .and))
+            return FeedbackItem(slot: .operation, title: tr("Refreshing \(names)…"), tone: .processing)
+        }
+        guard let result else { return nil }
         if case .refreshFailed(let name, _) = result {
-            return FeedbackRow(
+            return FeedbackItem(
+                slot: .operation,
                 title: session.phase.isOnline ? tr("Refresh failed for \(name) · Still connected") : result.message,
                 detail: result.technicalDetail, tone: .warning,
                 actionTitle: session.canRefresh(provider: name) ? tr("Try Again") : nil,
                 action: { session.refresh(provider: name) }, dismiss: session.dismissOperationNotice
             )
         }
-        return FeedbackRow(
-            title: title(for: result), detail: result.technicalDetail,
-            tone: result.isSuccess ? .success : .error, dismiss: session.dismissOperationNotice
+        guard !result.isSuccess else {
+            return FeedbackItem(slot: .operation, title: title(for: result), tone: .success)
+        }
+        return FeedbackItem(
+            slot: .operation, title: result.message, detail: result.technicalDetail,
+            tone: .error, dismiss: session.dismissOperationNotice
         )
     }
 
@@ -75,42 +98,16 @@ public struct SessionFeedback: View {
     }
 }
 
-private struct FeedbackRow: View {
+private struct FeedbackItem: Identifiable {
+    enum Slot { case connection, operation }
+
+    let slot: Slot
     let title: String
-    var note: String?
     var detail: String?
     let tone: StatusTone
     var actionTitle: String?
     var action: () -> Void = {}
     var dismiss: (() -> Void)?
 
-    var body: some View {
-        HStack(spacing: 10) {
-            if tone == .processing {
-                ProgressView().controlSize(.small).accessibilityHidden(true)
-            } else {
-                Image(systemName: tone.symbol).foregroundStyle(tone.color).accessibilityHidden(true)
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .lineLimit(3).truncationMode(.middle)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .help(title)
-                if let note {
-                    Text(note).font(.callout).foregroundStyle(Theme.Status.warning).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            Spacer(minLength: 0)
-            if let detail { DetailButton(tr("Details"), detail: detail) }
-            if let actionTitle { Button(actionTitle, action: action).fixedSize() }
-            if let dismiss { IconButton(tr("Dismiss"), symbol: "xmark", action: dismiss) }
-        }
-        .accessibilityElement(children: .contain)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .frame(minHeight: 36)
-        .background(Theme.Stage.tile, in: .rect(cornerRadius: Theme.Radius.control))
-        .overlay { RoundedRectangle(cornerRadius: Theme.Radius.control).strokeBorder(Theme.separator, lineWidth: 1) }
-        .padding(.top, 8)
-    }
+    var id: Slot { slot }
 }

@@ -37,6 +37,7 @@ public final class SessionStore {
     public private(set) var subscriptions: [Subscription] = []
     public private(set) var notice: SessionNotice?
     public private(set) var operationNotice: SessionNotice?
+    public private(set) var authorization: TunnelAuthorization?
     public private(set) var isEditingProfile = false
     public private(set) var isImporting = false
     public private(set) var refreshingProviders: Set<String> = []
@@ -47,6 +48,8 @@ public final class SessionStore {
     public let traffic = TrafficMeter()
 
     @ObservationIgnored public var onUnexpectedDisconnect: ((SessionNotice) -> Void)?
+    @ObservationIgnored public var onAuthorizationRequired: (() -> Void)?
+    @ObservationIgnored private var authorizationTask: Task<Void, Never>?
 
     @ObservationIgnored private let engine: any EngineService
     @ObservationIgnored private let pollInterval: Duration
@@ -131,6 +134,8 @@ public final class SessionStore {
     @discardableResult
     public func connect() -> Task<ClientError?, Never>? {
         guard phase == .disconnected, canToggleConnection else { return nil }
+        if transport == .tunnel, engine.tunnelNeedsAuthorization { return requestAuthorization() }
+        cancelAuthorization()
         generation += 1
         phase = .connecting
         notice = nil
@@ -152,6 +157,10 @@ public final class SessionStore {
                 phase = engine.requiresCleanup ? .needsRecovery : .disconnected
                 readSavedSelections()
                 present(.connectionFailed(failure))
+                if phase == .disconnected, failure == .tunnelFailed(.serviceUnavailable) {
+                    authorization = .failed(failure)
+                    onAuthorizationRequired?()
+                }
                 await loadSavedCatalog()
                 return failure
             }
@@ -182,7 +191,45 @@ public final class SessionStore {
         }
     }
 
+    private func requestAuthorization() -> Task<ClientError?, Never> {
+        if authorization != .waiting { authorization = .explaining }
+        onAuthorizationRequired?()
+        return Task { .tunnelAuthorizationRequired }
+    }
+
+    public func authorizeTunnel() {
+        guard authorization != nil, authorization != .waiting else { return }
+        authorization = .waiting
+        authorizationTask = Task {
+            do {
+                try await engine.authorizeTunnel()
+                await settled()
+                guard !Task.isCancelled else { return }
+                authorizationTask = nil
+                authorization = nil
+                if phase == .connected { setTransport(.tunnel) } else { connect() }
+            } catch {
+                guard !Task.isCancelled else { return }
+                authorizationTask = nil
+                authorization = .failed(ClientError.wrap(error))
+            }
+        }
+    }
+
+    public func cancelAuthorization() {
+        authorizationTask?.cancel()
+        authorizationTask = nil
+        if authorization != nil { authorization = nil }
+    }
+
+    public func connectWithSystemProxy() {
+        guard phase == .disconnected else { return cancelAuthorization() }
+        setTransport(.systemProxy)
+        connect()
+    }
+
     public func prepareForQuit() throws {
+        cancelAuthorization()
         if transport == .tunnel && (phase == .connected || phase == .recoveringTunnel) {
             engine.recordTunnelEvent(.quit)
         }
@@ -199,7 +246,12 @@ public final class SessionStore {
 
     @discardableResult
     public func setTransport(_ next: Transport) -> Task<ClientError?, Never>? {
-        guard canChangeTransport, next != transport else { return nil }
+        guard canChangeTransport, !(next == .tunnel && transport == .tunnel) else { return nil }
+        if phase == .connected, next == .tunnel, transport != .tunnel, engine.tunnelNeedsAuthorization {
+            return requestAuthorization()
+        }
+        cancelAuthorization()
+        guard next != transport else { return nil }
         guard phase == .connected else {
             transport = next
             engine.preferredTransport = next
@@ -645,6 +697,7 @@ public final class SessionStore {
     }
 
     private func finishConnection(notice next: SessionNotice?, needsRecovery: Bool = false) {
+        cancelAuthorization()
         pollTask?.cancel()
         pollTask = nil
         recoveryTask?.cancel()
