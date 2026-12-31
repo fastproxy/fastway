@@ -34,7 +34,7 @@ jobs:
         run: |
           export FASTWAY_CORE_EXECUTABLE="$GITHUB_WORKSPACE/Client/.build/xcode/Build/Products/Release/Fastway.app/Contents/MacOS/fastway-core"
           swift test
-      - name: Package the app and check the expanded copy
+      - name: Package the disk image and check the mounted copy
         run: ./Client/scripts/package-client.sh
       - uses: actions/upload-artifact@v7
         with:

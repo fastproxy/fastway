@@ -18,11 +18,11 @@
 
 ## 3. 版本号
 
-- 格式为 `<年月日>-<构建号>`，如 `20261231-1`。构建号从 1 开始，同一天再次发布时递增。
-- 先比较日期，再按数值比较构建号，`20261231-10` 新于 `20261231-9`。
-- tag 由平台前缀和版本号组成，如 `macos-20261231-1`。
-- 版本号由 tag 在构建时写入应用，仓库中不保存。macOS 的 `CFBundleShortVersionString` 为 `20261231-1`，`CFBundleVersion` 为 `20261231.1`。
-- 未指定版本的构建显示为“开发版本”，不自动检查更新。本地构建可用 `FASTWAY_VERSION=20261231-1` 指定版本。
+- 格式为 `<年月日>-<构建号>`，如 `20261231-2`。构建号从 1 开始，同一天再次发布时递增。
+- 先比较日期，再按数值比较构建号，`20261231-20` 新于 `20261231-9`。
+- tag 由平台前缀和版本号组成，如 `macos-20261231-2`。
+- 版本号由 tag 在构建时写入应用，仓库中不保存。macOS 的 `CFBundleShortVersionString` 为 `20261231-2`，`CFBundleVersion` 为 `20261231.2`。
+- 未指定版本的构建显示为“开发版本”，不自动检查更新。本地构建可用 `FASTWAY_VERSION=20261231-2` 指定版本。
 
 ## 4. 发布步骤
 
@@ -30,8 +30,8 @@
 2. 在该提交上创建并推送轻量 tag：
 
    ```sh
-   git tag macos-20261231-1
-   git push upstream macos-20261231-1
+   git tag macos-20261231-2
+   git push upstream macos-20261231-2
    ```
 
 3. 在 Actions 中等待“Build macOS client”完成，核对 Release 页面的文件。
@@ -59,16 +59,16 @@ Actions 的运行记录会公开推送 tag 的 GitHub 账号，无法隐藏。
   "schema": 1,
   "platforms": {
     "macos": {
-      "version": "20261231-1",
+      "version": "20261231-2",
       "publishedAt": "2026-12-31T08:00:00Z",
       "minimumSystemVersion": "27.0",
-      "notes": "https://github.com/fastproxy/fastway/releases/tag/macos-20261231-1",
+      "notes": "https://github.com/fastproxy/fastway/releases/tag/macos-20261231-2",
       "assets": [
         {
           "architecture": "arm64",
-          "kind": "zip",
-          "name": "Fastway-macos-20261231-1-arm64.zip",
-          "url": "https://github.com/fastproxy/fastway/releases/download/macos-20261231-1/Fastway-macos-20261231-1-arm64.zip",
+          "kind": "dmg",
+          "name": "Fastway-macos-20261231-2-arm64.dmg",
+          "url": "https://github.com/fastproxy/fastway/releases/download/macos-20261231-2/Fastway-macos-20261231-2-arm64.dmg",
           "size": 26139006,
           "sha256": "…"
         }
