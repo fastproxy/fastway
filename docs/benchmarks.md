@@ -2,9 +2,35 @@
 
 [Back to the README](../README.md) · [简体中文](benchmarks.zh-CN.md) · [Test suite](../AGENTS.md#verify-the-change)
 
-These measurements used local processes on a Mac with Apple silicon running macOS. The Rust binaries were release builds with their own lockfiles. The tests used synthetic profiles and loopback servers. They did not use a live subscription, TUN, or the public internet.
+Start with the failure you can reproduce. A healthy probe and a failed application connection exercise different parts of the client. Count failed requests and the nodes that saw the target before comparing successful medians.
 
-The [private gateway study](private-browser-study.md) compares Safari and Chrome page loads, connection reuse, and traffic privacy. It reports public network results separately.
+| Symptom | Measure | Control |
+| --- | --- | --- |
+| Probe succeeds, CONNECT fails | [Adaptive exclusion](#when-probes-pass-but-real-connections-fail) | Same targets and outage, 24 trials per policy |
+| CONNECT stalls | [Staggered dials](#when-the-first-node-stalls) | Healthy primary and delayed primary |
+| Parallel requests finish late | [Time to last H2 echo](#concurrent-private-h2-tunnels) | Same concurrency and simulated RTT |
+| UI polling grows expensive | [Bytes and probe counts](#polling-and-shared-probes) | Same catalog, rules and group membership |
+
+Build both revisions in release mode with their own lockfiles. Record the source revisions, sample count, failures, median and range. Check the route, peer counters and returned bytes. Keep loopback CPU costs separate from simulated links and live HTTPS timings. For page-load results, see the [browser study](private-browser-study.md).
+
+## When probes pass but real connections fail
+
+The [adaptive routing test](../Tests/Integration/measure_adaptive.py) keeps both probe URLs healthy while the primary closes CONNECT for the application target. It rotates the three cases each round and checks both the reply and which peers received the target. The baseline is `1802d998ceb1`. The updated source is available at `fc08f21` with `Core/src` digest `a98dfec065c1` (command below).
+
+| Policy during outage | Successful / failed | Primary / backup CONNECTs | Successful median | Range |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline `url-test` | 24 / 0 | 24 / 24 | 0.450 ms | 0.412–0.529 ms |
+| Updated `url-test` | 24 / 0 | 24 / 24 | 0.448 ms | 0.405–0.535 ms |
+| Updated `adaptive` | 22 / 2 | 2 / 22 | 0.332 ms | 0.300–0.388 ms |
+
+With `adaptive`, the first two requests returned 502. The next 22 went only to the backup. With `url-test`, both peers saw each CONNECT target, and only the backup received application data. All three cases sent 24 of 24 requests to the primary before the outage and again after a fresh successful probe. All 216 observations matched the expected paths. These timings cover a local identity round trip. They cannot predict internet speeds.
+
+Build `1802d998ceb1` and `fc08f21` in separate clean checkouts. Set `OLD_CORE` and `NEW_CORE` to their respective absolute release binary paths. Run the following commands from the updated checkout.
+
+```sh
+(cd Core && git ls-files --cached --others --exclude-standard -- src | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256)
+python3 -B Tests/Integration/measure_adaptive.py "$OLD_CORE" "$NEW_CORE" --rounds 24
+```
 
 ## When the first node stalls
 
@@ -33,24 +59,51 @@ python3 -B Tests/Integration/measure_failover.py "$OLD_CORE" "$NEW_CORE" --round
 
 Each JSON line reports the round, version, primary condition, connection counts, winner, validity, and elapsed milliseconds. Compare valid samples for each condition separately. A failed request or unexpected path invalidates the run. With only the current binary, run `python3 -B Tests/Integration/test_failover.py -v` to check the routing behavior.
 
-## When probes pass but real connections fail
+## Concurrent private H2 tunnels
 
-The [adaptive routing test](../Tests/Integration/measure_adaptive.py) keeps both probe URLs healthy while the primary closes CONNECT for the application target. It rotates the three cases each round and checks both the reply and which peers received the target. The baseline is `1802d998ceb1`. The updated release uses the same base with `Core/src` digest `a98dfec065c1` (command below).
+The updated pool keeps using an authenticated connection while it has room. The previous pool could start a second gateway handshake with eight tunnels open. Both release builds include the same local 0.3.1 changes on `18813d8`. The source fingerprints are `af61da641542` before and `cf09cb05ddc0` after. Run `shasum -a 256` on the 211 input files under `Core`, `Server` and `Shared` using repository-relative paths. Sort the output lines by byte value, hash them with SHA-256 and take the first 12 digits.
 
-| Policy during outage | Successful / failed | Primary / backup CONNECTs | Successful median | Range |
-| --- | ---: | ---: | ---: | ---: |
-| Baseline `url-test` | 24 / 0 | 24 / 24 | 0.450 ms | 0.412–0.529 ms |
-| Updated `url-test` | 24 / 0 | 24 / 24 | 0.448 ms | 0.405–0.535 ms |
-| Updated `adaptive` | 22 / 2 | 2 / 22 | 0.332 ms | 0.300–0.388 ms |
-
-With `adaptive`, the first two requests returned 502. The next 22 went only to the backup. With `url-test`, both peers saw each CONNECT target, and only the backup received application data. All three cases sent 24 of 24 requests to the primary before the outage and again after a fresh successful probe. All 216 observations matched the expected paths. These timings cover a local identity round trip. They cannot predict internet speeds.
-
-Set `OLD_CORE` to the release binary from `1802d998ceb1` and `NEW_CORE` to the updated binary.
+Point `H2_BEFORE` and `H2_AFTER` to the two H2-capable release clients. Use the Python environment above and run from the repository root.
 
 ```sh
-(cd Core && git ls-files --cached --others --exclude-standard -- src | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256)
-python3 -B Tests/Integration/measure_adaptive.py "$OLD_CORE" "$NEW_CORE" --rounds 24
+for rtt in 40 120; do
+  for n in 7 8 12 24; do
+    .build/h2-tests/bin/python -B Tests/Integration/measure_private.py \
+      "$H2_BEFORE" "$H2_AFTER" --burst "$n" --rtt-ms "$rtt" --rounds 7 || exit 1
+  done
+done
 ```
+
+Each round starts a fresh core for each build and alternates their order. One tunnel stays open after its echo. The clock runs from releasing the concurrent requests to receiving the last 1 KiB echo from distinct synthetic targets. All 1,428 timed tunnels and 112 warmups passed the destination, H2 negotiation and payload checks with zero errors. The delay applies only to data after TCP setup. Times are medians in milliseconds with the full range. Savings are medians of paired percentages.
+
+| RTT | New tunnels | Previous H2 | Updated H2 | Saved | Faster rounds |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 40 ms | 7 | 109.66 (99.55–122.57) | 112.85 (106.13–126.82) | −3.5% | 1/7 |
+| 40 ms | 8 | 157.19 (113.52–162.95) | 116.07 (107.28–130.67) | 18.9% | 6/7 |
+| 40 ms | 12 | 162.78 (149.19–175.66) | 116.16 (110.95–120.57) | 28.6% | 7/7 |
+| 40 ms | 24 | 163.57 (154.89–178.64) | 128.06 (115.58–137.49) | 22.8% | 7/7 |
+| 120 ms | 7 | 276.73 (268.84–292.63) | 274.49 (265.65–281.20) | 1.6% | 4/7 |
+| 120 ms | 8 | 284.82 (271.30–426.73) | 273.90 (263.92–281.01) | 6.5% | 6/7 |
+| 120 ms | 12 | 407.32 (401.78–414.11) | 274.91 (257.53–289.39) | 32.4% | 7/7 |
+| 120 ms | 24 | 407.27 (397.30–419.78) | 286.41 (259.92–295.85) | 29.5% | 7/7 |
+
+With seven new tunnels both builds used one gateway connection. With eight, the previous pool opened a second connection in five rounds at 40 ms and three at 120 ms, depending on whether it could acquire the setup lock. With 12 or 24, it opened two every time. The updated pool used one throughout. The [Chrome follow-up](private-browser-study.md#private-h2-follow-up) includes TCP setup, concurrent loads, uploads, downloads and traffic measurements.
+
+## Private gateway connection reuse
+
+The [private comparison](../Tests/Integration/measure_private.py) uses the 0.2.10 and 0.2.11 release clients with synthetic TLS identities and local HTTP/1.1 and HTTP/2 peers. Set `OLD_CORE` to the 0.2.10 release binary. Use Python with TLS 1.3 and set `OPENSSL` to OpenSSL 3 if needed.
+
+```sh
+python3 -m venv .build/h2-tests
+.build/h2-tests/bin/python -m pip install 'h2==4.3.0'
+(cd Core && cargo build --release --locked)
+(cd Server && cargo build --release --locked)
+NEW_CORE="$PWD/Core/target/release/fastway-core"
+.build/h2-tests/bin/python -B Tests/Integration/test_private_h2.py -v
+.build/h2-tests/bin/python -B Tests/Integration/measure_private.py "$OLD_CORE" "$NEW_CORE" --rounds 12 --rtt-ms 160
+```
+
+Each round alternates client order, opens a new target and checks the CONNECT destination and four echoed bytes. The first round includes cold startup. `dial_ms` ends when the proxy confirms CONNECT. `total_ms` includes the echo. `transports` counts cumulative client connections to the loopback link. The link delays bytes in each direction by half the requested round trip. The local TCP handshake, DNS and remote server processing do not incur simulated delay. Compare with `--rtt-ms 0` to isolate local costs. These numbers cannot predict internet throughput or blocking.
 
 ## Polling and shared probes
 
@@ -194,52 +247,6 @@ For a separate link comparison, put the client and echo service in separate netw
 ## TUN packet worker
 
 On macOS, run `(cd Tunnel && cargo run --release --locked --example measure_packets)`. A Unix datagram pair preserves IP packet boundaries and a local peer checks the original addresses, virtual DNS name and payload. The test discards 64 warm-up replies, then reports the median and 95th percentile in microseconds for 1,024 queries or 1,200-byte echoes per transport. It times the packet worker and test peers together, without administrator access, a system tunnel or an upstream proxy.
-
-## Private gateway connection reuse
-
-The [private comparison](../Tests/Integration/measure_private.py) uses the 0.2.10 and 0.2.11 release clients with synthetic TLS identities and local HTTP/1.1 and HTTP/2 peers. Set `OLD_CORE` to the 0.2.10 release binary. Use Python with TLS 1.3 and set `OPENSSL` to OpenSSL 3 if needed.
-
-```sh
-python3 -m venv .build/h2-tests
-.build/h2-tests/bin/python -m pip install 'h2==4.3.0'
-(cd Core && cargo build --release --locked)
-(cd Server && cargo build --release --locked)
-NEW_CORE="$PWD/Core/target/release/fastway-core"
-.build/h2-tests/bin/python -B Tests/Integration/test_private_h2.py -v
-.build/h2-tests/bin/python -B Tests/Integration/measure_private.py "$OLD_CORE" "$NEW_CORE" --rounds 12 --rtt-ms 160
-```
-
-Each round alternates client order, opens a new target and checks the CONNECT destination and four echoed bytes. The first round includes cold startup. `dial_ms` ends when the proxy confirms CONNECT. `total_ms` includes the echo. `transports` counts cumulative client connections to the loopback link. The link delays bytes in each direction by half the requested round trip. The local TCP handshake, DNS and remote server processing do not incur simulated delay. Compare with `--rtt-ms 0` to isolate local costs. These numbers cannot predict internet throughput or blocking.
-
-## Concurrent private H2 tunnels
-
-The updated pool keeps using an authenticated connection while it has room. The previous pool could start a second gateway handshake with eight tunnels open. Both release builds include the same local 0.3.1 changes on `18813d8`. The source fingerprints are `af61da641542` before and `cf09cb05ddc0` after. Run `shasum -a 256` on the 211 input files under `Core`, `Server` and `Shared` using repository-relative paths. Sort the output lines by byte value, hash them with SHA-256 and take the first 12 digits.
-
-Point `H2_BEFORE` and `H2_AFTER` to the two H2-capable release clients. Use the Python environment above and run from the repository root.
-
-```sh
-for rtt in 40 120; do
-  for n in 7 8 12 24; do
-    .build/h2-tests/bin/python -B Tests/Integration/measure_private.py \
-      "$H2_BEFORE" "$H2_AFTER" --burst "$n" --rtt-ms "$rtt" --rounds 7 || exit 1
-  done
-done
-```
-
-Each round starts a fresh core for each build and alternates their order. One tunnel stays open after its echo. The clock runs from releasing the concurrent requests to receiving the last 1 KiB echo from distinct synthetic targets. All 1,428 timed tunnels and 112 warmups passed the destination, H2 negotiation and payload checks with zero errors. The delay applies only to data after TCP setup. Times are medians in milliseconds with the full range. Savings are medians of paired percentages.
-
-| RTT | New tunnels | Previous H2 | Updated H2 | Saved | Faster rounds |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| 40 ms | 7 | 109.66 (99.55–122.57) | 112.85 (106.13–126.82) | −3.5% | 1/7 |
-| 40 ms | 8 | 157.19 (113.52–162.95) | 116.07 (107.28–130.67) | 18.9% | 6/7 |
-| 40 ms | 12 | 162.78 (149.19–175.66) | 116.16 (110.95–120.57) | 28.6% | 7/7 |
-| 40 ms | 24 | 163.57 (154.89–178.64) | 128.06 (115.58–137.49) | 22.8% | 7/7 |
-| 120 ms | 7 | 276.73 (268.84–292.63) | 274.49 (265.65–281.20) | 1.6% | 4/7 |
-| 120 ms | 8 | 284.82 (271.30–426.73) | 273.90 (263.92–281.01) | 6.5% | 6/7 |
-| 120 ms | 12 | 407.32 (401.78–414.11) | 274.91 (257.53–289.39) | 32.4% | 7/7 |
-| 120 ms | 24 | 407.27 (397.30–419.78) | 286.41 (259.92–295.85) | 29.5% | 7/7 |
-
-With seven new tunnels both builds used one gateway connection. With eight, the previous pool opened a second connection in five rounds at 40 ms and three at 120 ms, depending on whether it could acquire the setup lock. With 12 or 24, it opened two every time. The updated pool used one throughout. The [Chrome follow-up](private-browser-study.md#private-h2-follow-up) includes TCP setup, concurrent loads, uploads, downloads and traffic measurements.
 
 ## Optional live HTTPS measurements
 

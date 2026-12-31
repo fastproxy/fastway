@@ -1,17 +1,37 @@
-# Linux builds and network monitoring
+# Run Fastway on Linux · Linux 部署
 
 [English README](../README.md) · [中文首页](../README.zh-CN.md) · [CI](../.github/workflows/verify.yml)
 
+| Binary | Run it where | 用途 |
+| --- | --- | --- |
+| `fastway-core` | On the client, with a private profile and a loopback listener | 在客户端处理订阅、选路和本地代理 |
+| `fastway-server` | On a Linux gateway after [device pairing](private-proxy.en.md#first-deployment) | 在 VPS 上[配对设备并管理服务](private-proxy.md#首次部署) |
+
+Both use Rust. Build from the repository root and enter each crate for Cargo commands. The Pi migration procedure applies only to an existing monitor deployment. 新安装无需运行迁移脚本。
+
 ## Build the standalone core
-
-For a new Linux installation, use the standalone core with a private profile. The Pi migration scripts below are specific to an existing deployment.
-
-在新的 Linux 环境中，请直接使用内核和个人配置。下方的树莓派迁移脚本只适用于特定的旧部署。
 
 ```sh
 (cd Core && cargo build --release --locked)
 Core/target/release/fastway-core --config examples/subscription.example.yaml --check
 ```
+
+### Start a local proxy · 启动本地代理
+
+Copy [manual selection](../examples/subscription.example.yaml) or [adaptive routing](../examples/adaptive.example.yaml) to `~/.config/fastway/config.yaml`. Replace every placeholder URL in the private copy. The check reads local configuration only. Starting the core can contact providers and probe targets.
+
+把手动或自适应示例复制到个人配置目录，替换全部示例链接。`--check` 只在本机校验。启动后，内核会按配置访问订阅源和探测目标。
+
+```sh
+profile="$HOME/.config/fastway/config.yaml"
+chmod 600 "$profile" &&
+  Core/target/release/fastway-core --config "$profile" --check &&
+  Core/target/release/fastway-core --config "$profile"
+```
+
+Point one test application at `127.0.0.1:7890` for these examples. Stop the core with Ctrl+C and clear that application's proxy settings. 使用示例时，先只为一个应用设置代理。退出后清除该应用的代理设置。
+
+### Cross-compile · 交叉编译
 
 To cross-compile, use Zig 0.15.2 and cargo-zigbuild 0.24.1 as in CI. The GNU target uses glibc. The musl target produces a static executable.
 

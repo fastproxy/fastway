@@ -2,7 +2,9 @@
 
 [Benchmarks](benchmarks.md) · [简体中文](private-browser-study.zh-CN.md) · [Compare private transports](guide.md#compare-private-transports)
 
-**Keep developing `fastway-mtls` and prefer HTTP/2 CONNECT for daily use.** Fastway manages device pairing, destination authorization, connection reuse, and recovery. It uses TLS 1.3 and standard transports. The measurements support further work on connection management. They give no reason to design a new cipher or wire format.
+**For the paired browser workload, start with H2.** Reusing an authenticated session helped pages that opened several tunnels together. A single long download stresses a different part of the path. Compare its completion time separately. The measurements below cover a paired gateway and the workloads named in each table.
+
+To reproduce the setup, [pair one gateway](../deploy/private-proxy.en.md#first-deployment). For newer dedicated profiles, use the [FWP measurements](fwp-validation.zh-CN.md). For multiple gateways, [choose a routing policy](guide.md#multiple-subscriptions-and-adaptive-routing) before comparing protocols. A policy change can change which server handles the request.
 
 The [H2 follow-up](#private-h2-follow-up) separates the benefit of switching from H1 from the gains for existing H2 users.
 
@@ -14,6 +16,13 @@ The study ranks paths by the time to complete the same work. Privacy and bandwid
 | Repeated downloads | Compare private VLESS on the same route. It can finish files sooner despite a longer wait for the first byte. A change affects subsequent private connections. |
 | Long round trips | Continue testing H3 with BBR on the server. The first download benefited more than mixed workloads. BBR was an experimental setting here. |
 | Less disclosure before a visit | Set `x-fastway-preconnect: false` at the top of the local profile to avoid speculative tunnels to websites. A first visit can take longer. Fastway can still reuse a gateway session. |
+
+## Repeat the comparison with current profiles
+
+1. Start with a single paired H2 node and a fixed target set. Record which endpoint received each connection.
+2. Keep the browser cache state and preconnection setting constant across trials. Compare [browser completion times](#how-long-safari-and-chrome-took-to-finish) separately from the [H2 pool experiment](#private-h2-follow-up).
+3. If you turn on adaptive routing, record the selected path again for every new connection. A different endpoint changes the test conditions. Report failures alongside timings.
+4. Review [observable metadata](#what-remains-visible-after-encryption) before sharing results. Retain aggregate counts and timing ranges. Remove hostnames, device identifiers and raw traces.
 
 ## Where reuse saves time
 

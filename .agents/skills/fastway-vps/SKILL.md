@@ -7,6 +7,13 @@ description: Deploy, inspect, troubleshoot, or scale a Fastway private gateway o
 
 Use the Rust `fastway-server` binary. Read the [deployment guide](../../../deploy/private-proxy.en.md#first-deployment) for pairing and [the service guide](../../../deploy/private-proxy.en.md#run-one-service-with-multiple-workers) for migration and recovery.
 
+## Choose the task
+
+- For a plan, preview the flags locally. Show the listener groups and expected process count. A preview cannot establish host readiness.
+- For a status request, use the authorized host and inspect the current service without changing it.
+- For several VPS endpoints, validate each pairing separately. Follow [the client grouping procedure](../../../deploy/private-proxy.en.md#combine-paired-gateways). Increasing workers on one host does not add a gateway.
+- For `fwp-wg` or `fwp-h3`, use the [dedicated procedure](../../../deploy/privacy.en.md). Keep the private backend off the public network.
+
 ## Preview
 
 Run these commands with a local build for a planning request. They read no credentials, contact no hosts and change no files.

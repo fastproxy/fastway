@@ -2,7 +2,9 @@
 
 [简体中文](privacy.md) · [Client guide](../docs/guide.md) · [Measurements](../docs/benchmarks.md#paired-privacy-modes)
 
-Build both ends from the same development revision. Use your own server, a dedicated port, and certificates issued for your server and device. Each listener admits one paired device. To run both modes, repeat the pairing with fresh keys and issuers for each mode.
+Choose one mode for one paired device. Build the client and server from the same revision. Generate fresh keys and issuers for each additional listener. For several gateways in an adaptive group, use [paired H2 paths](private-proxy.en.md#combine-paired-gateways) instead.
+
+**Before opening ports**, distinguish the public listener from the WireGuard backend. Keep backend UDP 51821 private. These profiles have no automatic fallback to a subscription or to direct access. Explicit direct rules still apply. Check them before connecting.
 
 | Profile setting | Public listener in this example | App traffic |
 | --- | --- | --- |
@@ -160,6 +162,8 @@ Fastway hides per-connection details for the whole profile, including direct con
 The fixed manual group does not schedule periodic probes. A manual latency test on the nodes page uses the gateway to reach the group's configured URL, which defaults to `https://cp.cloudflare.com/generate_204`. Skip the manual test to avoid the request.
 
 ## 5. Verify and revoke
+
+Verify a fresh connection through the intended listener. For `fwp-wg`, check the backend locally and confirm that the selected DNS policy matches the client. For `fwp-h3`, check UDP reachability and the gateway resolver. Record the outcome without recording hostnames, keys or request contents.
 
 Send synthetic UDP to a permitted port you control. Check delivery at the destination and the reply on the Mac. Repeat with a port outside the list. The second packet should never arrive. For WireGuard, check `wg show fwmac latest-handshakes` and `wg show fwmac transfer` on the server. Keep the output private.
 

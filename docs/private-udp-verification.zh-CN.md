@@ -1,10 +1,20 @@
 # Fastway 0.3.3（构建 34）私人网关 UDP 和 SSR 验证
 
-本次在已有 WireGuard 的工作区版本上补齐私人网关的应用 UDP 转发，恢复公共 SSR 的旧选项，并保留 [MIT + No Claude 1.0](../LICENSE)。交付物是本地构建的三个 Mac 安装包和四个 Linux 压缩包。测试没有替换正在运行的 Fastway，也没有安装特权服务或部署网关。
+构建 34 验证两项变化。私人网关增加应用 UDP 转发，公共 SSR 恢复旧选项。测试覆盖三个 Mac 安装包和四个 Linux 压缩包。请结合[逐轮数据](private-udp-benchmarks.csv)阅读，后续修订见[构建 35 回归](network-regressions.zh-CN.md)。
+
+[当前配置指南](guide.zh-CN.md) · [全部实测报告](README.md)
 
 - **使用私人 UDP** 需要升级使用中的两端。先按[网关说明](../deploy/private-proxy.md#转发应用-udp)为相应服务指定允许的目标端口，例如 `--udp-ports 443,3478-3481`，再给本地配对节点设置 `udp: true`。两端默认都关闭。应用需要走 TUN 或 SOCKS5 UDP ASSOCIATE。仅打开 HTTP 系统代理无法接管游戏或通话的 UDP。
 - **使用公共 SSR** 时，保留节点原有的加密、协议、混淆及参数。公共 SSR 沿用原有的 TCP 范围。只有对端要求旧版 Fastway 的 `verify_simple` 或 `auth_simple` 帧格式时，才加 `protocol-param: fastway-legacy`。详见[选项与兼容格式](guide.zh-CN.md#shadowsocksr)。
 - **验证边界** 只使用合成配置、临时身份和回环对端。按用户要求跳过五项改变系统状态的测试。没有使用反馈者的公司 VPN 脚本或真实订阅，无法判断 C01、C02、D02 的带宽，也无法复核截图中另一款客户端的 15/18 次 UDP 结果。
+
+## 按今天的配置复查
+
+1. 使用[当前网关流程](../deploy/private-proxy.md#首次部署)建立一台测试网关，核对主端口与辅助端口。
+2. 先在单个私人节点上核对 UDP 开关和目标端口，再用[多网关配置](../deploy/private-proxy.md#组合多台网关)复测。分开记录每次实际命中的节点。
+3. 公共 SSR 单独验证 TCP。要复查吞吐变化，使用[下一轮的发送端对照](network-regressions.zh-CN.md#公共-ssr-下载)，避免把发送端生成数据的时间计入接收端收益。
+
+以下结果仍按构建 34 的名称和测试顺序列出。
 
 ## 结果速览
 

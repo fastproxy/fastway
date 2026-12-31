@@ -1,10 +1,24 @@
 # Fastway 固定隐私模式实测
 
-[配对与撤销](../deploy/privacy.md) · [复测方法](benchmarks.md#paired-privacy-modes) · [离线复算](privacy-data/verify.py)
+[配对与撤销](../deploy/privacy.md) · [复测步骤](benchmarks.zh-CN.md#固定隐私模式) · [逐轮数据](privacy-data/README.md)
+
+本报告比较接通、持续通话和故障恢复。先区分 Linux 限速链路与 macOS 回环，再检查缺包、迟到和恢复时间。授权过期后是否仍有数据送达需要单独验证，不能用平均延迟推断。
+
+[当前配置指南](guide.zh-CN.md) · [全部实测报告](README.md)
 
 2026 年 12 月 30 日。本次比较以 `27d8e6e` 的原生 WireGuard 路径为对照，测试基于同一提交开发的两个固定模式。使用发布优化构建，开发预览版仍显示 0.3.5（36）。所有对照端点都在本地，证书由隔离的测试 CA 签发。Linux 客户端和网关使用 ARM64 发布版。没有使用真实用户内容、第三方服务身份或公网中继。
 
 本页保留改名前的测试和原始标签。高性能隐私模式现名 `fwp-wg`，HTTP/3 隐私模式现名 `fwp-h3`。新版的浏览器对照见[流量可见性实测](fwp-validation.zh-CN.md)。
+
+## 对照当前配置
+
+| 报告标签 | 现在的配置 | 复测前检查 |
+| --- | --- | --- |
+| 原生 WireGuard | [单 H2 节点的 WireGuard 配对](../deploy/wireguard-mac/README.md) | 独立设备密钥和实际出口 |
+| 高性能隐私 | `fwp-wg` | 公网监听器和仅限后端访问的 UDP 端口分开，核对 DNS 模式 |
+| HTTP/3 隐私 | `fwp-h3` | 确认 UDP 可达并验证网关的域名解析 |
+
+三条路径各自使用对应的服务和身份。不要把它们放入同一个自适应组来复测固定路径。
 
 ## 选择建议
 

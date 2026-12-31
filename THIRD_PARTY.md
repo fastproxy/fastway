@@ -1,6 +1,14 @@
-# Third-party software
+# Third-party licenses and distribution checks
 
-[MIT + No Claude 1.0](LICENSE) covers original Fastway material. Each dependency and data file retains its own terms. Fastway does not bundle Mihomo. The optional interoperability and benchmark commands use a separate executable supplied by the tester.
+[MIT + No Claude 1.0](LICENSE) applies to Fastway's own material. Dependencies and rule data retain their individual terms. Preserve the notices with the files you distribute.
+
+| Artifact | Check before distribution |
+| --- | --- |
+| macOS app or installer | Inspect `Contents/Resources/ThirdParty.txt` in the packaged app and verify the bundled geographic data. |
+| Linux core | Generate the core notices for the binary's target triple. Include any separately supplied data licenses. |
+| Linux gateway | Generate gateway notices from the Server lockfile. The administration CLI ships in the same binary. |
+
+Use the [notice generator](scripts/distribution-notices.py) for the full dependency inventory. The table below highlights components with additional context. Mihomo is a separate reference executable supplied by the tester. Fastway does not bundle it.
 
 ## Code and geographic data
 
@@ -27,9 +35,10 @@ For protocol comparison and separate loopback tests we used the [early](https://
 ## Reproducing the checks
 
 ```sh
-python3 -B scripts/distribution-notices.py --output app-notices.txt
-python3 -B scripts/distribution-notices.py --core --target aarch64-unknown-linux-musl --output core-notices.txt
-python3 -B scripts/distribution-notices.py --gateway --target x86_64-unknown-linux-gnu --output gateway-notices.txt
+mkdir -p .build
+python3 -B scripts/distribution-notices.py --output .build/app-notices.txt
+python3 -B scripts/distribution-notices.py --core --target aarch64-unknown-linux-musl --output .build/core-notices.txt
+python3 -B scripts/distribution-notices.py --gateway --target x86_64-unknown-linux-gnu --output .build/gateway-notices.txt
 ```
 
 Use the actual target triple for each binary. The check traverses normal and build dependencies from locked Cargo metadata with all features enabled. Unknown license identifiers, unreviewed local packages and missing notice texts stop packaging. Review the actual sources, data rights and redistribution terms for your release. Automated checks cannot settle legal questions.

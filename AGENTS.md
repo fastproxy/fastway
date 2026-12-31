@@ -2,6 +2,12 @@
 
 Fastway includes a native macOS proxy client, a Rust forwarding core, and an optional private gateway with separate TCP and QUIC listeners. Treat network security and performance as release criteria. A faster path must preserve the user's routing choices, authentication, and recovery behavior.
 
+## Choose a verification path
+
+- For a routing change, start with [adaptive selection](Core/src/state/adaptive.rs), [probe tests](Core/src/state/probes/tests/adaptive.rs) and [provider refresh](Core/src/state/providers.rs). Test the chosen node, failed attempts and the peers that saw the destination.
+- For a profile edit, check the app's [engine session](Sources/FastwayCore/EngineSession.swift) and the core's [import code](Core/src/import.rs). Confirm that a rejected edit leaves the previous configuration usable.
+- For a documentation change, use the [documentation index](docs/README.md). Verify relative links and shell syntax. Keep old measurements tied to their source revisions. Use the current guide for defaults.
+
 ## Find the owner
 
 | Area | Start here |
@@ -38,6 +44,16 @@ The Swift package and the three Rust crates build separately. Run Cargo inside t
 - Use synthetic profiles and loopback peers. Never put a real subscription URL, key, control token, cache, or unredacted network trace in tests, logs, issues, or commits.
 
 ## Verify the change
+
+For multiple subscriptions and gateways, build the release binaries below, export `FASTWAY_CORE_EXECUTABLE` and use the activated Python environment. Run the focused checks before the full suite.
+
+```sh
+python3 -B -m unittest discover -s Tests/Integration -p 'test_adaptive.py' -v
+python3 -B -m unittest discover -s Tests/Integration -p 'test_provider_refresh.py' -v
+python3 -B -m unittest discover -s Tests/Integration -p 'test_private_paths.py' -v
+```
+
+An adaptive group must keep subscription and private nodes separate. Check failures without replay, recovery after a successful probe, and provider-specific pins after a name collision. Verify both the rule-selected route and the actual receiver.
 
 Run commands from the repository root. Start with the affected tests. For a full macOS check, use Swift 6, rustup, OpenSSL 3, and a Python build with TLS 1.3 support. Install the HTTP/2 test dependency in a virtual environment to match CI.
 

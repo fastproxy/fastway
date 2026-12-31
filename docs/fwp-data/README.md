@@ -2,7 +2,7 @@
 
 [结论与方法](../fwp-validation.zh-CN.md) · [浏览器复算](verify.py) · [通话与 DNS 复算](transport.py)
 
-在本目录用 Python 3.11 或更新版本运行以下命令。只需标准库。脚本不启动浏览器，不打开网络连接。请保留断言检查。
+浏览器请求按样本来源、协议和路径分组。先用 `verify.py` 检查浏览器汇总，再用 `transport.py` 复算通话、队列和 DNS。两个脚本只读取本地文件，使用 Python 3.11 或更新版本的标准库。请保留断言。
 
 ```sh
 python3 -B verify.py

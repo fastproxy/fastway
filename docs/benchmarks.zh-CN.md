@@ -2,13 +2,35 @@
 
 [返回首页](../README.zh-CN.md) · [English](benchmarks.md) · [本地测试](../AGENTS.md#verify-the-change)
 
-测试在搭载 Apple 芯片的 Mac 上运行，操作系统为 macOS。两个版本分别使用各自的锁文件构建发布版。实测使用模拟配置与本地回环服务，未接入真实订阅、TUN 或公网。
+先确定故障表现。探测网址能打开，业务连接仍可能失败。先统计失败次数和看到目标地址的节点，再比较成功样本的中位数。
 
-[私人网关传输研究](private-browser-study.zh-CN.md)比较了 Safari 和 Chrome 的页面加载、连接复用与流量隐私。公网测量结果单独列出。
+| 现象 | 指标 | 对照条件 |
+| --- | --- | --- |
+| 探测成功，CONNECT 失败 | [自适应排除](#探测正常业务连接却失败时) | 相同目标与故障，每种策略 24 轮 |
+| CONNECT 卡住 | [错开建连](#主节点卡住时多久能收到响应) | 主节点健康与延迟响应 |
+| 并发请求收尾慢 | [最后一条 H2 回显的耗时](#私人-h2-并发测试) | 相同并发数与模拟往返延迟 |
+| 界面轮询开销升高 | [字节数与探测次数](#状态轮询与测速去重) | 同一批节点、规则和组成员 |
 
-[固定隐私模式实测](privacy-validation.zh-CN.md)单独比较原生 WireGuard、高性能隐私和 HTTP/3 隐私。报告包含 54 次双向 WebRTC 通话、纯 UDP 回显、首次接通与空闲开销，以及授权到期和撤销检查。Linux 隔离链路与 macOS 回环数据分开统计。
+两个版本分别按各自锁文件构建发布版。记录代码版本、样本数、失败数、中位数和范围，核对实际路径、对端计数与返回内容。回环开销、模拟链路和公网 HTTPS 耗时分开统计。页面加载结果见[浏览器实测](private-browser-study.zh-CN.md)。
 
-[FWP 浏览器和通话对照](fwp-validation.zh-CN.md)记录了新版 `fwp-wg`、`fwp-h3` 与 Safari 和 Chrome 的差异，以及 DNS 和队列选型。使用 Python 3.11 或更新版本，运行 `python3 -B docs/fwp-data/verify.py` 和 `python3 -B docs/fwp-data/transport.py` 可[离线核对汇总数据](fwp-data/README.md)。
+## 探测正常，业务连接却失败时
+
+[自适应选路测试](../Tests/Integration/measure_adaptive.py)让两条线路一直正常响应探测，主线只对实际目标的 CONNECT 断开连接。每轮轮换三组测试的顺序，同时核对响应来源和哪些节点收到了目标地址。基线版本为 `1802d998ceb1`，新版源码对应提交 `fc08f21`，`Core/src` 摘要为 `a98dfec065c1`，计算方法见下方命令。
+
+| 故障期间的策略 | 成功 / 失败 | 主线 / 备用线路收到的 CONNECT 数 | 成功请求耗时中位数 | 取值范围 |
+| --- | ---: | ---: | ---: | ---: |
+| 基线 `url-test` | 24 / 0 | 24 / 24 | 0.450 ms | 0.412–0.529 ms |
+| 新版 `url-test` | 24 / 0 | 24 / 24 | 0.448 ms | 0.405–0.535 ms |
+| 新版 `adaptive` | 22 / 2 | 2 / 22 | 0.332 ms | 0.300–0.388 ms |
+
+`adaptive` 前两次请求返回 502，此后 22 次只走备用线路。`url-test` 每次都向两条线路发送了目标地址，只有备用线路收到应用数据。故障前和恢复探测成功后，三组各自的 24 次请求均只走主线。全部 216 次观测的响应和路径均符合预期。耗时仅涵盖本机回环往返，无法据此推算公网速度。
+
+在两个干净的工作目录分别构建 `1802d998ceb1` 和 `fc08f21`。将 `OLD_CORE` 和 `NEW_CORE` 分别设置为对应发布版内核的绝对路径。在新版工作目录运行以下命令。
+
+```sh
+(cd Core && git ls-files --cached --others --exclude-standard -- src | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256)
+python3 -B Tests/Integration/measure_adaptive.py "$OLD_CORE" "$NEW_CORE" --rounds 24
+```
 
 ## 主节点卡住时，多久能收到响应
 
@@ -37,24 +59,51 @@ python3 -B Tests/Integration/measure_failover.py "$OLD_CORE" "$NEW_CORE" --round
 
 脚本逐行输出 JSON，包含轮次、版本、主节点状态、建连次数、响应来源、校验结果和耗时。请按主节点状态分别比较。请求失败或走错线路时，本次对照无效。只有当前版本时，可运行 `python3 -B Tests/Integration/test_failover.py -v` 检查选路行为。
 
-## 探测正常，业务连接却失败时
+## 私人 H2 并发测试
 
-[自适应选路测试](../Tests/Integration/measure_adaptive.py)让两条线路一直正常响应探测，主线只对实际目标的 CONNECT 断开连接。每轮轮换三组测试的顺序，同时核对响应来源和哪些节点收到了目标地址。基线版本为 `1802d998ceb1`，新版基于同一版本构建，`Core/src` 摘要为 `a98dfec065c1`，计算方法见下方命令。
+同一条私人 H2 连接还有空位时，新内核会继续复用。原内核已有 8 条隧道时可能再做一次网关握手。两版均使用 `18813d8` 上同一组本地 0.3.1 改动构建。测试前后的源码指纹分别为 `af61da641542` 和 `cf09cb05ddc0`。对 `Core`、`Server` 和 `Shared` 的 211 个输入文件逐个执行 `shasum -a 256`，用仓库相对路径，按字节排序输出行，再计算 SHA-256，取前 12 位。
 
-| 故障期间的策略 | 成功 / 失败 | 主线 / 备用线路收到的 CONNECT 数 | 成功请求耗时中位数 | 取值范围 |
-| --- | ---: | ---: | ---: | ---: |
-| 基线 `url-test` | 24 / 0 | 24 / 24 | 0.450 ms | 0.412–0.529 ms |
-| 新版 `url-test` | 24 / 0 | 24 / 24 | 0.448 ms | 0.405–0.535 ms |
-| 新版 `adaptive` | 22 / 2 | 2 / 22 | 0.332 ms | 0.300–0.388 ms |
-
-`adaptive` 前两次请求返回 502，此后 22 次只走备用线路。`url-test` 每次都向两条线路发送了目标地址，只有备用线路收到应用数据。故障前和恢复探测成功后，三组各自的 24 次请求均只走主线。全部 216 次观测的响应和路径均符合预期。耗时仅涵盖本机回环往返，无法据此推算公网速度。
-
-将 `OLD_CORE` 指向 `1802d998ceb1` 的发布版内核，`NEW_CORE` 指向新版发布内核。
+将 `H2_BEFORE` 和 `H2_AFTER` 分别指向优化前后支持 H2 的发布版内核。沿用上面的 Python 环境，从仓库根目录运行。
 
 ```sh
-(cd Core && git ls-files --cached --others --exclude-standard -- src | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256)
-python3 -B Tests/Integration/measure_adaptive.py "$OLD_CORE" "$NEW_CORE" --rounds 24
+for rtt in 40 120; do
+  for n in 7 8 12 24; do
+    .build/h2-tests/bin/python -B Tests/Integration/measure_private.py \
+      "$H2_BEFORE" "$H2_AFTER" --burst "$n" --rtt-ms "$rtt" --rounds 7 || exit 1
+  done
+done
 ```
+
+每轮每版重新启动内核，交替先后顺序。保持一条已完成回传的隧道，再并发访问不同合成目标。计时从放行并发请求到收齐最后一份 1 KiB 回包。两版共核对 1,428 条计时隧道和 112 条预热隧道，目标、H2 协商和内容均正确，失败 0 次。仅对 TCP 建连后的数据加延迟。表中为毫秒中位数和最小至最大值，节省比例取逐轮结果的中位数。
+
+| RTT | 新增隧道 | 原 H2 | 新 H2 | 节省 | 新版更快 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 40 ms | 7 | 109.66 (99.55–122.57) | 112.85 (106.13–126.82) | −3.5% | 1/7 |
+| 40 ms | 8 | 157.19 (113.52–162.95) | 116.07 (107.28–130.67) | 18.9% | 6/7 |
+| 40 ms | 12 | 162.78 (149.19–175.66) | 116.16 (110.95–120.57) | 28.6% | 7/7 |
+| 40 ms | 24 | 163.57 (154.89–178.64) | 128.06 (115.58–137.49) | 22.8% | 7/7 |
+| 120 ms | 7 | 276.73 (268.84–292.63) | 274.49 (265.65–281.20) | 1.6% | 4/7 |
+| 120 ms | 8 | 284.82 (271.30–426.73) | 273.90 (263.92–281.01) | 6.5% | 6/7 |
+| 120 ms | 12 | 407.32 (401.78–414.11) | 274.91 (257.53–289.39) | 32.4% | 7/7 |
+| 120 ms | 24 | 407.27 (397.30–419.78) | 286.41 (259.92–295.85) | 29.5% | 7/7 |
+
+新增 7 条时两版都只用一条网关连接。新增 8 条时，能否立即获得建连锁影响原版的选择。原版在 40 和 120 ms 档分别有 5 轮和 3 轮建立第二条连接。新增 12 或 24 条时，原版每轮都建第二条，新版每轮都只用一条。[Chrome 复测](private-browser-study.zh-CN.md#私人-h2-优化复测)另计 TCP 建连时间，并覆盖并发、上传、下载和流量特征。
+
+## 私人代理连接复用
+
+[对照脚本](../Tests/Integration/measure_private.py)使用 0.2.10 和 0.2.11 的发布版内核、临时测试证书、本机 HTTP/1.1 和 HTTP/2 服务。将 `OLD_CORE` 指向 0.2.10 的发布版内核，使用支持 TLS 1.3 的 Python，必要时设置 `OPENSSL` 指向 OpenSSL 3。
+
+```sh
+python3 -m venv .build/h2-tests
+.build/h2-tests/bin/python -m pip install 'h2==4.3.0'
+(cd Core && cargo build --release --locked)
+(cd Server && cargo build --release --locked)
+NEW_CORE="$PWD/Core/target/release/fastway-core"
+.build/h2-tests/bin/python -B Tests/Integration/test_private_h2.py -v
+.build/h2-tests/bin/python -B Tests/Integration/measure_private.py "$OLD_CORE" "$NEW_CORE" --rounds 12 --rtt-ms 160
+```
+
+每轮交替运行新旧客户端，连接一个新目标，核对 CONNECT 目标和回传的 4 个字节。第一轮包含冷启动。`dial_ms` 统计到代理确认 CONNECT 的耗时，`total_ms` 包含回传耗时，`transports` 记录到本地模拟链路的累计连接数。两个方向的数据分别等待设置往返时间的一半。本地 TCP 握手、DNS 和远端处理未计入模拟延迟。用 `--rtt-ms 0` 可以对照本地开销。该结果无法推算公网下载速度或封锁风险。
 
 ## 状态轮询与测速去重
 
@@ -176,55 +225,36 @@ python3 -B Tests/Integration/measure_gateway.py "$OLD_CORE" "$OLD_SERVER" "$NEW_
 
 构建 34 的私人 H2 和 QUIC 传输分别复用应用 TCP 和 UDP 的连接。验证脚本会检查两类流量的首次建连和后续复用。首个 UDP 目标的耗时包含独立的身份校验。共享一条 QUIC 连接的同类流可能一起变快或变慢。请测量多个独立会话，再用同版程序对照估计波动。用 `--tcp-only` 关闭两端 UDP，或另用 `--interleave-udp` 让后一组程序在相邻 TCP 测量之间额外处理 UDP，单独报告混合负载结果。
 
+## 固定隐私模式
+
+[浏览器和通话对照](fwp-validation.zh-CN.md)比较 `fwp-wg`、`fwp-h3` 与 Safari 和 Chrome 的实测结果。用 Python 3.11 或更新版本运行 `python3 -B docs/fwp-data/verify.py` 和 `python3 -B docs/fwp-data/transport.py`，按[数据说明](fwp-data/README.md)核对汇总。独立 WireGuard 对端还验证严格 DNS over TLS 失败后不会回退到明文。
+
+从同一版本构建[专用网关](../deploy/privacy.md)与内核。`OLD_CORE` 指向提交 `27d8e6e` 的发布版内核绝对路径。准备 Go 1.26、项目 Python 环境和 OpenSSL 3。以下命令先联网获取并验证锁定的 Go 模块，再在回环环境运行测试。
+
+```sh
+export GOTOOLCHAIN=go1.26.12
+for peer in privacy_wireguard privacy_masque; do
+    (cd "Tests/Integration/$peer" && GOWORK=off go mod download && GOWORK=off go mod verify) || exit 1
+done
+export FASTWAY_CORE_EXECUTABLE="$PWD/Core/target/release/fastway-core"
+export FASTWAY_SERVER_EXECUTABLE="$PWD/Server/target/release/fastway-server"
+python3 -B Tests/Integration/test_private_privacy.py -v
+python3 -B Tests/Integration/verify_privacy_wireguard.py -v
+python3 -B Tests/Integration/verify_privacy_masque.py -v
+python3 -B Tests/Integration/measure_private_privacy.py --baseline "$OLD_CORE" --seconds 5 --rounds 6
+```
+
+[回环测试](../Tests/Integration/measure_private_privacy.py)每轮重新启动内核。两条 WireGuard 路径共用同一独立 wireguard-go 后端，受保护路径另经配对网关。MASQUE 使用 quic-go 对端，计时包含不同回显实现的开销。核对可执行文件哈希、SOCKS 回复地址、内容、序号及对端计数。首包单列。语音每 20 毫秒发 120 字节，视频每 5 毫秒发 1,100 字节。每轮轮换顺序，切换负载时反转顺序。
+
+逐轮记录往返延迟 p50、p95，汇总中位数和范围。用相邻序号延迟差绝对值的 p95 表示抖动。区分缺包与迟到，语音超过 100 毫秒、视频超过 150 毫秒算迟到。实际通话会调整码率并使用抖动缓冲。
+
+在[隔离的 Linux 虚拟机](#私人网关-udp-和滚动升级)中用对应 Linux 构建运行 `python3 -B Tests/Integration/verify_privacy_linux.py -v`。检查 HTTP/3、域名解析后的过滤、双向 TCP 和 UDP 以及活动会话过期。重启用例要求恢复后只送达新数据。
+
+模拟链路时，使用无外网的临时虚拟机，在不同网络命名空间内放置客户端和回显服务。两个 WireGuard 后端都用 Linux 内核。每个方向增加 15 毫秒延迟，再以 1.5 Mbit/s 上行和 12 包队列复测。用同一单调时钟计算单程耗时。预热后检查收包、接口计数及队列丢包。结果与 macOS 回环分列，见[实测与限制](privacy-validation.zh-CN.md)。运行 `python3 -B docs/privacy-data/verify.py` 可离线核对逐轮摘要。
+
 ## TUN 数据包转发
 
 在 macOS 上运行 `(cd Tunnel && cargo run --release --locked --example measure_packets)`。程序用一对 Unix 数据报套接字保留 IP 包边界，由本地对端核对原始地址、虚拟 DNS 域名和载荷。每项先预热 64 次，随后分别测量 1,024 次 DNS 查询、TCP 和 UDP 各 1,024 次 1,200 字节回显，输出中位数与第 95 百分位数，单位为微秒。计时包括转发程序和测试端的耗时，无需管理员权限，不启动系统隧道，也不连接外部代理。
-
-## 私人代理连接复用
-
-[对照脚本](../Tests/Integration/measure_private.py)使用 0.2.10 和 0.2.11 的发布版内核、临时测试证书、本机 HTTP/1.1 和 HTTP/2 服务。将 `OLD_CORE` 指向 0.2.10 的发布版内核，使用支持 TLS 1.3 的 Python，必要时设置 `OPENSSL` 指向 OpenSSL 3。
-
-```sh
-python3 -m venv .build/h2-tests
-.build/h2-tests/bin/python -m pip install 'h2==4.3.0'
-(cd Core && cargo build --release --locked)
-(cd Server && cargo build --release --locked)
-NEW_CORE="$PWD/Core/target/release/fastway-core"
-.build/h2-tests/bin/python -B Tests/Integration/test_private_h2.py -v
-.build/h2-tests/bin/python -B Tests/Integration/measure_private.py "$OLD_CORE" "$NEW_CORE" --rounds 12 --rtt-ms 160
-```
-
-每轮交替运行新旧客户端，连接一个新目标，核对 CONNECT 目标和回传的 4 个字节。第一轮包含冷启动。`dial_ms` 统计到代理确认 CONNECT 的耗时，`total_ms` 包含回传耗时，`transports` 记录到本地模拟链路的累计连接数。两个方向的数据分别等待设置往返时间的一半。本地 TCP 握手、DNS 和远端处理未计入模拟延迟。用 `--rtt-ms 0` 可以对照本地开销。该结果无法推算公网下载速度或封锁风险。
-
-## 私人 H2 并发测试
-
-同一条私人 H2 连接还有空位时，新内核会继续复用。原内核已有 8 条隧道时可能再做一次网关握手。两版均使用 `18813d8` 上同一组本地 0.3.1 改动构建。测试前后的源码指纹分别为 `af61da641542` 和 `cf09cb05ddc0`。对 `Core`、`Server` 和 `Shared` 的 211 个输入文件逐个执行 `shasum -a 256`，用仓库相对路径，按字节排序输出行，再计算 SHA-256，取前 12 位。
-
-将 `H2_BEFORE` 和 `H2_AFTER` 分别指向优化前后支持 H2 的发布版内核。沿用上面的 Python 环境，从仓库根目录运行。
-
-```sh
-for rtt in 40 120; do
-  for n in 7 8 12 24; do
-    .build/h2-tests/bin/python -B Tests/Integration/measure_private.py \
-      "$H2_BEFORE" "$H2_AFTER" --burst "$n" --rtt-ms "$rtt" --rounds 7 || exit 1
-  done
-done
-```
-
-每轮每版重新启动内核，交替先后顺序。保持一条已完成回传的隧道，再并发访问不同合成目标。计时从放行并发请求到收齐最后一份 1 KiB 回包。两版共核对 1,428 条计时隧道和 112 条预热隧道，目标、H2 协商和内容均正确，失败 0 次。仅对 TCP 建连后的数据加延迟。表中为毫秒中位数和最小至最大值，节省比例取逐轮结果的中位数。
-
-| RTT | 新增隧道 | 原 H2 | 新 H2 | 节省 | 新版更快 |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| 40 ms | 7 | 109.66 (99.55–122.57) | 112.85 (106.13–126.82) | −3.5% | 1/7 |
-| 40 ms | 8 | 157.19 (113.52–162.95) | 116.07 (107.28–130.67) | 18.9% | 6/7 |
-| 40 ms | 12 | 162.78 (149.19–175.66) | 116.16 (110.95–120.57) | 28.6% | 7/7 |
-| 40 ms | 24 | 163.57 (154.89–178.64) | 128.06 (115.58–137.49) | 22.8% | 7/7 |
-| 120 ms | 7 | 276.73 (268.84–292.63) | 274.49 (265.65–281.20) | 1.6% | 4/7 |
-| 120 ms | 8 | 284.82 (271.30–426.73) | 273.90 (263.92–281.01) | 6.5% | 6/7 |
-| 120 ms | 12 | 407.32 (401.78–414.11) | 274.91 (257.53–289.39) | 32.4% | 7/7 |
-| 120 ms | 24 | 407.27 (397.30–419.78) | 286.41 (259.92–295.85) | 29.5% | 7/7 |
-
-新增 7 条时两版都只用一条网关连接。新增 8 条时，能否立即获得建连锁影响原版的选择。原版在 40 和 120 ms 档分别有 5 轮和 3 轮建立第二条连接。新增 12 或 24 条时，原版每轮都建第二条，新版每轮都只用一条。[Chrome 复测](private-browser-study.zh-CN.md#私人-h2-优化复测)另计 TCP 建连时间，并覆盖并发、上传、下载和流量特征。
 
 ## 可选的真实 HTTPS 测试
 

@@ -1,23 +1,18 @@
-# Using Fastway
+# Configure and troubleshoot Fastway
 
 [Back to the README](../README.md) · [简体中文](guide.zh-CN.md) · [Private gateway](../deploy/private-proxy.en.md)
 
-## Local installer
+Start with a [profile](#choose-a-profile), then [connect](#connect-and-disconnect). If a page takes the wrong path, check the matching rule and pin before changing a probe URL. [Install or upgrade](#local-installer) and [remove the TUN service](#remove-the-tun-service) are separate operations.
 
-The app targets macOS 13 and later. On a build Mac, run `./scripts/package-app.sh` in the repository root. The result is a package for the build architecture plus its `.sha256` file. Run `shasum -a 256 -c Fastway-*.pkg.sha256` from `dist/`. The installer places the app in `/Applications`. Quit Fastway and disconnect before upgrading.
+## Check the route before adding traffic
 
-The `universal` package runs natively on both Mac architectures. For a smaller package, choose `arm64` on Apple silicon or `x86_64` on Intel. On Apple silicon the Intel-only package runs under Rosetta, which can [slow down the first launch](private-udp-verification.zh-CN.md#新路径直接启动内核).
-
-Building the universal package on Apple silicon requires a macOS SDK with Intel support. To make only the Intel package, replace `universal` with `x86_64` below. That build also needs Rosetta to run the package checks.
-
-```sh
-(cd Core && rustup target add x86_64-apple-darwin)
-FASTWAY_ARCH=universal ./scripts/package-app.sh
-```
-
-The default build signs the app ad hoc and produces an unsigned local package. To sign with your identities, set `SIGNING_IDENTITY` for the app and `INSTALLER_IDENTITY` for the package. [Apple notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) is a separate distribution step. An adjacent checksum checks integrity. Verify the source of an installer independently.
-
-Release builds use the files and hashes listed in [bundle-rules.py](../scripts/bundle-rules.py). Use `FASTWAY_RULES_DIR` for a prefilled cache, `FASTWAY_OFFLINE_BUILD=1` to disable asset downloads, and `CARGO_NET_OFFLINE=true` with a populated Cargo cache. Debug builds bundle rule data only with `FASTWAY_BUNDLE_RULES=1`.
+| Question | Where to look | What to do |
+| --- | --- | --- |
+| Which source supplied the node? | **设置 → 订阅管理** | Select the provider and check its refresh result. Two providers can publish the same display name. |
+| Why does a slow node still win? | **节点** | Check for a manual pin, the group's policy and its tolerance. Release a pin to resume automatic selection. |
+| Why did the connection fail after a good probe? | [Adaptive selection](#selection-and-recovery) | A probe checks its own URL. Test a new connection after the next successful probe. |
+| Can the node carry a call? | [UDP forwarding](#udp-forwarding) | Check the ingress, route, node and gateway ports separately. |
+| Why did the exit IP change? | **当前线路**, rules and **TUN 事件记录** | Check explicit direct routes, standby and any gap in tunnel coverage. Pause sensitive traffic until the expected route returns. |
 
 ## Choose a profile
 
@@ -31,6 +26,29 @@ Release builds use the files and hashes listed in [bundle-rules.py](../scripts/b
 Subscription URLs can contain credentials. Use a trusted HTTPS source. Fastway contacts the provider directly, even while connected. When disconnected, **立即刷新** refreshes only the selected provider. Viewing the cache does not trigger a download. Fastway keeps the previous cache if download or validation fails.
 
 Keep files referenced by relative paths beside the original profile. Fastway stores the imported profile and metadata under `~/Library/Application Support/Fastway/` and resolves local providers against the original directory. Import, editing, and offline refresh share a session lock. Quit other instances if the profile is busy. After an interrupted write, Fastway attempts recovery the next time it obtains the lock.
+
+## Connect and disconnect
+
+- **系统代理** covers apps that respect macOS proxy settings. Fastway first checks HTTPS connectivity through the local proxy to `www.gstatic.com` and `cp.cloudflare.com`. At least one must return HTTP 204 before Fastway applies the proxy settings. Disconnecting restores the settings owned by this session. A separate process attempts recovery if the app crashes.
+- **TUN 代理** routes TCP, UDP, and DNS for apps that ignore system proxy settings. Installing or upgrading the launchd service requires administrator approval. The root service manages the device, routes and DNS. Its packet worker drops privileges to the session user. Update the service when prompted so the worker and core agree on the flow protocol. Only the installing user at the local console can start a session. Starting directly in TUN mode leaves system proxy settings intact. If you decline authorization when switching to the system proxy, TUN stays active.
+- TUN verifies four IPv4 and IPv6 `/1` routes before publishing temporary DNS. It rechecks them every 10 seconds. If the routes fail, the tunnel exits and withdraws its DNS settings. Virtual DNS preserves hostnames for routing. Node connections, provider downloads, and upstream DNS use the physical interface. The worker and core exchange the original socket addresses over a restricted local Unix socket to identify the process.
+- Click the selected connection method to disconnect. Closing the window hides the window and Dock icon. The menu bar stays active. Choose **退出 Fastway** to quit. If Fastway reports a restore failure, retry recovery and keep the recovery record.
+
+After quitting the app, use this command to connect once with the saved method. Normal launches still require a manual connection.
+
+```sh
+dist/Fastway.app/Contents/MacOS/Fastway --connect
+```
+
+### TUN recovery
+
+Open **TUN 事件记录** in the menu bar to see the most recent events, newest first. Fastway stores up to 32 entries in `~/Library/Application Support/Fastway/tun-events.json`. Each entry contains a time, event type and, when applicable, a reason code and attempt number. The file excludes addresses, node names, subscription URLs and raw helper output.
+
+**TUN 自动恢复** is on by default. If an active tunnel loses its routes, DNS or physical network, Fastway releases the old tunnel and waits for its DNS settings to disappear. It keeps the running core, proxy port, routing mode and pinned nodes. Before each attempt it waits 5, 10 or 20 seconds, respectively. Repeated drops share that limit until the tunnel stays healthy for one minute.
+
+Fastway checks the routes and DNS before it tests HTTPS through the new tunnel. It contacts `www.gstatic.com/generate_204` and `cp.cloudflare.com/generate_204` in up to three rounds per attempt. At least one endpoint must return HTTP 204. Turn off **TUN 自动恢复** to skip automatic retries and these extra requests. Choose **取消恢复** to stop the current attempt and disconnect.
+
+While TUN is down, apps can use the underlying network outside Fastway. Existing connections can break. Recovery never switches to the system proxy or prompts for administrator approval. If the core exits, the service needs installation or the retry limit is reached, reconnect manually. Disconnecting or quitting stops recovery.
 
 ## Multiple subscriptions and adaptive routing
 
@@ -54,6 +72,14 @@ Pair each VPS separately. Private nodes use `type: fastway-mtls`. Keep the paire
 
 All these paths use the local device identity. SOCKS4 requires an IPv4 target, so a hostname probe fails. Application UDP still needs node opt-in and an allowed gateway destination port. Adaptive groups cannot nest or mix private gateways with ordinary nodes. Omit the empty fallback or use `empty-fallback: REJECT`. Keep single-gateway comparisons, top-level listener overrides, WireGuard, privacy modes, private Hysteria 2 and time-limited standby in separate profiles.
 
+**Check the local identities before testing traffic.** The sample IPs belong to a documentation range. Running `--check` on the unchanged multi-gateway example can report `invalid Fastway mTLS endpoint or identity`. Supply your own paired endpoints and keep their keys outside the profile. A successful offline check validates local inputs. It does not prove reachability.
+
+| New destination in the sample | Rule result | If the path is unavailable |
+| --- | --- | --- |
+| `work-b.example.com` | VPS-B directly by name | Inspect VPS-B. The rule bypasses the private group's choice. |
+| `downloads.example.com` | `Public` | Check both provider refreshes. The empty group rejects traffic. |
+| Any other domain | `Private` | Check each pairing and the most recent probes. No subscription node joins this group. |
+
 ### Selection and recovery
 
 - **Probes.** Group `interval` is independent of provider refresh. It defaults to 300 seconds, with a range of 60 to 86,400. The default target is `https://cp.cloudflare.com/generate_204`. Set `url` and `expected-status` to customize it. Optimized subscriptions keep the special OpenAI probe described below. Adaptive groups skip extra site checks, speculative connections and automatic download tests. Use `select` to stop a group's scheduled probes.
@@ -64,6 +90,65 @@ All these paths use the local device identity. SOCKS4 requires an IPv4 target, s
 When probes pass but real connections keep failing, the first two requests may fail. If you want a second attempt for the same request and trust all candidates, use `url-test` for ordinary subscriptions. [Compare the two policies during an outage](benchmarks.md#when-probes-pass-but-real-connections-fail).
 
 The standalone core accepts `--add-subscription MINUTES`, `--remove-subscription NAME`, `--set-auto-policy adaptive` and `--set-auto-policy url-test` with `--config PATH`. Pass the new URL on standard input. Edits emit the full profile on standard output. Keep it private and avoid redirecting it over the input file. For multiple subscriptions on the same origin, edit one explicitly with `--provider NAME`.
+
+## How Fastway chooses a route
+
+| Policy | Decision for a new TCP connection | Destination disclosure |
+| --- | --- | --- |
+| `select` | Use the selected member. | The chosen path. |
+| `adaptive` | Choose one eligible path. Exclude failed paths until a successful probe. | One node per attempt. A later connection can choose another node. |
+| `url-test` | Compare probe results and stagger eligible dials. | Up to three candidate nodes. |
+| `fallback` | Follow the configured order. | Each attempted node can see the target. |
+
+Rule mode evaluates rules in order. Global and direct modes skip the rule table. Direct traffic uses your current network. The nodes page shows the latest latency. A `url-test` group also considers failures and sustained variation over the last five probes. Changes to the network path or node configuration invalidate old measurements.
+
+For TCP, only unpinned `url-test` groups made entirely of nodes with available alternatives can stagger connection attempts. If the first attempt stalls, Fastway can try a different endpoint after 400 ms. A clear failure advances immediately. It tries at most three candidates. A private gateway among the candidates disables staggered dials. Private certificate errors and authenticated CONNECT denials end the attempt. Each candidate can learn the destination, but only the winning connection receives application data. Fastway never migrates an established stream or replays a request. A `fallback` group tries candidates in order.
+
+To check a slow download, use **节点** → **下载**, confirm the node name, and choose **下载优先** to compare results. Each confirmed test downloads 1 MiB from `speed.cloudflare.com` over verified HTTPS through that exact node. The rate in MB/s excludes connection setup. The test consumes subscription data, allows one request at a time, and times out after 15 seconds. It never pins a node or tries an alternative. Skip the test to avoid this request. The result reflects one transfer to one host. Lower latency and faster failover cannot raise a node's bandwidth.
+
+### Optimization switches
+
+Place these keys at the top level of a profile to disable all three optimizations. Ordinary automatic groups still run latency probes. Use the example's `select` group for manual selection.
+
+```yaml
+x-fastway-optimized: false
+x-fastway-mux: false
+x-fastway-preconnect: false
+```
+
+- A new subscription profile sets `x-fastway-optimized` to `true`. Imported profiles without this field retain their rules. When an `AUTO` group and a final `MATCH,AUTO` rule exist, the optimization inserts direct routes for `.cn` and [selected domains](../Core/src/config.rs) before that rule. Earlier rules win. Private standby profiles skip these additions. [HTTP/2 reuse and domestic direct routing](../deploy/private-proxy.en.md#reuse-connections-and-choose-direct-routes) are independent opt-ins for private profiles. Direct sites use the local network and DNS.
+- A new optimized subscription gets a separate **域名策略 · OpenAI / Codex** group for ChatGPT, OpenAI, and related resources. Eligible default checks expect HTTP 200 from `https://chatgpt.com/robots.txt`. Fastway respects custom URLs, nonstandard status expectations, and filters.
+- In rule mode, when that `url-test` group handles both `chatgpt.com` and `openai.com`, Fastway can retest up to four healthy candidates. ChatGPT, Codex, sign-in, and API connections prefer the same primary node. The website and static assets can use a different node based on their own results. Pinning the group stops this extra evaluation.
+- Each evaluation can add up to 24 requests without login credentials. These include both sites' `robots.txt`, the public Codex page, and the OpenAI home page. Multiplexing trials can add six small requests and one Codex page download with a 1 MiB validation limit.
+- Fastway tests Xray Mux.Cool on eligible VMess and VLESS TCP nodes. The primary can use it after a latency comparison and a full-page check. A pool has at most four streams. The first web page connection stays separate. New connections can use plain, separate streams if the pool fills, slows down, or fails.
+- Eligible preconnections start only after a real response. Fastway can hold one spare connection each for `chatgpt.com`, `api.openai.com`, and `openai.com` on port 443. The timing adapts to previous replies. The [private gateway](../deploy/private-proxy.en.md#what-the-gateway-covers) also pauses preconnection for a host when repeated spares expire unused. Idle limits are 10 seconds for VMess and VLESS, 8 for SSR, and 6 for other protocols. Changing networks or route plans discards stale spares. Preconnection reveals a destination to the upstream without sending a page request.
+
+## Window and menu bar
+
+| Page | Actions |
+| --- | --- |
+| **连接** · Connection | Switch between rule, global, and direct modes. Open **管理节点** to manage nodes or copy the current local proxy address. |
+| **流量** · Traffic | View 30 seconds, one minute, or five minutes of samples. Pausing the chart keeps sampling and forwarding active. |
+| **节点** · Nodes | Search the offline cache. Once connected, test latency, measure a single node's download speed, sort, or pin a node with a double-click or Return. |
+| **规则** · Rules | Filter by type, target, or keyword. Both views preserve rule order. Copy the filtered results. |
+| **设置** · Settings | Manage subscriptions, appearance, and menu bar rates. Clearing the field does not delete a saved subscription. |
+| **服务器** · Server | Compare private transports, review recent measurements, and select a mode for new connections. |
+
+Check the protocol and transport under **连接 → 当前线路** (Connection → Current route) or **节点** (Nodes). Hover over the protocol to see `type` and the configured `network`, when present. For example, `type: fastway-mtls` means the client and gateway authenticate each other with certificates. With `network: h2`, the client prefers HTTP/2 and can negotiate HTTP/1.1 with an older gateway. The value `network: hysteria2` selects Hysteria 2. The label describes the configuration. To check what the most recent private connection negotiated, open **服务器** and look for **最近协商**.
+
+Press `⌘1` through `⌘6` to switch pages. Use `⌘F` on the nodes and rules pages. Disconnect before editing a subscription. Changing only the refresh interval preserves the URL. If a provider removes a pinned node or changes it to an unsupported protocol, Fastway rejects the refresh. Choose another node or release the pin, then refresh again.
+
+### Remember a node
+
+Pins normally last for the current connection. In **节点**, double-click a node, then click **记住节点** to keep it for the next connection. You can save one node per group for up to 64 groups and 64 KiB in total. Fastway saves the names and a digest in the local profile metadata. The option applies to individual proxy nodes. It excludes nested groups, built-in actions, global overrides and private gateways.
+
+Fastway checks the source, server, port, protocol and transport settings, including TLS verification, on refresh and before applying system proxy or TUN settings. If a saved node changes, Fastway rejects the live refresh or stops the new connection. With multiple pins, every pin must match. Verify the provider first. While disconnected, **清除固定记录** clears all saved pins after confirmation.
+
+**取消记住** keeps the pin until you disconnect. Selecting a different node or restoring automatic selection clears the saved choice for that group. Importing a profile or replacing a subscription address clears all saved pins. Adding a source, switching the routing policy or changing only the refresh interval keeps them.
+
+### QUIC BBR
+
+The Server page shows UDP ports. After [deploying and verifying the parallel listeners](../deploy/private-proxy.en.md#quic-bbr), set `x-fastway-quic-port: 9443` and `x-fastway-hy2-port: 9444` at the top level of the paired local single-node H2 profile and reconnect. Remove both fields to restore the original ports. TCP and default H2 are unchanged. Successful H3 data transfers refresh the reuse timer. Reuse ends after about 75 seconds of inactivity and can end earlier if the connection closes.
 
 ## Subscription formats and node protocols
 
@@ -103,7 +188,7 @@ Fastway requires certificate verification for TLS. TLS obfuscation in simple-obf
 
 ### ShadowsocksR
 
-Use `type: ssr` or an `ssr://` link for a public SSR node. This path carries application TCP. Fastway 0.3.3 accepts the following settings. Match the server's combination exactly. Many peers implement only a subset.
+Use `type: ssr` or an `ssr://` link for a public SSR node. This path carries application TCP. Fastway accepts the following settings. Match the server's combination exactly. Many peers implement only a subset.
 
 | Field | Values |
 | --- | --- |
@@ -168,6 +253,8 @@ Unsupported UDP-over-TCP settings and packet encodings block that UDP route. In 
 Hysteria, Hysteria 2, TUIC, and HTTP/3 nodes themselves need outbound UDP. TrustTunnel sends the platform and Fastway app name to the node.
 
 ## Choose a private gateway transport
+
+For several VPS endpoints, use [one node per path](#route-gateways-and-subscriptions-separately). For one H2 gateway, use the transport controls below. Keep [dedicated privacy modes](../deploy/privacy.en.md) in their own profiles. A subscription cannot create a device pairing.
 
 Use `type: fastway-mtls` in a local profile for a [paired gateway](../deploy/private-proxy.en.md). Fastway looks up the device identity by the server's IPv4 address and port. Keep keys outside the profile. A subscription entry with `type: hysteria2` uses the subscription's credentials.
 
@@ -234,56 +321,6 @@ A comparison runs only when you request one. It uses the chosen private transpor
 
 Each probe has a 15-second limit. First byte timing includes the private dial and HTTPS handshake. Transfer rates use the interval from sending the HTTP request to verifying the response. The test measures the path through the gateway to Cloudflare. It cannot predict access to another site or future network restrictions. To avoid this traffic, leave the speed tests unused. Profile group checks and connection checks have separate settings.
 
-## Connect and disconnect
-
-- **系统代理** covers apps that respect macOS proxy settings. Fastway first checks HTTPS connectivity through the local proxy to `www.gstatic.com` and `cp.cloudflare.com`. At least one must return HTTP 204 before Fastway applies the proxy settings. Disconnecting restores the settings owned by this session. A separate process attempts recovery if the app crashes.
-- **TUN 代理** routes TCP, UDP, and DNS for apps that ignore system proxy settings. Installing or upgrading the launchd service requires administrator approval. The root service manages the device, routes and DNS. Its packet worker drops privileges to the session user. Update the service when prompted so the worker and core agree on the flow protocol. Only the installing user at the local console can start a session. Starting directly in TUN mode leaves system proxy settings intact. If you decline authorization when switching to the system proxy, TUN stays active.
-- TUN verifies four IPv4 and IPv6 `/1` routes before publishing temporary DNS. It rechecks them every 10 seconds. If the routes fail, the tunnel exits and withdraws its DNS settings. Virtual DNS preserves hostnames for routing. Node connections, provider downloads, and upstream DNS use the physical interface. The worker and core exchange the original socket addresses over a restricted local Unix socket to identify the process.
-- Click the selected connection method to disconnect. Closing the window hides the window and Dock icon. The menu bar stays active. Choose **退出 Fastway** to quit. If Fastway reports a restore failure, retry recovery and keep the recovery record.
-
-After quitting the app, use this command to connect once with the saved method. Normal launches still require a manual connection.
-
-```sh
-dist/Fastway.app/Contents/MacOS/Fastway --connect
-```
-
-### TUN recovery
-
-Open **TUN 事件记录** in the menu bar to see the most recent events, newest first. Fastway stores up to 32 entries in `~/Library/Application Support/Fastway/tun-events.json`. Each entry contains a time, event type and, when applicable, a reason code and attempt number. The file excludes addresses, node names, subscription URLs and raw helper output.
-
-**TUN 自动恢复** is on by default. If an active tunnel loses its routes, DNS or physical network, Fastway releases the old tunnel and waits for its DNS settings to disappear. It keeps the running core, proxy port, routing mode and pinned nodes. Before each attempt it waits 5, 10 or 20 seconds, respectively. Repeated drops share that limit until the tunnel stays healthy for one minute.
-
-Fastway checks the routes and DNS before it tests HTTPS through the new tunnel. It contacts `www.gstatic.com/generate_204` and `cp.cloudflare.com/generate_204` in up to three rounds per attempt. At least one endpoint must return HTTP 204. Turn off **TUN 自动恢复** to skip automatic retries and these extra requests. Choose **取消恢复** to stop the current attempt and disconnect.
-
-While TUN is down, apps can use the underlying network outside Fastway. Existing connections can break. Recovery never switches to the system proxy or prompts for administrator approval. If the core exits, the service needs installation or the retry limit is reached, reconnect manually. Disconnecting or quitting stops recovery.
-
-## Window and menu bar
-
-| Page | Actions |
-| --- | --- |
-| **连接** · Connection | Switch between rule, global, and direct modes. Open **管理节点** to manage nodes or copy the current local proxy address. |
-| **流量** · Traffic | View 30 seconds, one minute, or five minutes of samples. Pausing the chart keeps sampling and forwarding active. |
-| **节点** · Nodes | Search the offline cache. Once connected, test latency, measure a single node's download speed, sort, or pin a node with a double-click or Return. |
-| **规则** · Rules | Filter by type, target, or keyword. Both views preserve rule order. Copy the filtered results. |
-| **设置** · Settings | Manage subscriptions, appearance, and menu bar rates. Clearing the field does not delete a saved subscription. |
-| **服务器** · Server | Compare private transports, review recent measurements, and select a mode for new connections. |
-
-Check the protocol and transport under **连接 → 当前线路** (Connection → Current route) or **节点** (Nodes). Hover over the protocol to see `type` and the configured `network`, when present. For example, `type: fastway-mtls` means the client and gateway authenticate each other with certificates. With `network: h2`, the client prefers HTTP/2 and can negotiate HTTP/1.1 with an older gateway. The value `network: hysteria2` selects Hysteria 2. The label describes the configuration. To check what the most recent private connection negotiated, open **服务器** and look for **最近协商**.
-
-Press `⌘1` through `⌘6` to switch pages. Use `⌘F` on the nodes and rules pages. Disconnect before editing a subscription. Changing only the refresh interval preserves the URL. If a provider removes a pinned node or changes it to an unsupported protocol, Fastway rejects the refresh. Choose another node or release the pin, then refresh again.
-
-### Remember a node
-
-Pins normally last for the current connection. In **节点**, double-click a node, then click **记住节点** to keep it for the next connection. You can save one node per group for up to 64 groups and 64 KiB in total. Fastway saves the names and a digest in the local profile metadata. The option applies to individual proxy nodes. It excludes nested groups, built-in actions, global overrides and private gateways.
-
-Fastway checks the source, server, port, protocol and transport settings, including TLS verification, on refresh and before applying system proxy or TUN settings. If a saved node changes, Fastway rejects the live refresh or stops the new connection. With multiple pins, every pin must match. Verify the provider first. While disconnected, **清除固定记录** clears all saved pins after confirmation.
-
-**取消记住** keeps the pin until you disconnect. Selecting a different node or restoring automatic selection clears the saved choice for that group. Importing a profile or replacing a subscription address clears all saved pins. Adding a source, switching the routing policy or changing only the refresh interval keeps them.
-
-### QUIC BBR
-
-In 0.3.1 the Server page shows UDP ports. After [deploying and verifying the parallel listeners](../deploy/private-proxy.en.md#quic-bbr), set `x-fastway-quic-port: 9443` and `x-fastway-hy2-port: 9444` at the top level of the paired local single-node H2 profile and reconnect. Remove both fields to restore the original ports. TCP and default H2 are unchanged. Successful H3 data transfers refresh the reuse timer. Reuse ends after about 75 seconds of inactivity and can end earlier if the connection closes.
-
 ## Read private connection statistics
 
 On **连接**, hover over **主线新建连接** to inspect the last 64 private connection outcomes. Fastway excludes direct traffic and probes. It keeps the results in memory without destination names.
@@ -292,30 +329,22 @@ On **连接**, hover over **主线新建连接** to inspect the last 64 private 
 - **主线失败** shows TCP, TLS, and CONNECT failures on a TCP gateway. On a private Hysteria 2 gateway, **QUIC** covers session setup and authentication. **目标连接** covers the request after authentication and the gateway's connection to the destination.
 - **退避等待** counts requests that waited after repeated failures. A request can wait and still succeed. A successful standby connection still counts as a primary failure. These figures alone cannot identify a network block.
 
-## How Fastway chooses a route
+## Local installer
 
-Rule mode evaluates rules in order. Global and direct modes skip the rule table. Direct traffic uses your current network. The nodes page shows the latest latency. A `url-test` group also considers failures and sustained variation over the last five probes. Changes to the network path or node configuration invalidate old measurements.
+The app targets macOS 13 and later. On a build Mac, run `./scripts/package-app.sh` in the repository root. The result is a package for the build architecture plus its `.sha256` file. Run `shasum -a 256 -c Fastway-*.pkg.sha256` from `dist/`. The installer places the app in `/Applications`. Quit Fastway and disconnect before upgrading.
 
-For TCP, only unpinned `url-test` groups made entirely of nodes with available alternatives can stagger connection attempts. If the first attempt stalls, Fastway can try a different endpoint after 400 ms. A clear failure advances immediately. It tries at most three candidates. A private gateway among the candidates disables staggered dials. Private certificate errors and authenticated CONNECT denials end the attempt. Each candidate can learn the destination, but only the winning connection receives application data. Fastway never migrates an established stream or replays a request. A `fallback` group tries candidates in order.
+The `universal` package runs natively on both Mac architectures. For a smaller package, choose `arm64` on Apple silicon or `x86_64` on Intel. On Apple silicon the Intel-only package runs under Rosetta, which can [slow down the first launch](private-udp-verification.zh-CN.md#新路径直接启动内核).
 
-To check a slow download, use **节点** → **下载**, confirm the node name, and choose **下载优先** to compare results. Each confirmed test downloads 1 MiB from `speed.cloudflare.com` over verified HTTPS through that exact node. The rate in MB/s excludes connection setup. The test consumes subscription data, allows one request at a time, and times out after 15 seconds. It never pins a node or tries an alternative. Skip the test to avoid this request. The result reflects one transfer to one host. Lower latency and faster failover cannot raise a node's bandwidth.
+Building the universal package on Apple silicon requires a macOS SDK with Intel support. To make only the Intel package, replace `universal` with `x86_64` below. That build also needs Rosetta to run the package checks.
 
-### Optimization switches
-
-Place these keys at the top level of a profile to disable all three optimizations. Ordinary automatic groups still run latency probes. Use the example's `select` group for manual selection.
-
-```yaml
-x-fastway-optimized: false
-x-fastway-mux: false
-x-fastway-preconnect: false
+```sh
+(cd Core && rustup target add x86_64-apple-darwin)
+FASTWAY_ARCH=universal ./scripts/package-app.sh
 ```
 
-- A new subscription profile sets `x-fastway-optimized` to `true`. Imported profiles without this field retain their rules. When an `AUTO` group and a final `MATCH,AUTO` rule exist, the optimization inserts direct routes for `.cn` and [selected domains](../Core/src/config.rs) before that rule. Earlier rules win. Private standby profiles skip these additions. [HTTP/2 reuse and domestic direct routing](../deploy/private-proxy.en.md#reuse-connections-and-choose-direct-routes) are independent opt-ins for private profiles. Direct sites use the local network and DNS.
-- A new optimized subscription gets a separate **域名策略 · OpenAI / Codex** group for ChatGPT, OpenAI, and related resources. Eligible default checks expect HTTP 200 from `https://chatgpt.com/robots.txt`. Fastway respects custom URLs, nonstandard status expectations, and filters.
-- In rule mode, when that `url-test` group handles both `chatgpt.com` and `openai.com`, Fastway can retest up to four healthy candidates. ChatGPT, Codex, sign-in, and API connections prefer the same primary node. The website and static assets can use a different node based on their own results. Pinning the group stops this extra evaluation.
-- Each evaluation can add up to 24 requests without login credentials. These include both sites' `robots.txt`, the public Codex page, and the OpenAI home page. Multiplexing trials can add six small requests and one Codex page download with a 1 MiB validation limit.
-- Fastway tests Xray Mux.Cool on eligible VMess and VLESS TCP nodes. The primary can use it after a latency comparison and a full-page check. A pool has at most four streams. The first web page connection stays separate. New connections can use plain, separate streams if the pool fills, slows down, or fails.
-- Eligible preconnections start only after a real response. Fastway can hold one spare connection each for `chatgpt.com`, `api.openai.com`, and `openai.com` on port 443. The timing adapts to previous replies. The [private gateway](../deploy/private-proxy.en.md#what-the-gateway-covers) also pauses preconnection for a host when repeated spares expire unused. Idle limits are 10 seconds for VMess and VLESS, 8 for SSR, and 6 for other protocols. Changing networks or route plans discards stale spares. Preconnection reveals a destination to the upstream without sending a page request.
+The default build signs the app ad hoc and produces an unsigned local package. To sign with your identities, set `SIGNING_IDENTITY` for the app and `INSTALLER_IDENTITY` for the package. [Apple notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) is a separate distribution step. An adjacent checksum checks integrity. Verify the source of an installer independently.
+
+Release builds use the files and hashes listed in [bundle-rules.py](../scripts/bundle-rules.py). Use `FASTWAY_RULES_DIR` for a prefilled cache, `FASTWAY_OFFLINE_BUILD=1` to disable asset downloads, and `CARGO_NET_OFFLINE=true` with a populated Cargo cache. Debug builds bundle rule data only with `FASTWAY_BUNDLE_RULES=1`.
 
 ## Remove the TUN service
 
