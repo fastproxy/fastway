@@ -132,8 +132,8 @@ mod tests {
         let address = Ipv4Addr::new(10, 1, 2, 3);
         let dns = Ipv4Addr::new(10, 0, 0, 53);
         send_link(helper.as_raw_fd(), vpn.as_raw_fd(), address, 1370, dns).unwrap();
-        drop(vpn);
         let link = receive(&core).await.unwrap();
+        drop(vpn);
         assert_eq!(
             (link.address, link.mtu, link.dns),
             (address, 1370, Some(dns))
