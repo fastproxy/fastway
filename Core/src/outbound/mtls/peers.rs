@@ -7,12 +7,13 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use rustls::{SignatureScheme, client::ResolvesClientCert, sign::CertifiedKey};
 use tokio::{
     sync::Semaphore,
     time::{Instant, timeout_at},
 };
+use xray_transport::{DnsResolver, TransportDialer};
 
 use super::{
     BoxStream, Client, Destination, Failure, Transport, encrypted, extended_http, hysteria2,
@@ -57,7 +58,12 @@ impl ResolvesClientCert for ClientAuth {
     }
 }
 
-enum Peer {
+pub(crate) struct Peer {
+    pub(crate) kind: Transport,
+    client: Backend,
+}
+
+enum Backend {
     Tcp(Client),
     Hy2(hysteria2::Client),
     Quic(multi_quic::Client),
@@ -65,40 +71,53 @@ enum Peer {
 }
 
 impl Peer {
-    fn load(kind: Transport, node: &Node, peers: &PrivatePeers) -> Result<Self> {
-        match kind.listener() {
+    pub(in crate::outbound) fn auxiliary(node: &Node, kind: Transport, port: u16) -> Result<Self> {
+        let endpoint = Node {
+            name: node.name.clone(),
+            kind: "fastway-mtls".into(),
+            network: Some(kind.id().into()),
+            server: node.server.clone(),
+            port: node.port,
+            x_fastway_transport_port: Some(port),
+            udp: node.udp,
+            ..Node::default()
+        };
+        ensure!(node == &endpoint, "unexpected private path options");
+        Self::load(kind, node, port)
+    }
+
+    fn load(kind: Transport, node: &Node, port: u16) -> Result<Self> {
+        let client = match kind.listener() {
             Listener::Primary if kind == Transport::Hy2 => {
                 let ip = node.server.parse()?;
-                let port = peers.hy2_port.unwrap_or(node.port);
-                hysteria2::Client::new(SocketAddrV4::new(ip, port), load_identity(ip, node.port)?)
-                    .map(Self::Hy2)
+                Backend::Hy2(hysteria2::Client::new(
+                    SocketAddrV4::new(ip, port),
+                    load_identity(ip, node.port)?,
+                )?)
             }
-            Listener::Primary => {
-                Client::build(node, node.port, kind == Transport::H2, Some(kind)).map(Self::Tcp)
-            }
-            Listener::Tcp => {
-                Client::build(node, peers.multi_port, false, Some(kind)).map(Self::Tcp)
-            }
-            Listener::WireGuard => {
-                let port = peers.wireguard_port.ok_or(Failure::Unavailable)?;
-                wireguard::Client::new(node, port).map(Self::WireGuard)
-            }
+            Listener::Primary | Listener::Tcp => Backend::Tcp(Client::build(
+                node,
+                port,
+                kind == Transport::H2,
+                Some(kind),
+            )?),
+            Listener::WireGuard => Backend::WireGuard(wireguard::Client::new(node, port)?),
             Listener::Quic => {
                 let ip = node.server.parse()?;
-                multi_quic::Client::new(
+                Backend::Quic(multi_quic::Client::new(
                     kind,
-                    SocketAddrV4::new(ip, peers.quic_port),
+                    SocketAddrV4::new(ip, port),
                     load_identity(ip, node.port)?,
-                )
-                .map(Self::Quic)
+                )?)
             }
-        }
+        };
+        Ok(Self { kind, client })
     }
 }
 
 // The server admits eight concurrent handshakes per address. Leave two
 // slots for pooled transports on the same listener.
-const HANDSHAKES: usize = 6;
+static HANDSHAKES: Semaphore = Semaphore::const_new(6);
 
 pub(crate) struct PrivatePeers {
     node: Option<Box<Node>>,
@@ -107,7 +126,6 @@ pub(crate) struct PrivatePeers {
     hy2_port: Option<u16>,
     wireguard_port: Option<u16>,
     peers: [OnceLock<Option<Box<Peer>>>; Transport::ALL.len()],
-    handshakes: Semaphore,
 }
 
 impl PrivatePeers {
@@ -119,14 +137,20 @@ impl PrivatePeers {
             hy2_port: profile.x_fastway_hy2_port,
             wireguard_port: profile.x_fastway_wireguard_port,
             peers: Default::default(),
-            handshakes: Semaphore::new(HANDSHAKES),
         }
     }
 
-    fn peer(&self, kind: Transport) -> Result<&Peer, Failure> {
+    pub(super) fn peer(&self, kind: Transport) -> Result<&Peer, Failure> {
         let node = self.node.as_deref().ok_or(Failure::Unavailable)?;
+        let port = match kind.listener() {
+            Listener::Primary if kind == Transport::Hy2 => self.hy2_port.unwrap_or(node.port),
+            Listener::Primary => node.port,
+            Listener::Tcp => self.multi_port,
+            Listener::Quic => self.quic_port,
+            Listener::WireGuard => self.wireguard_port.ok_or(Failure::Unavailable)?,
+        };
         self.peers[kind as usize]
-            .get_or_init(|| Peer::load(kind, node, self).ok().map(Box::new))
+            .get_or_init(|| Peer::load(kind, node, port).ok().map(Box::new))
             .as_deref()
             .ok_or(Failure::Unavailable)
     }
@@ -143,7 +167,7 @@ impl PrivatePeers {
         target: &Destination,
         egress: &Egress,
     ) -> Result<Box<dyn Datagram>> {
-        let Peer::WireGuard(client) = self.peer(Transport::WireGuard)? else {
+        let Backend::WireGuard(client) = &self.peer(Transport::WireGuard)?.client else {
             anyhow::bail!("private UDP unavailable");
         };
         client.datagram(target, &egress.dialer).await
@@ -156,42 +180,54 @@ impl PrivatePeers {
         egress: &Egress,
         waited: &mut bool,
     ) -> Result<(BoxStream, bool), Failure> {
-        if kind != Transport::WireGuard {
+        self.peer(kind)?
+            .connect(target, &egress.dialer, egress.resolver.as_ref(), waited)
+            .await
+    }
+}
+
+impl Peer {
+    pub(crate) async fn connect(
+        &self,
+        target: &Destination,
+        dialer: &Arc<TransportDialer>,
+        resolver: &dyn DnsResolver,
+        waited: &mut bool,
+    ) -> Result<(BoxStream, bool), Failure> {
+        if self.kind != Transport::WireGuard {
             validate_target(target)?;
         }
-        if kind == Transport::Socks4 && target.ip.is_none() {
+        if self.kind == Transport::Socks4 && target.ip.is_none() {
             return Err(Failure::Unavailable);
         }
-        self.open_stream(kind, target, egress, waited).await
+        self.open_stream(target, dialer, resolver, waited).await
     }
 
     pub(super) async fn open_stream(
         &self,
-        kind: Transport,
         target: &Destination,
-        egress: &Egress,
+        dialer: &Arc<TransportDialer>,
+        resolver: &dyn DnsResolver,
         waited: &mut bool,
     ) -> Result<(BoxStream, bool), Failure> {
-        let peer = self.peer(kind)?;
-        let dialer = &egress.dialer;
-        let resolver = egress.resolver.as_ref();
-        match peer {
-            Peer::WireGuard(client) => client.open(target, dialer).await,
-            Peer::Hy2(client) => client.open(target, dialer, waited).await,
-            Peer::Quic(client) => client.connect(target, dialer, waited).await,
-            Peer::Tcp(client) if kind == Transport::H2 => {
+        let kind = self.kind;
+        match &self.client {
+            Backend::WireGuard(client) => client.open(target, dialer).await,
+            Backend::Hy2(client) => client.open(target, dialer, waited).await,
+            Backend::Quic(client) => client.connect(target, dialer, waited).await,
+            Backend::Tcp(client) if kind == Transport::H2 => {
                 let stream = client
                     .open_stream(target, dialer, resolver, None, waited)
                     .await?;
                 let reused = stream.h2_reused();
                 Ok((stream, reused))
             }
-            Peer::Tcp(client) => {
+            Backend::Tcp(client) => {
                 let deadline =
                     Instant::now() + Duration::from_secs(if kind == Transport::H1 { 6 } else { 8 });
                 // A local TLS handshake can finish before the server sees the client
                 // certificate. Only the gateway's reply confirms that it released its slot.
-                let _permit = timeout_at(deadline, self.handshakes.acquire())
+                let _permit = timeout_at(deadline, HANDSHAKES.acquire())
                     .await
                     .map_err(|_| Failure::Unavailable)?
                     .map_err(|_| Failure::Unavailable)?;

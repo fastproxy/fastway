@@ -21,7 +21,7 @@ import subprocess
 import time
 import unittest
 
-from test_core import verify
+from test_core import group, verify
 from test_private_proxy import LOCAL, OPENSSL, context
 from test_private_transports import API
 from test_private_udp import PrivateUdpFixture, SERVICE
@@ -169,6 +169,58 @@ class GatewayFlows(PrivateUdpFixture):
 
     def test_unified_tcp_and_udp_on_all_transports(self):
         self.check_shared_destination(*self.unified("--udp-ports", "443"))
+
+    def test_named_private_paths_keep_concurrent_streams_and_datagrams_separate(self):
+        networks = ("h2", "tcp", "h3", "tuic", "tuic4", "hysteria", "anytls", "vless", "trojan", "ss",
+                    "naive", "trusttunnel", "socks5", "socks4a", "socks4", "vmess", "ssr", "snell", "mieru", "ssh")
+        origins = {name: self.origin() for name in networks}
+        ports = {name: str(sock.getsockname()[1]) for name, sock in origins.items()}
+        primary, multi = self.unified("--udp-ports", ",".join(ports.values()))
+        nodes = []
+        for name in networks:
+            node = {"name": name, "type": "fastway-mtls", "network": name,
+                    "server": LOCAL, "port": primary, "udp": True}
+            if name not in ("h2", "tcp"):
+                node["x-fastway-transport-port"] = multi
+            nodes.append(node)
+        rules = [f"DST-PORT,{port},{name}" for name, port in ports.items()]
+        engine = self.engine_instance = self.engine(primary, options={
+            "proxies": nodes, "proxy-groups": [group("Personal", list(networks))],
+            "rules": [*rules, "MATCH,Personal"],
+        })
+        self.assertEqual(engine.api(API)[0], 404)
+        listener = self.ctx.enter_context(socket.socket())
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind((self.address, 443))
+        listener.listen()
+        listener.settimeout(5)
+        streams = {}
+        for name in networks:
+            with self.subTest(protocol=name, phase="connect"):
+                self.assertEqual(engine.api("/groups/Personal/selection", "PUT", {"name": name})[0], 204)
+                stream = self.ctx.enter_context(verify.socks(engine.proxy, self.address, 443))
+                peer = self.ctx.enter_context(listener.accept()[0])
+                peer.settimeout(5)
+                streams[name] = stream, peer
+        self.assertEqual(len(streams), len(networks))
+        for name, (stream, peer) in streams.items():
+            with self.subTest(protocol=name, phase="transfer"):
+                payload = name.encode() + os.urandom(1024)
+                origin = origins[name]
+                target = origin.getsockname()
+                stream.sendall(payload)
+                self.client.sendto(frame(target, payload), self.relay)
+                data, source = origin.recvfrom(4096)
+                self.assertEqual(data, payload)
+                self.assertEqual(verify.receive(peer, len(payload)), payload)
+                origin.sendto(data[::-1], source)
+                peer.sendall(payload[::-1])
+                self.assertEqual(self.client.recvfrom(4096), (frame(target, payload[::-1]), self.relay))
+                self.assertEqual(verify.receive(stream, len(payload)), payload[::-1])
+        self.assertCountEqual(
+            [(c["metadata"]["network"], c["chains"][0]) for c in self.connections()],
+            [(kind, name) for kind in ("tcp", "udp") for name in networks],
+        )
 
     def check_shared_destination(self, port, other):
         target = (self.address, 443)

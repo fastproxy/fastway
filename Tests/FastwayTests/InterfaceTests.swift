@@ -5,6 +5,32 @@ import FastwayCore
 
 struct InterfaceTests {
     @Test @MainActor
+    func adaptivePolicyShowsBulkAndExcludedPathsWithoutHidingPins() throws {
+        let json = Data("""
+        [
+          {"name":"Auto","kind":"adaptive","current":"A","bulkCurrent":"B","nodes":[
+            {"name":"A","kind":"fastway-mtls","network":"h2","tested":true,"available":true},
+            {"name":"B","kind":"fastway-mtls","network":"h3","tested":true,"available":true},
+            {"name":"C","kind":"fastway-mtls","network":"tuic","tested":true,"available":true,"excluded":true}
+          ]},
+          {"name":"Down","kind":"adaptive","current":"REJECT","nodes":[]},
+          {"name":"Pinned","kind":"adaptive","current":"C","fixed":"C","nodes":[]},
+          {"name":"Legacy","kind":"url-test","nodes":[]}
+        ]
+        """.utf8)
+        let groups = try JSONDecoder().decode([EngineSnapshot.Group].self, from: json)
+        #expect(groups.map(\.adaptiveUnavailable) == [false, true, false, false])
+        #expect(groups.map(\.selectionLabel) == ["自适应", "暂无可用线路", "手动固定", "自动选择"])
+        let nodes = groups[0].nodes
+        #expect(nodes.map { groups[0].badge(for: $0) } == ["主线", "大流量", "暂时排除"])
+        #expect(groups[2].badge(for: nodes[2]) == "已固定")
+        #expect(nodes[2].available)
+        #expect(nodes[1].protocolName == "H3 · mTLS")
+        #expect(nodes[2].protocolName == "TUIC · mTLS")
+        #expect(NodesPage.filtered(nodes, query: "TUIC", order: 0).map(\.name) == ["C"])
+    }
+
+    @Test @MainActor
     func udpAvailabilityAndMeasuredDownloadsAreSeparateFromDelay() throws {
         let data = Data("""
         [

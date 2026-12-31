@@ -5,127 +5,270 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use serde_yaml::{Mapping, Value};
+use url::Url;
 
-use crate::config::{CompiledProfile, MAX_PROFILE, checked_url};
+use crate::config::{CompiledProfile, MAX_PROFILE, Profile, checked_url, parse_yaml};
 
 mod formats;
 
-pub fn edit(path: &Path, interval_minutes: u64, selected: Option<&str>) -> Result<()> {
+pub enum Edit {
+    Set(u64),
+    Add(u64),
+    Remove(String),
+    AutoPolicy(String),
+}
+
+pub fn edit(path: &Path, edit: Edit, selected: Option<&str>) -> Result<()> {
     ensure!(
-        (1..=1440).contains(&interval_minutes),
-        "refresh interval must be 1–1440 minutes"
+        selected.is_none() || matches!(edit, Edit::Set(_)),
+        "--provider is only valid for editing one subscription"
     );
-    let mut input = String::new();
-    std::io::stdin()
-        .lock()
-        .take(8193)
-        .read_to_string(&mut input)?;
-    ensure!(input.len() <= 8192, "subscription address is too long");
-    let new_url = (!input.trim().is_empty())
-        .then(|| checked_url(input.trim()))
-        .transpose()?;
-    let mut profile = if path.is_file() {
+    let fresh = !path.try_exists()?;
+    let data = if fresh {
+        b"x-fastway-optimized: true".to_vec()
+    } else {
+        let metadata = std::fs::metadata(path)?;
+        ensure!(metadata.is_file(), "expected a regular configuration file");
         ensure!(
-            std::fs::metadata(path)?.len() <= MAX_PROFILE as u64,
+            metadata.len() <= MAX_PROFILE as u64,
             "configuration is too large"
         );
-        crate::config::parse_yaml::<Mapping>(&std::fs::read(path)?)?
-    } else {
-        Mapping::from_iter([("x-fastway-optimized".into(), true.into())])
+        std::fs::read(path)?
     };
-
-    let providers = mapping_field(&mut profile, "proxy-providers")?;
-    let same_origin = new_url.as_ref().and_then(|new_url| {
-        providers.iter().find_map(|(name, provider)| {
-            let previous = checked_url(provider.get("url")?.as_str()?).ok()?;
-            (previous.origin() == new_url.origin()).then(|| name.clone())
-        })
-    });
-    let mut http_providers = providers
-        .iter()
-        .filter(|(_, provider)| provider.get("type").and_then(Value::as_str) == Some("http"))
-        .map(|(name, _)| name.clone());
-    let first = http_providers.next();
-    let single = first.filter(|_| http_providers.next().is_none());
-    let explicit = selected
-        .map(|name| {
-            let key = Value::String(name.to_owned());
+    let profile: Profile = parse_yaml(&data)?;
+    let mut document: Mapping = parse_yaml(&data)?;
+    match edit {
+        Edit::AutoPolicy(policy) => {
             ensure!(
-                providers
-                    .get(&key)
-                    .and_then(|entry| entry.get("type"))
-                    .and_then(Value::as_str)
-                    == Some("http"),
-                "unknown HTTP subscription"
+                matches!(policy.as_str(), "adaptive" | "url-test")
+                    && auto_policy(&profile).is_some(),
+                "cannot switch this policy. Import a revised YAML profile"
             );
-            Ok::<_, anyhow::Error>(key)
-        })
-        .transpose()?;
-    let target = explicit.or(same_origin).or(single);
-
-    if new_url.is_none() {
-        ensure!(target.is_some(), "provide a subscription address");
-    }
-    let is_new = target.is_none();
-    let name = target.unwrap_or_else(|| {
-        let mut name = Value::String("网络订阅".into());
-        for index in 2.. {
-            if !providers.contains_key(&name) {
-                return name;
+            ensure_auto_group(&mut document, &profile);
+            group_mapping(&mut document, "AUTO")?.insert("type".into(), policy.into());
+        }
+        Edit::Remove(name) => {
+            ensure!(
+                can_remove(&profile) && profile.proxy_providers.contains_key(&name),
+                "cannot remove this source safely. Import a revised YAML profile"
+            );
+            mapping_field(&mut document, "proxy-providers")?.remove(&name);
+            if !profile.proxy_groups.is_empty() {
+                group_members(&mut document, "AUTO")?
+                    .retain(|member| member.as_str() != Some(&name));
             }
-            name = Value::String(format!("网络订阅 {index}"));
         }
-        unreachable!()
-    });
-    let provider = providers
-        .entry(name.clone())
-        .or_insert_with(|| Value::Mapping(Mapping::new()));
-    let provider = provider
-        .as_mapping_mut()
-        .context("invalid subscription settings")?;
-    provider.insert("type".into(), "http".into());
-    provider.insert("interval".into(), (interval_minutes * 60).into());
-    if let Some(new_url) = new_url {
-        let new_url = new_url.as_str();
-        if provider.get("url").and_then(Value::as_str) != Some(new_url) {
-            provider.remove("path");
-            provider.insert("url".into(), new_url.into());
-        }
-    }
-
-    if is_new {
-        let overrides = profile
-            .entry("proxy-groups".into())
-            .or_insert_with(|| Value::Sequence(Vec::new()));
-        let groups = overrides
-            .as_sequence_mut()
-            .context("invalid proxy groups")?;
-        if let Some(auto) = groups
-            .iter_mut()
-            .find(|value| value.get("name").and_then(Value::as_str) == Some("AUTO"))
-        {
-            let auto = auto.as_mapping_mut().context("invalid AUTO group")?;
-            let use_providers = auto
-                .entry("use".into())
-                .or_insert_with(|| Value::Sequence(Vec::new()));
-            use_providers
-                .as_sequence_mut()
-                .context("invalid AUTO providers")?
-                .push(name);
-        } else {
-            let auto = Mapping::from_iter([
-                ("name".into(), "AUTO".into()),
-                ("type".into(), "url-test".into()),
-                ("use".into(), Value::Sequence(vec![name])),
-            ]);
-            groups.insert(0, Value::Mapping(auto));
+        Edit::Set(minutes) | Edit::Add(minutes) => {
+            ensure!(
+                (1..=1440).contains(&minutes),
+                "refresh interval must be 1–1440 minutes"
+            );
+            let mut input = String::new();
+            std::io::stdin()
+                .lock()
+                .take(8193)
+                .read_to_string(&mut input)?;
+            ensure!(input.len() <= 8192, "subscription address is too long");
+            let address = (!input.trim().is_empty())
+                .then(|| checked_url(input.trim()))
+                .transpose()?;
+            let target = match edit {
+                Edit::Add(_) => None,
+                _ => edit_target(&profile, selected, address.as_ref())?,
+            };
+            let name = if let Some(name) = target {
+                name.to_owned()
+            } else {
+                ensure!(address.is_some(), "provide a subscription address");
+                append_source(&mut document, &profile, fresh)?
+            };
+            let providers = mapping_field(&mut document, "proxy-providers")?;
+            let provider = mapping_field(providers, &name)?;
+            provider.insert("type".into(), "http".into());
+            provider.insert("interval".into(), (minutes * 60).into());
+            if let Some(url) = address {
+                ensure!(
+                    !profile
+                        .proxy_providers
+                        .iter()
+                        .any(|(other, source)| other != &name
+                            && source.kind == "http"
+                            && source.url.as_ref() == Some(&url)),
+                    "subscription address already exists"
+                );
+                if provider.get("url").and_then(Value::as_str) != Some(url.as_str()) {
+                    provider.remove("path");
+                    provider.insert("url".into(), url.as_str().into());
+                }
+            }
         }
     }
-
-    let result = serde_yaml::to_string(&profile)?;
+    let result = serde_yaml::to_string(&document)?;
     CompiledProfile::parse(result.as_bytes())?;
     std::io::stdout().lock().write_all(result.as_bytes())?;
     Ok(())
+}
+
+fn edit_target<'a>(
+    profile: &'a Profile,
+    selected: Option<&'a str>,
+    address: Option<&Url>,
+) -> Result<Option<&'a str>> {
+    let mut sources = profile
+        .proxy_providers
+        .iter()
+        .filter(|(_, source)| source.kind == "http");
+    if let Some(name) = selected {
+        ensure!(
+            sources.any(|(key, _)| key == name),
+            "unknown HTTP subscription"
+        );
+        return Ok(Some(name));
+    }
+    if let Some(url) = address {
+        let mut matching = sources.clone().filter(|(_, source)| {
+            source
+                .url
+                .as_ref()
+                .is_some_and(|previous| previous.origin() == url.origin())
+        });
+        if let Some((name, _)) = matching.next() {
+            ensure!(
+                matching.next().is_none(),
+                "multiple subscriptions use this origin. Specify --provider"
+            );
+            return Ok(Some(name));
+        }
+    }
+    let first = sources.next();
+    Ok(first
+        .filter(|_| sources.next().is_none())
+        .map(|(name, _)| name.as_str()))
+}
+
+fn append_source(document: &mut Mapping, profile: &Profile, fresh: bool) -> Result<String> {
+    let group = if fresh {
+        "AUTO"
+    } else {
+        add_group(profile).context("no unique subscription group. Import a revised YAML profile")?
+    };
+    let name = next_name(profile);
+    ensure_auto_group(document, profile);
+    group_members(document, group)?.push(name.clone().into());
+    Ok(name)
+}
+
+fn ensure_auto_group(document: &mut Mapping, profile: &Profile) {
+    if profile.proxy_groups.is_empty() {
+        let members = profile
+            .proxy_providers
+            .keys()
+            .cloned()
+            .map(Value::String)
+            .collect();
+        let auto = Mapping::from_iter([
+            ("name".into(), "AUTO".into()),
+            ("type".into(), "url-test".into()),
+            ("use".into(), Value::Sequence(members)),
+        ]);
+        document.insert(
+            "proxy-groups".into(),
+            Value::Sequence(vec![Value::Mapping(auto)]),
+        );
+    }
+}
+
+fn next_name(profile: &Profile) -> String {
+    let mut name = "网络订阅".to_owned();
+    for index in 2.. {
+        if !profile.proxy_providers.contains_key(&name) {
+            return name;
+        }
+        name = format!("网络订阅 {index}");
+    }
+    unreachable!()
+}
+
+fn add_group(profile: &Profile) -> Option<&str> {
+    let http = |name: &String| {
+        profile
+            .proxy_providers
+            .get(name)
+            .is_some_and(|source| source.kind == "http")
+    };
+    if profile.proxy_groups.is_empty() {
+        return (profile.proxies.is_empty() && profile.proxy_providers.keys().any(http))
+            .then_some("AUTO");
+    }
+    let mut candidates = profile.proxy_groups.iter().filter(|group| {
+        (group.name == "AUTO" || group.kind == "adaptive")
+            && group.proxies.is_empty()
+            && group.providers.iter().any(http)
+    });
+    let first = candidates.next()?;
+    candidates.next().is_none().then_some(&first.name)
+}
+
+fn can_remove(profile: &Profile) -> bool {
+    profile.proxy_providers.len() > 1 && simple_auto(profile)
+}
+
+fn auto_policy(profile: &Profile) -> Option<&str> {
+    if !simple_auto(profile) {
+        return None;
+    }
+    let kind = profile
+        .proxy_groups
+        .first()
+        .map_or("url-test", |g| g.kind.as_str());
+    matches!(kind, "url-test" | "adaptive").then_some(kind)
+}
+
+fn simple_auto(profile: &Profile) -> bool {
+    profile.proxies.is_empty()
+        && !profile.proxy_providers.is_empty()
+        && profile
+            .proxy_providers
+            .values()
+            .all(|source| source.kind == "http")
+        && (profile.rules.is_empty() || profile.rules == ["MATCH,AUTO"])
+        && match profile.proxy_groups.as_slice() {
+            [] => true,
+            [auto] => {
+                auto.name == "AUTO"
+                    && auto.proxies.is_empty()
+                    && auto
+                        .providers
+                        .iter()
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .into_iter()
+                        .eq(profile.proxy_providers.keys())
+                    && auto.filter.is_none()
+                    && auto.exclude_filter.is_none()
+                    && matches!(auto.empty_fallback.as_deref(), None | Some("REJECT"))
+            }
+            _ => false,
+        }
+}
+
+fn group_mapping<'a>(document: &'a mut Mapping, name: &str) -> Result<&'a mut Mapping> {
+    document
+        .get_mut("proxy-groups")
+        .and_then(Value::as_sequence_mut)
+        .and_then(|groups| {
+            groups
+                .iter_mut()
+                .find(|group| group.get("name").and_then(Value::as_str) == Some(name))
+        })
+        .and_then(Value::as_mapping_mut)
+        .context("invalid subscription group")
+}
+
+fn group_members<'a>(document: &'a mut Mapping, name: &str) -> Result<&'a mut Vec<Value>> {
+    group_mapping(document, name)?
+        .get_mut("use")
+        .and_then(Value::as_sequence_mut)
+        .context("invalid group providers")
 }
 
 fn mapping_field<'a>(source: &'a mut Mapping, name: &str) -> Result<&'a mut Mapping> {
@@ -145,6 +288,9 @@ pub fn settings(path: &Path) -> Result<()> {
         name: &'a str,
         address: &'a str,
         refresh_minutes: u64,
+        add_group: Option<&'a str>,
+        can_remove: bool,
+        auto_policy: Option<&'a str>,
     }
     let output = std::io::stdout().lock();
     if !path.is_file() {
@@ -155,7 +301,10 @@ pub fn settings(path: &Path) -> Result<()> {
         std::fs::metadata(path)?.len() <= MAX_PROFILE as u64,
         "configuration is too large"
     );
-    let profile: crate::config::Profile = crate::config::parse_yaml(&std::fs::read(path)?)?;
+    let profile: Profile = parse_yaml(&std::fs::read(path)?)?;
+    let add_group = add_group(&profile);
+    let can_remove = can_remove(&profile);
+    let auto_policy = auto_policy(&profile);
     let items: Vec<_> = profile
         .proxy_providers
         .iter()
@@ -165,6 +314,9 @@ pub fn settings(path: &Path) -> Result<()> {
                 name,
                 address: address.as_str(),
                 refresh_minutes: provider.interval().as_secs() / 60,
+                add_group,
+                can_remove,
+                auto_policy,
             })
         })
         .collect();

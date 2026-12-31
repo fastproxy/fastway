@@ -131,6 +131,7 @@ struct ProfileTests {
         func descendants(_ view: NSView) -> [NSView] {
             [view] + view.subviews.flatMap { descendants($0) }
         }
+        page.focusSubscription()
         let controls = descendants(page.view)
         let address = try #require(controls.compactMap { $0 as? NSTextField }.first { $0.accessibilityLabel() == "订阅地址" })
         let save = try #require(controls.compactMap { $0 as? NSButton }.first { $0.title == "保存" })
@@ -143,6 +144,126 @@ struct ProfileTests {
         let stored = try await session.subscriptionSettings().first?.address
         let falseSuccess = model.message?.hasPrefix("订阅已保存") == true && stored == url && address.stringValue.isEmpty
         #expect(!falseSuccess, "field was empty, stored address unchanged, save enabled \(save.isEnabled), message \(model.message ?? "-")")
+    }
+
+    @Test
+    func subscriptionEditorCancelsDraftAndSelectsNewSourceWithoutRevealingAddresses() async throws {
+        _ = NSApplication.shared
+        let dir = try temporary()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let session = EngineSession(store: ProfileStore(directory: dir), managesSystemProxy: false)
+        let model = AppModel(session: session)
+        let original = "http://127.0.0.1:1/first"
+        let second = "http://127.0.0.1:1/second"
+        try await session.addSubscription(address: original, minutes: 15)
+        model.startObserving()
+        try await wait { model.subscriptionSettings.count == 1 }
+        let page = SettingsPage(model: model)
+        model.onChange = { page.update() }
+        defer {
+            model.onChange = nil
+            try? model.finishForQuit()
+        }
+        func visible(_ view: NSView) -> [NSView] {
+            view.isHidden ? [] : [view] + view.subviews.flatMap { visible($0) }
+        }
+        func button(_ title: String) throws -> NSButton {
+            try #require(visible(page.view).compactMap { $0 as? NSButton }.first { $0.title == title })
+        }
+        func fields() -> [NSTextField] { visible(page.view).compactMap { $0 as? NSTextField } }
+        func enter(_ value: String) throws {
+            let address = try #require(fields().first { $0.accessibilityLabel() == "订阅地址" })
+            address.stringValue = value
+            page.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: address))
+        }
+        #expect(!fields().contains { $0.stringValue == original })
+        try button("新增订阅").performClick(nil)
+        #expect(fields().contains { $0.stringValue.contains("AUTO") })
+        try enter(second)
+        try button("取消").performClick(nil)
+        #expect(model.subscriptionSettings.map(\.address) == [original])
+        #expect(!fields().contains { $0.stringValue == original || $0.stringValue == second })
+        try button("新增订阅").performClick(nil)
+        try enter(original)
+        try button("添加").performClick(nil)
+        #expect(fields().contains { $0.stringValue == "该订阅地址已存在。" })
+        try enter(second)
+        try button("添加").performClick(nil)
+        try await wait { !model.profileBusy }
+        #expect(model.subscriptionSettings.map(\.address) == [original, second])
+        let picker = try #require(visible(page.view).compactMap { $0 as? NSPopUpButton }.first)
+        #expect(picker.titleOfSelectedItem == model.subscriptionSettings.last?.name)
+        #expect(!fields().contains { $0.stringValue == original || $0.stringValue == second })
+        #expect(try button("移除订阅…").isEnabled)
+        #expect(try button("立即刷新").isEnabled)
+        let policy = try #require(visible(page.view).compactMap { $0 as? NSSegmentedControl }
+            .first { $0.accessibilityLabel() == "选路策略" })
+        #expect(policy.selectedSegment == 0)
+        policy.selectedSegment = 1
+        #expect(policy.sendAction(policy.action, to: policy.target))
+        try await wait { !model.profileBusy }
+        #expect(policy.selectedSegment == 1)
+        #expect(model.subscriptionSettings.map(\.autoPolicy) == [.adaptive, .adaptive])
+        #expect(model.subscriptionSettings.map(\.address) == [original, second])
+        #expect(!fields().contains { $0.stringValue == original || $0.stringValue == second })
+    }
+
+    @Test
+    func addingDistinctSourcesPreservesPinsAndRemovingRequiresExplicitUnpin() async throws {
+        let dir = try temporary()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = ProfileStore(directory: dir)
+        let session = EngineSession(store: store, managesSystemProxy: false)
+        let first = "http://127.0.0.1:1/feed?source=one"
+        let second = "http://127.0.0.1:1/feed?source=two"
+        try await session.addSubscription(address: first, minutes: 15)
+        let pins = ["AUTO": SavedSelection(name: "one", identity: String(repeating: "a", count: 64))]
+        do {
+            let locked = try store.lock()
+            defer { withExtendedLifetime(locked) {} }
+            try locked.saveSelections(pins)
+            do {
+                try await session.addSubscription(address: second, minutes: 30)
+                Issue.record("Another session held the profile lock.")
+            } catch FastwayError.anotherInstance {}
+        }
+        try await session.addSubscription(address: second, minutes: 30)
+        let both = try await session.subscriptionSettings()
+        #expect(both.map(\.address) == [first, second])
+        #expect(both.map(\.refreshMinutes) == [15, 30])
+        #expect(session.hasRememberedSelections)
+        #expect(store.savedSelections == pins)
+        try await session.setAutoPolicy(.adaptive)
+        let adaptive = try await session.subscriptionSettings()
+        #expect(adaptive.map(\.autoPolicy) == [.adaptive, .adaptive])
+        #expect(adaptive.map(\.refreshMinutes) == [15, 30])
+        #expect(store.savedSelections == pins)
+        try await session.setAutoPolicy(.urlTest)
+        #expect(try await session.subscriptionSettings() == both)
+        #expect(store.savedSelections == pins)
+        let name = try #require(both.last?.name)
+        let before = try Data(contentsOf: store.profileURL)
+        do {
+            try await session.removeSubscription(provider: name)
+            Issue.record("Removal silently invalidated a saved selection.")
+        } catch FastwayError.invalidProfile {}
+        do {
+            try await session.addSubscription(address: first, minutes: 1)
+            Issue.record("A duplicate address was accepted.")
+        } catch FastwayError.invalidProfile {}
+        #expect(try Data(contentsOf: store.profileURL) == before)
+        #expect(store.savedSelections == pins)
+        try session.forgetSelection()
+        try await session.removeSubscription(provider: name)
+        let retained = try await session.subscriptionSettings()
+        #expect(retained.map(\.address) == [first])
+        #expect(retained.first?.canRemove == false)
+        let last = try #require(retained.first?.name)
+        do {
+            try await session.removeSubscription(provider: last)
+            Issue.record("The last subscription was removed.")
+        } catch FastwayError.invalidProfile {}
+        #expect(try await session.subscriptionSettings() == retained)
     }
 
     @Test

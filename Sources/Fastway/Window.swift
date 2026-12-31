@@ -80,6 +80,7 @@ final class FastwayWindow: NSWindowController, NSWindowDelegate {
             self?.activate(.nodes)
             self?.nodes.focus(group: group)
         }
+        server.onManageNodes = overview.onManageNodes
         overview.onSettings = { [weak self] in self?.activate(.settings) }
         overview.onImport = onImport
         nodes.onOverview = { [weak self] in self?.activate(.connection) }

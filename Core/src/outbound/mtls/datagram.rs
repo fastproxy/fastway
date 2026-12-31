@@ -57,22 +57,35 @@ impl PrivatePeers {
         target: &Destination,
         egress: &Egress,
     ) -> Result<(Box<dyn Datagram>, Option<(Transport, bool)>)> {
+        let peer = match (connector, pinned) {
+            (Connector::FastwayMtls(_), Some(kind)) => Some(self.peer(kind)?),
+            (Connector::Auxiliary(peer), None) => Some(peer.as_ref()),
+            (_, Some(_)) => bail!("unexpected private UDP transport override"),
+            _ => None,
+        };
         let permitted = match target.ip {
             Some(IpAddr::V4(ip)) => wire::public(ip),
             Some(IpAddr::V6(_)) => false,
-            None => pinned != Some(Transport::Socks4) && wire::valid_domain(&target.host),
+            None => {
+                peer.is_none_or(|p| p.kind != Transport::Socks4) && wire::valid_domain(&target.host)
+            }
         };
         ensure!(
             permitted && matches!(target.port, 80 | 443 | 1024..),
             "invalid private UDP destination"
         );
         let mut waited = false;
-        let (mut stream, actual, reused) = match (connector, pinned) {
-            (Connector::FastwayMtls(_), Some(kind)) => {
-                let (stream, reused) = self
-                    .open_stream(kind, &SERVICE, egress, &mut waited)
+        let (mut stream, actual, reused) = match (connector, peer) {
+            (_, Some(peer)) => {
+                let (stream, reused) = peer
+                    .open_stream(
+                        &SERVICE,
+                        &egress.dialer,
+                        egress.resolver.as_ref(),
+                        &mut waited,
+                    )
                     .await?;
-                (stream, kind, reused)
+                (stream, peer.kind, reused)
             }
             (Connector::FastwayMtls(client), None) => {
                 let stream = client

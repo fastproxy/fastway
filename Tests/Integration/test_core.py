@@ -234,6 +234,70 @@ class CoreIntegration(unittest.TestCase):
         delays = [g["nodes"][0]["delay"] for g in engine.status()["groups"]]
         self.assertEqual([d is not None for d in delays], [True, False], f"delays={delays}")
 
+    def test_subscription_add_is_explicit_and_preserves_policy(self):
+        source = self.ctx.enter_context(server(Subscription))
+        base = f"http://127.0.0.1:{source.port}"
+        first = {"type": "http", "url": base + "/one", "path": "cached.yaml", "interval": 1800,
+                 "override": {"udp": False}}
+        original = {"proxy-providers": {"网络订阅": first},
+                    "proxy-groups": [{"name": "AUTO", "type": "fallback", "use": ["网络订阅"],
+                                      "disable-udp": True, "filter": "local"},
+                                     {"name": "Manual", "type": "select", "use": ["网络订阅"]}],
+                    "rules": ["DOMAIN,block.test,REJECT", "DOMAIN,local.test,DIRECT", "MATCH,AUTO"]}
+        engine = self.engine(original, start=False)
+        second = base + "/two?token=synthetic"
+        result = subprocess.run(engine.command + ["--add-subscription", "45"], input=second.encode(),
+                                capture_output=True, timeout=10, check=True)
+        self.assertEqual(json.loads(engine.config.read_bytes()), original)
+        engine.config.write_bytes(result.stdout)
+        updated = json.loads(subprocess.check_output(engine.command + ["--profile-json"], timeout=10))
+        original["proxy-providers"]["网络订阅 2"] = {"type": "http", "url": second, "interval": 2700}
+        original["proxy-groups"][0]["use"].append("网络订阅 2")
+        self.assertEqual(updated, original)
+        for options, address in [
+            (["--add-subscription", "45"], second),
+            (["--set-subscription", "45"], base + "/three"),
+            (["--add-subscription", "45"], ""),
+            (["--add-subscription", "45", "--provider", "网络订阅"], base + "/three"),
+            (["--add-subscription", "45", "--set-subscription", "45"], base + "/three"),
+            (["--remove-subscription", "网络订阅"], ""),
+        ]:
+            rejected = subprocess.run(engine.command + options, input=address.encode(), capture_output=True, timeout=10)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertEqual(rejected.stdout, b"")
+            self.assertNotIn(b"synthetic", rejected.stderr)
+        edit = subprocess.run(engine.command + ["--set-subscription", "35", "--provider", "网络订阅 2"],
+                              input=(base + "/three").encode(), capture_output=True, timeout=10, check=True)
+        engine.config.write_bytes(edit.stdout)
+        original["proxy-providers"]["网络订阅 2"].update(url=base + "/three", interval=2100)
+        self.assertEqual(json.loads(subprocess.check_output(engine.command + ["--profile-json"], timeout=10)), original)
+        self.assertEqual(source.hits, [])
+
+    def test_subscription_add_preserves_implicit_sources_and_refuses_local_or_ambiguous_groups(self):
+        sources = {"z": {"type": "http", "url": "http://127.0.0.1:1/z"},
+                   "a": {"type": "http", "url": "http://127.0.0.1:1/a"}}
+        engine = self.engine({"proxy-providers": sources}, start=False)
+        address = b"http://127.0.0.1:1/c"
+        command = engine.command + ["--add-subscription", "5"]
+        result = subprocess.run(command, input=address, capture_output=True, timeout=10, check=True)
+        engine.config.write_bytes(result.stdout)
+        profile = json.loads(subprocess.check_output(engine.command + ["--profile-json"], timeout=10))
+        self.assertEqual(profile["proxy-groups"][0]["use"], ["a", "z", "网络订阅"])
+        local = {"proxies": [node("private", self.a)]}
+        for original in [
+            local,
+            {**local, "proxy-providers": sources},
+            {**local, "proxy-providers": sources,
+             "proxy-groups": [{"name": "AUTO", "type": "select", "proxies": ["private"], "use": ["a"]}]},
+            {"proxy-providers": sources,
+             "proxy-groups": [{"name": "Custom", "type": "select", "use": ["a", "z"]}]},
+        ]:
+            engine.config.write_text(json.dumps(original))
+            rejected = subprocess.run(command, input=address, capture_output=True, timeout=10)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertEqual(rejected.stdout, b"")
+            self.assertEqual(json.loads(engine.config.read_bytes()), original)
+
     def test_new_subscription_has_independent_service_group_and_visible_rules(self):
         source = self.ctx.enter_context(server(Subscription))
         source.upstream = self.a

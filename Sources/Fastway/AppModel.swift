@@ -120,7 +120,8 @@ final class AppModel {
 
     var profileName: String? { session.store.name }
     var isSuccessMessage: Bool {
-        message == "TUN 已恢复。" || message == "配置已导入。" || message?.hasPrefix("订阅已保存") == true || message == "订阅已刷新。"
+        message == "TUN 已恢复。" || message == "配置已导入。" || message?.hasPrefix("订阅已保存") == true
+            || message == "订阅已刷新。" || message == "订阅已移除。" || message == "选路策略已保存。"
     }
     var canChangeProfile: Bool { connection == .disconnected && !profileBusy && !session.requiresCleanup }
     var canToggleConnection: Bool { connection.canInterrupt && !profileBusy && (profileName != nil || session.requiresCleanup) }
@@ -327,15 +328,39 @@ final class AppModel {
     }
 
     func setSubscription(address: String?, minutes: Int, provider: String? = nil) {
+        changeSubscription(success: "订阅已保存，连接后每 \(minutes) 分钟刷新。") { [session] in
+            try await session.setSubscription(address: address, minutes: minutes, provider: provider)
+        }
+    }
+
+    func addSubscription(address: String, minutes: Int) {
+        changeSubscription(success: "订阅已保存，连接后每 \(minutes) 分钟刷新。") { [session] in
+            try await session.addSubscription(address: address, minutes: minutes)
+        }
+    }
+
+    func removeSubscription(provider: String) {
+        changeSubscription(success: "订阅已移除。") { [session] in
+            try await session.removeSubscription(provider: provider)
+        }
+    }
+
+    func setAutoPolicy(_ policy: AutoPolicy) {
+        changeSubscription(success: "选路策略已保存。") { [session] in
+            try await session.setAutoPolicy(policy)
+        }
+    }
+
+    private func changeSubscription(success: String, operation: @escaping () async throws -> Void) {
         guard canChangeProfile else { return }
         profileBusy = true
         message = nil
         onChange?()
         Task {
             do {
-                try await session.setSubscription(address: address, minutes: minutes, provider: provider)
+                try await operation()
                 try await reloadProfile()
-                message = "订阅已保存，连接后每 \(minutes) 分钟刷新。"
+                message = success
             } catch { message = error.localizedDescription }
             profileBusy = false
             onChange?()

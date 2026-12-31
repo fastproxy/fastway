@@ -354,6 +354,9 @@ impl Catalog {
                 continue;
             }
             let history = self.history.entry(key.clone()).or_default();
+            if result.id <= history.last_id {
+                continue;
+            }
             let previous = history.samples.last().copied();
             let score = history.score();
             history.record(result.id, result.delay);
@@ -361,8 +364,14 @@ impl Catalog {
             let rerank = previous.is_none() || score != history.score();
             if let Some(indices) = self.probes.affected.get(key) {
                 changed |= visible;
-                if rerank {
-                    affected.extend(indices.iter().copied());
+                for &index in indices {
+                    let group = &self.profile.groups[index].config;
+                    if let Some(pool) = &mut self.groups.get_mut(&group.name).unwrap().adaptive {
+                        changed |= pool.record_probe(key, history);
+                        affected.insert(index);
+                    } else if rerank {
+                        affected.insert(index);
+                    }
                 }
             }
         }
@@ -747,10 +756,10 @@ impl State {
         let cell = self.probes.shared(&flight);
         let result = *cell
             .get_or_init(|| async {
-                static NEXT: AtomicU64 = AtomicU64::new(1);
+                let id = super::adaptive::next_id();
                 let delay = self.probe_delay(key, &key.spec).await;
                 Measurement {
-                    id: NEXT.fetch_add(1, Ordering::Relaxed),
+                    id,
                     private_epoch,
                     delay,
                 }

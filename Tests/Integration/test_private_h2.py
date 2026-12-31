@@ -81,7 +81,8 @@ class MultiplexPeer(socketserver.BaseRequestHandler):
                     if targets[event.stream_id] == "reset.example.com:443":
                         conn.reset_stream(event.stream_id)
                     elif event.data:
-                        conn.send_data(event.stream_id, event.data)
+                        body = getattr(self.server, "replies", {}).get(targets[event.stream_id], event.data)
+                        conn.send_data(event.stream_id, body)
                 elif isinstance(event, h2.events.StreamEnded):
                     conn.end_stream(event.stream_id)
                 elif isinstance(event, h2.events.ConnectionTerminated):

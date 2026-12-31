@@ -1,10 +1,18 @@
 import Darwin
 import Foundation
 
+public enum AutoPolicy: String, Decodable, Sendable {
+    case urlTest = "url-test"
+    case adaptive
+}
+
 public struct SubscriptionSetting: Decodable, Equatable, Sendable {
     public let name: String
     public let address: String
     public let refreshMinutes: Int
+    public let addGroup: String?
+    public let canRemove: Bool?
+    public let autoPolicy: AutoPolicy?
 }
 
 @MainActor
@@ -125,15 +133,57 @@ public final class EngineSession {
     }
 
     public func setSubscription(address: String?, minutes: Int, provider: String? = nil) async throws {
+        try await editSubscription(.set(provider), address: address, minutes: minutes)
+    }
+
+    public func addSubscription(address: String, minutes: Int) async throws {
+        try await editSubscription(.add, address: address, minutes: minutes)
+    }
+
+    public func removeSubscription(provider: String) async throws {
+        try await editSubscription(.remove(provider), address: nil, minutes: store.refreshMinutes)
+    }
+
+    public func setAutoPolicy(_ policy: AutoPolicy) async throws {
+        try await editSubscription(.policy(policy), address: nil, minutes: store.refreshMinutes)
+    }
+
+    private enum SubscriptionOperation { case set(String?), add, remove(String), policy(AutoPolicy) }
+
+    private func editSubscription(_ operation: SubscriptionOperation, address: String?, minutes: Int) async throws {
         guard (1...1440).contains(minutes) else { throw FastwayError.invalidProfile("请输入 1 到 1440 分钟。") }
         if let address, address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw FastwayError.invalidProfile("订阅地址不能为空。")
         }
-        let address = address ?? "" // The CLI uses empty input only for interval changes.
+        let address = address ?? ""
         guard address.utf8.count <= 8192 else { throw FastwayError.invalidProfile("订阅地址过长。") }
         let program = try executable()
         let profile = try store.lock()
-        let profileURL = store.profileURL
+        let options: [String]
+        let preserveSelections: Bool
+        let failure: String
+        switch operation {
+        case let .policy(policy):
+            options = ["--set-auto-policy", policy.rawValue]
+            preserveSelections = true
+            failure = "无法切换选路策略。自定义策略组请通过 YAML 修改。"
+        case let .set(provider):
+            options = ["--set-subscription", String(minutes)] + (provider.map { ["--provider", $0] } ?? [])
+            preserveSelections = address.isEmpty
+            failure = "请检查订阅地址和刷新间隔。"
+        case .add:
+            options = ["--add-subscription", String(minutes)]
+            preserveSelections = true
+            failure = "请检查地址是否有效或已存在。自定义策略组请通过 YAML 添加订阅。"
+        case let .remove(provider):
+            guard try profile.readSelections().isEmpty else {
+                throw FastwayError.invalidProfile("请先在节点页清除固定记录，再移除订阅。")
+            }
+            options = ["--remove-subscription", provider]
+            preserveSelections = true
+            failure = "请保留至少一个订阅源。自定义策略组请通过 YAML 移除订阅。"
+        }
+        let arguments = ["--config", store.profileURL.path] + options
         let data = try await Task.detached(priority: .userInitiated) {
             let edit = Process()
             let input = Pipe()
@@ -142,8 +192,6 @@ public final class EngineSession {
                 throw FastwayError.engineStart("")
             }
             edit.executableURL = program
-            var arguments = ["--config", profileURL.path, "--set-subscription", String(minutes)]
-            if let provider { arguments += ["--provider", provider] }
             edit.arguments = arguments
             edit.standardInput = input
             edit.standardOutput = output
@@ -161,11 +209,12 @@ public final class EngineSession {
             let result = output.fileHandleForReading.readDataToEndOfFile()
             edit.waitUntilExit()
             guard edit.terminationStatus == 0, !result.isEmpty else {
-                throw FastwayError.invalidProfile("请检查订阅地址和刷新间隔。")
+                throw FastwayError.invalidProfile(failure)
             }
             return result
         }.value
-        try profile.updateSubscription(data: data, minutes: minutes, preserveSelections: address.isEmpty)
+        try Task.checkCancellation()
+        try profile.updateSubscription(data: data, minutes: minutes, preserveSelections: preserveSelections)
         remembered = store.savedSelections
     }
 
@@ -173,7 +222,7 @@ public final class EngineSession {
 
     public func remembers(_ group: EngineSnapshot.Group) -> Bool {
         guard let saved = remembered[group.name] else { return false }
-        return saved.name == group.fixed && saved.identity == group.fixedIdentity
+        return group.fixed != nil && saved.identity == group.fixedIdentity
     }
 
     public func remember(_ group: EngineSnapshot.Group, enabled: Bool = true) async throws {

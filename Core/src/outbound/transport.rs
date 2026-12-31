@@ -2,6 +2,7 @@ use super::*;
 use std::collections::BTreeMap;
 
 pub(super) fn validate_options(node: &Node) -> Result<()> {
+    node.validate_transport_port()?;
     let kind = node.kind.as_str();
     // Keep unmodeled TCP routing, authentication and transport settings out of
     // the fast path. Only metadata and optional performance/UDP hints may be ignored.

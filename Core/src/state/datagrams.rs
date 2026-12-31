@@ -33,7 +33,7 @@ impl State {
                 &destination,
                 Some(source),
                 Network::Udp,
-                |catalog, selected, _, trace| {
+                |catalog, selected, _, mut trace| {
                     let private = self.private.as_ref().map(|controller| {
                         let (choice, flows) =
                             controller.datagram_policy(&catalog.route_epoch, &destination);
@@ -43,6 +43,9 @@ impl State {
                         .as_ref()
                         .is_some_and(|(_, choice, _)| choice.transport == Transport::WireGuard);
                     let route = catalog.udp_route(selected, wireguard);
+                    if let (Some(route), Some(trace)) = (&route, &mut trace) {
+                        catalog.trace_adaptive(selected, route, trace);
+                    }
                     let (selection, policy) = match (private, &route) {
                         (Some((controller, choice, flows)), Some(Route::Node(entry)))
                             if matches!(entry.connector, Some(Connector::FastwayMtls(_))) =>
@@ -64,8 +67,11 @@ impl State {
                 Route::Reject => bail!(DialError::Denied),
                 Route::Node(entry) => {
                     let name = entry.key.name.as_ref();
-                    if let Some(connector @ (Connector::FastwayMtls(_) | Connector::Dedicated(_))) =
-                        &entry.connector
+                    if let Some(
+                        connector @ (Connector::FastwayMtls(_)
+                        | Connector::Auxiliary(_)
+                        | Connector::Dedicated(_)),
+                    ) = &entry.connector
                     {
                         let pinned = selection.and_then(|(_, choice)| {
                             (!choice.follows_profile()).then_some(choice.transport)
@@ -117,9 +123,11 @@ impl State {
         }
         let (name, relay, negotiated) = result?;
         if let Some(ref mut record) = trace {
-            record.traffic = selection.and_then(|(_, choice)| choice.traffic);
+            if let Some((_, choice)) = selection {
+                record.record_private(choice);
+            }
             record.multiplexed = negotiated.is_some_and(|(kind, _)| kind.multiplexed());
-            if record.chain[0] != name {
+            if record.chain.len() == 1 && record.chain[0] != name {
                 record.chain.insert(0, name.to_owned());
             }
         }

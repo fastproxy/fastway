@@ -20,10 +20,10 @@ use std::{
 use tokio::time::Instant as Deadline;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    sync::Mutex,
+    sync::{Mutex, Notify, Semaphore},
 };
 
-#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Usage {
     upload: u64,
@@ -32,19 +32,65 @@ pub struct Usage {
     pub(super) expire: u64,
 }
 
+#[derive(Clone)]
 pub(super) struct ProviderData {
+    pub(super) digest: [u8; 32],
     pub skipped: usize,
     pub entries: Vec<Arc<Entry>>,
     pub updated_at: SystemTime,
     pub usage: Option<Usage>,
 }
 
+const MAX_REFRESHES: usize = 4;
+const RETRY_SECONDS: [u64; 4] = [15, 30, 60, 120];
+
+struct Refresh {
+    schedule: Mutex<Schedule>,
+    changed: Notify,
+}
+
+struct Schedule {
+    next: Deadline,
+    retries: usize,
+}
+
+impl Schedule {
+    fn reset(&mut self, interval: Duration, error: Option<&anyhow::Error>) {
+        self.next = Deadline::now() + interval;
+        if !error.is_some_and(|e| e.is::<Transient>()) {
+            self.retries = 0;
+        } else if let Some(&secs) = RETRY_SECONDS.get(self.retries) {
+            self.retries += 1;
+            self.next = Deadline::now() + interval.min(Duration::from_secs(secs));
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("temporary subscription failure")]
+struct Transient;
+
+fn request_error(error: reqwest::Error) -> anyhow::Error {
+    let timeout = error.is_timeout();
+    let error = anyhow::Error::new(error.without_url());
+    if timeout
+        || error.chain().any(|cause| {
+            cause
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| super::network_error(e.kind()))
+        })
+    {
+        error.context(Transient)
+    } else {
+        error
+    }
+}
+
 pub(super) struct Sources {
     pub(super) profile_dir: PathBuf,
     pub(super) state_dir: PathBuf,
-    // Manual updates and timers serialize per provider. A slow subscription
-    // cannot hold the catalog lock or delay refreshes from another source.
-    refreshes: HashMap<String, Mutex<Deadline>>,
+    refreshes: HashMap<String, Arc<Refresh>>,
+    slots: Semaphore,
 }
 
 impl Sources {
@@ -53,12 +99,24 @@ impl Sources {
             .profile
             .proxy_providers
             .keys()
-            .map(|name| (name.clone(), Mutex::new(Deadline::now())))
+            .map(|name| {
+                (
+                    name.clone(),
+                    Arc::new(Refresh {
+                        schedule: Mutex::new(Schedule {
+                            next: Deadline::now(),
+                            retries: 0,
+                        }),
+                        changed: Notify::new(),
+                    }),
+                )
+            })
             .collect();
         Self {
             profile_dir,
             state_dir,
             refreshes,
+            slots: Semaphore::new(MAX_REFRESHES),
         }
     }
 
@@ -76,13 +134,16 @@ impl Sources {
                     Ok((data, _)) if source.kind == "http" => source
                         .interval()
                         .saturating_sub(data.updated_at.elapsed().unwrap_or_default()),
-                    Ok(_) => source.interval(),
-                    Err(_) => Duration::from_secs(15).min(source.interval()),
+                    _ => source.interval(),
                 };
-                *self.refreshes[name].lock().await = Deadline::now() + remaining;
+                self.refreshes[name]
+                    .schedule
+                    .lock()
+                    .await
+                    .reset(remaining, result.as_ref().err());
                 (name.clone(), result)
             })
-            .buffer_unordered(4);
+            .buffer_unordered(MAX_REFRESHES);
         while let Some((name, result)) = loads.next().await {
             match result {
                 Ok((data, staged)) => {
@@ -108,19 +169,19 @@ impl Sources {
         {
             return Ok((data, None));
         }
-        self.load_fresh(name, source, egress).await
+        self.load_fresh(name, source, egress, None).await
     }
 
     async fn load_local(&self, name: &str, source: &Provider) -> Result<ProviderData> {
         if source.kind == "http"
-            && let Ok(data) = read_nodes(name, source, &self.cache_path(source)?, true).await
+            && let Ok(data) = read_nodes(name, source, &self.cache_path(source)?, true, None).await
         {
             return Ok(data);
         }
         let path = source
             .source_path(&self.profile_dir)
             .context("missing provider file")?;
-        read_nodes(name, source, &path, false).await
+        read_nodes(name, source, &path, false, None).await
     }
 
     fn cache_path(&self, provider: &Provider) -> Result<PathBuf> {
@@ -139,21 +200,30 @@ impl Sources {
         name: &str,
         provider: &Provider,
         egress: &Egress,
+        previous: Option<&ProviderData>,
     ) -> Result<(ProviderData, Option<StagedCache>)> {
         if provider.kind == "file" {
-            return Ok((self.load_local(name, provider).await?, None));
+            let path = provider
+                .source_path(&self.profile_dir)
+                .context("missing provider file")?;
+            return Ok((
+                read_nodes(name, provider, &path, false, previous).await?,
+                None,
+            ));
         }
         let url = provider
             .url
             .clone()
             .context("provider URL is unavailable")?;
-        let mut response = egress
-            .client
-            .get(url)
-            .send()
-            .await
-            .map_err(reqwest::Error::without_url)?;
+        let mut response = egress.client.get(url).send().await.map_err(request_error)?;
         let status = response.status();
+        if matches!(status.as_u16(), 408 | 500 | 502 | 503 | 504)
+            && !response
+                .headers()
+                .contains_key(reqwest::header::RETRY_AFTER)
+        {
+            return Err(Transient.into());
+        }
         ensure!(
             status.is_success() && status != reqwest::StatusCode::PARTIAL_CONTENT,
             "subscription returned HTTP {status}"
@@ -164,11 +234,7 @@ impl Sources {
             .and_then(|value| value.to_str().ok())
             .map(parse_usage);
         let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(reqwest::Error::without_url)?
-        {
+        while let Some(chunk) = response.chunk().await.map_err(request_error)? {
             ensure!(
                 bytes.len() + chunk.len() <= MAX_PROFILE,
                 "subscription is too large"
@@ -182,6 +248,7 @@ impl Sources {
             usage,
             SystemTime::now(),
             provider.allows_udp(),
+            previous,
         )?;
         let cache = StagedCache::write(self.cache_path(provider)?, &bytes, usage).await?;
         Ok((data, Some(cache)))
@@ -203,7 +270,7 @@ pub async fn subscription_catalog(
             .proxy_providers
             .get(name)
             .context("unknown provider")?;
-        let (data, staged) = sources.load_fresh(name, source, &egress).await?;
+        let (data, staged) = sources.load_fresh(name, source, &egress, None).await?;
         providers.insert(name.to_owned(), Arc::new(data));
         staged
     } else {
@@ -217,7 +284,7 @@ pub async fn subscription_catalog(
             && source.kind == "http"
             && sources.cache_path(source)? == cache.path
         {
-            read_nodes(name, source, &cache.temp, true).await?
+            read_nodes(name, source, &cache.temp, true, None).await?
         } else if let Ok(data) = sources.load_local(name, source).await {
             data
         } else {
@@ -322,7 +389,7 @@ impl State {
                     .context("missing provider path")?;
                 providers.insert(
                     name.clone(),
-                    Arc::new(read_nodes(name, source, &path, false).await?),
+                    Arc::new(read_nodes(name, source, &path, false, None).await?),
                 );
             }
         }
@@ -340,16 +407,16 @@ impl State {
     }
 
     pub(super) fn schedule_refreshes(self: &Arc<Self>) {
-        for name in self.sources.refreshes.keys() {
+        for (name, refresh) in &self.sources.refreshes {
+            let refresh = refresh.clone();
             let (state, name) = (Arc::downgrade(self), name.clone());
             tokio::spawn(async move {
                 loop {
-                    let Some(current) = state.upgrade() else {
-                        break;
-                    };
-                    let deadline = *current.sources.refreshes[&name].lock().await;
-                    drop(current);
-                    tokio::time::sleep_until(deadline).await;
+                    let deadline = refresh.schedule.lock().await.next;
+                    tokio::select! {
+                        _ = tokio::time::sleep_until(deadline) => (),
+                        _ = refresh.changed.notified() => continue,
+                    }
                     let Some(current) = state.upgrade() else {
                         break;
                     };
@@ -366,29 +433,35 @@ impl State {
     }
 
     async fn refresh(&self, name: &str, scheduled: bool) -> Result<()> {
-        let mut next = self
+        let refresh = self
             .sources
             .refreshes
             .get(name)
-            .context("unknown provider")?
-            .lock()
-            .await;
-        if scheduled && *next > Deadline::now() {
+            .context("unknown provider")?;
+        let mut schedule = refresh.schedule.lock().await;
+        if scheduled && schedule.next > Deadline::now() {
             return Ok(());
         }
-        let (source, egress) = {
+        let _slot = self.sources.slots.acquire().await?;
+        let (source, egress, previous) = {
             let catalog = self.catalog.read().unwrap();
             (
                 catalog.profile.profile.proxy_providers[name].clone(),
                 catalog.egress.clone(),
+                catalog.providers.get(name).cloned(),
             )
         };
-        let result = self
+        let loaded = self
             .sources
-            .load_fresh(name, &source, &egress)
-            .await
-            .and_then(|(data, staged)| self.publish_provider(name, data, staged));
-        *next = Deadline::now() + source.interval();
+            .load_fresh(name, &source, &egress, previous.as_deref())
+            .await;
+        drop(previous);
+        let result =
+            loaded.and_then(|(data, staged)| self.publish_provider(name, data, staged, &egress));
+        schedule.reset(source.interval(), result.as_ref().err());
+        if !scheduled {
+            refresh.changed.notify_one();
+        }
         if let Err(error) = &result {
             let mut catalog = self.catalog.write().unwrap();
             catalog.provider_errors.insert(
@@ -408,8 +481,32 @@ impl State {
         name: &str,
         data: ProviderData,
         staged: Option<StagedCache>,
+        egress: &Arc<Egress>,
     ) -> Result<()> {
         let mut catalog = self.catalog.write().unwrap();
+        ensure!(Arc::ptr_eq(egress, &catalog.egress), Transient);
+        if let Some(previous) = catalog.providers.get_mut(name)
+            && (previous.digest == data.digest
+                || (previous.skipped == data.skipped
+                    && previous
+                        .entries
+                        .iter()
+                        .map(|entry| entry.id)
+                        .eq(data.entries.iter().map(|entry| entry.id))))
+        {
+            if let Some(cache) = staged {
+                cache.publish()?;
+            }
+            let previous = Arc::make_mut(previous);
+            previous.updated_at = data.updated_at;
+            previous.digest = data.digest;
+            if previous.usage != data.usage {
+                previous.usage = data.usage;
+                catalog.revision += 1;
+            }
+            catalog.provider_errors.remove(name);
+            return Ok(());
+        }
         let mut providers = catalog.providers.clone();
         providers.insert(name.to_owned(), Arc::new(data));
         // Validate against the latest rules and pins after all network and
@@ -435,6 +532,7 @@ async fn read_nodes(
     source: &Provider,
     path: &Path,
     cached: bool,
+    previous: Option<&ProviderData>,
 ) -> Result<ProviderData> {
     let file = tokio::fs::File::open(path).await?;
     let meta = file.metadata().await?;
@@ -463,7 +561,14 @@ async fn read_nodes(
     } else {
         None
     };
-    compile_nodes(name, data, usage, meta.modified()?, source.allows_udp())
+    compile_nodes(
+        name,
+        data,
+        usage,
+        meta.modified()?,
+        source.allows_udp(),
+        previous,
+    )
 }
 
 fn compile_nodes(
@@ -472,24 +577,48 @@ fn compile_nodes(
     usage: Option<Usage>,
     updated_at: SystemTime,
     allow_udp: bool,
+    previous: Option<&ProviderData>,
 ) -> Result<ProviderData> {
-    let mut list = NodeList::parse(data)?;
+    let digest = Sha256::digest(data).into();
+    if let Some(old) = previous
+        && old.digest == digest
+    {
+        return Ok(ProviderData {
+            updated_at,
+            usage,
+            ..old.clone()
+        });
+    }
+    let list = NodeList::parse(data)?;
+    let known: HashMap<_, _> = previous
+        .into_iter()
+        .flat_map(|old| &old.entries)
+        .map(|entry| (entry.key.name.as_ref(), entry))
+        .collect();
     let provider: Arc<str> = name.into();
     let mut names = HashSet::new();
     let mut entries = Vec::with_capacity(list.proxies.len());
-    for node in &mut list.proxies {
+    for mut node in list.proxies {
         crate::config::validate_name(&node.name)?;
-        ensure!(names.insert(&node.name), "duplicate node in subscription");
         if !allow_udp {
             node.udp = Some(false);
         }
-        entries.push(Entry::new(node, Some(provider.clone())));
+        let entry = match known.get(node.name.as_str()) {
+            Some(old) if old.source.as_deref() == Some(&node) => Arc::clone(old),
+            _ => Entry::subscription(node, provider.clone()),
+        };
+        ensure!(
+            names.insert(entry.key.name.clone()),
+            "duplicate node in subscription"
+        );
+        entries.push(entry);
     }
     ensure!(
         entries.iter().any(|node| node.connector.is_some()),
         "subscription contains no compatible nodes"
     );
     Ok(ProviderData {
+        digest,
         skipped: list.skipped,
         entries,
         usage,
@@ -561,6 +690,36 @@ fn parse_usage(text: &str) -> Usage {
 }
 
 #[cfg(test)]
+mod refresh_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn temporary_failures_have_a_capped_budget_and_success_resets_it() {
+        let mut schedule = Schedule {
+            next: Deadline::now(),
+            retries: 0,
+        };
+        let transient = Transient.into();
+        let mut check = |interval, error: Option<&anyhow::Error>, expected| {
+            schedule.reset(Duration::from_secs(interval), error);
+            assert_eq!(
+                schedule.next - Deadline::now(),
+                Duration::from_secs(expected)
+            );
+        };
+        for expected in [15, 30, 60, 120, 3600, 3600] {
+            check(3600, Some(&transient), expected);
+        }
+        check(3600, None, 3600);
+        for expected in [15, 30, 60, 60] {
+            check(60, Some(&transient), expected);
+        }
+        check(3600, Some(&InvalidPin.into()), 3600);
+        check(3600, Some(&anyhow::anyhow!("invalid subscription")), 3600);
+    }
+}
+
+#[cfg(test)]
 mod mtls_tests {
     use super::*;
 
@@ -590,7 +749,7 @@ mod mtls_tests {
   - {name: Personal, type: fastway-mtls, server: 127.0.0.1, port: 443}
   - {name: Private, type: fastway-mtls, network: hysteria2, server: 127.0.0.1, port: 443}
   - {name: Other, type: http, server: 127.0.0.1, port: 1234}";
-        let provider = compile_nodes("remote", yaml, None, SystemTime::now(), true)?;
+        let provider = compile_nodes("remote", yaml, None, SystemTime::now(), true, None)?;
         assert!(provider.entries[0].connector.is_none());
         assert!(provider.entries[1].connector.is_none());
         assert!(provider.entries[2].connector.is_some());

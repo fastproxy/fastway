@@ -253,6 +253,9 @@ final class OverviewPage: NSViewController {
         } else if let standby = snapshot?.standby, standby.state == .active {
             route.stringValue = "正在使用备用线路"
             routeDetail.stringValue = "新连接优先尝试 " + (group?.current ?? "主节点")
+        } else if group?.adaptiveUnavailable == true {
+            route.stringValue = "暂无可用线路"
+            routeDetail.stringValue = "等待自动复测，或在节点页手动测速"
         } else {
             route.stringValue = group?.current.map { NodeLabel($0).title } ?? "等待连接"
             routeDetail.stringValue = node.map {
@@ -260,11 +263,14 @@ final class OverviewPage: NSViewController {
                     return "新连接    \(server.route.summary)   ·   \(server.mode.title)"
                 }
                 if $0.isPrivacyMode { return "\($0.protocolSummary)   ·   模式已锁定" }
-                let selection = group?.fixed != nil ? "手动固定" : group?.kind == "select" ? "按配置选择" : "自动选择"
-                return "\($0.protocolSummary)   ·   \(selection)"
+                return "\($0.protocolSummary)   ·   \(group?.selectionLabel ?? "自动选择")"
             } ?? "连接后显示当前线路和节点状态"
         }
         route.toolTip = route.stringValue
+        if snapshot?.mode != .direct, let group, group.fixed == nil,
+           let bulk = group.bulkCurrent, bulk != group.current {
+            route.toolTip = "\(route.stringValue)\n大流量线路    \(bulk)"
+        }
         quality.update(snapshot?.mode == .direct ? nil : snapshot?.quality)
 
         if model.catalogVersion != healthRevision {

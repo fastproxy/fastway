@@ -32,6 +32,39 @@ Subscription URLs can contain credentials. Use a trusted HTTPS source. Fastway c
 
 Keep files referenced by relative paths beside the original profile. Fastway stores the imported profile and metadata under `~/Library/Application Support/Fastway/` and resolves local providers against the original directory. Import, editing, and offline refresh share a session lock. Quit other instances if the profile is busy. After an interrupted write, Fastway attempts recovery the next time it obtains the lock.
 
+## Multiple subscriptions and adaptive routing
+
+1. Disconnect and open **设置 → 订阅管理**. Use **保存** for the first URL. For each additional subscription, click **新增订阅**, check the destination group and click **添加**. Different URLs from the same service can coexist. The editor rejects duplicate URLs.
+2. In a standard subscription profile, choose **自适应** under **选路策略** for all sources. Switch back to **测速优选** to allow eligible `url-test` groups to stagger dials again. Both choices preserve rules, remembered nodes and refresh intervals. For a custom layout, specify each group's `type` and `use` in YAML.
+3. Connect and open **节点**. Look for the primary, a separate bulk route when available, and temporarily excluded nodes. A manual pin overrides automatic choices, even after a failed probe. Release the pin to resume automatic selection. To remove a subscription from a standard profile, clear saved pins first and leave at least one source.
+
+Each provider has its own `interval` in seconds, from 60 to 86,400, defaulting to 3,600. The app takes minutes. The running core refreshes at most four providers concurrently. For temporary network failures and selected server errors, retries follow after 15, 30, 60 and 120 seconds, each capped at the regular interval. The regular schedule then resumes. Invalid content, updates that would break a pin, and HTTP errors with `Retry-After` skip the accelerated retries. Other sources continue on schedule. Unchanged nodes keep their measurements and exclusions.
+
+### Route gateways and subscriptions separately
+
+Copy the [two-subscription profile](../examples/adaptive.example.yaml) or the [two-gateway and two-subscription profile](../examples/multiple-gateways.example.yaml) outside the repository and replace the example addresses and ports. The second profile sends `work-b.example.com` to VPS-B and `downloads.example.com` to the public subscription group. All other targets stay in the private group. Edit these rules to fit your destinations. Different connections can use different protocols at the same time. Each connection uses a single path.
+
+Pair each VPS separately. Private nodes use `type: fastway-mtls`. Keep the paired IPv4 address in `server` and the primary port in `port`. To add another protocol, first check the [auxiliary listener](../deploy/private-proxy.en.md#add-the-multi-protocol-service). Give each path its own node name, set `network` and `x-fastway-transport-port`, and add it to the private group. The auxiliary port must differ from the primary port. For H2 and H3 on one VPS, only the H3 node needs the auxiliary port.
+
+| Listener | Supported `network` values |
+| --- | --- |
+| Primary TCP | `h2` (prefer HTTP/2), `tcp` (HTTP/1.1). Omit `x-fastway-transport-port` for both. |
+| Auxiliary TCP | `anytls`, `vless`, `trojan`, `ss`, `naive`, `trusttunnel`, `socks5`, `socks4a`, `socks4`, `vmess`, `ssr`, `snell`, `mieru`, `ssh` |
+| Auxiliary QUIC | `h3`, `hysteria`, `tuic`, `tuic4` |
+
+All these paths use the local device identity. SOCKS4 requires an IPv4 target, so a hostname probe fails. Application UDP still needs node opt-in and an allowed gateway destination port. Adaptive groups cannot nest or mix private gateways with ordinary nodes. Omit the empty fallback or use `empty-fallback: REJECT`. Keep single-gateway comparisons, top-level listener overrides, WireGuard, privacy modes, private Hysteria 2 and time-limited standby in separate profiles.
+
+### Selection and recovery
+
+- **Probes.** Group `interval` is independent of provider refresh. It defaults to 300 seconds, with a range of 60 to 86,400. The default target is `https://cp.cloudflare.com/generate_204`. Set `url` and `expected-status` to customize it. Optimized subscriptions keep the special OpenAI probe described below. Adaptive groups skip extra site checks, speculative connections and automatic download tests. Use `select` to stop a group's scheduled probes.
+- **Primary.** Measured paths take priority. Selection considers latency, failures and variation over the last five probes together with actual TCP setup times. The current path stays selected within `tolerance`, which defaults to 40 ms. Without measurements, configuration order wins.
+- **Bulk traffic.** The core uses the existing destination name, port and byte counts. It does not decrypt content or rewrite domains using `sniffer`. For public hostnames on ports 80 and 443 it measures the first 8 MiB of a real download. Known media and download hosts use the fastest measured eligible path. So do new connections to the same hostname and port for ten minutes after a large transfer. Recognized AI destinations stay on the primary. The core remembers up to 128 download targets in memory per group. Each new sample contributes 25% to the smoothed setup time or download rate. Each estimate expires after 30 minutes without a sample.
+- **Failures.** A failed latest probe or two consecutive network setup failures exclude a path from automatic selection. Probing continues. A new successful probe can restore the path. The core never sends a failed request to another node, replays data or silently switches to direct. New choices affect future connections. If all paths fail, wait for recovery or intervene manually. Explicit routing rules still take precedence in rule mode.
+
+When probes pass but real connections keep failing, the first two requests may fail. If you want a second attempt for the same request and trust all candidates, use `url-test` for ordinary subscriptions. [Compare the two policies during an outage](benchmarks.md#when-probes-pass-but-real-connections-fail).
+
+The standalone core accepts `--add-subscription MINUTES`, `--remove-subscription NAME`, `--set-auto-policy adaptive` and `--set-auto-policy url-test` with `--config PATH`. Pass the new URL on standard input. Edits emit the full profile on standard output. Keep it private and avoid redirecting it over the input file. For multiple subscriptions on the same origin, edit one explicitly with `--provider NAME`.
+
 ## Subscription formats and node protocols
 
 Paste a trusted subscription URL under **设置** → **订阅管理** and save it. Click **立即刷新** to see the results under **节点**, or wait until you connect. Fastway detects the format from each response and converts the entries to a common node model. You do not need to select a format or edit the URL parameters.
@@ -245,7 +278,7 @@ Pins normally last for the current connection. In **节点**, double-click a nod
 
 Fastway checks the source, server, port, protocol and transport settings, including TLS verification, on refresh and before applying system proxy or TUN settings. If a saved node changes, Fastway rejects the live refresh or stops the new connection. With multiple pins, every pin must match. Verify the provider first. While disconnected, **清除固定记录** clears all saved pins after confirmation.
 
-**取消记住** keeps the pin until you disconnect. Selecting a different node or restoring automatic selection clears the saved choice for that group. Importing a profile or setting a subscription address clears all saved pins. Changing only the refresh interval keeps them.
+**取消记住** keeps the pin until you disconnect. Selecting a different node or restoring automatic selection clears the saved choice for that group. Importing a profile or replacing a subscription address clears all saved pins. Adding a source, switching the routing policy or changing only the refresh interval keeps them.
 
 ### QUIC BBR
 
@@ -263,7 +296,7 @@ On **连接**, hover over **主线新建连接** to inspect the last 64 private 
 
 Rule mode evaluates rules in order. Global and direct modes skip the rule table. Direct traffic uses your current network. The nodes page shows the latest latency. A `url-test` group also considers failures and sustained variation over the last five probes. Changes to the network path or node configuration invalidate old measurements.
 
-For TCP, only unpinned `url-test` groups made entirely of nodes with available alternatives can stagger connection attempts. If the first attempt stalls, Fastway can try a different endpoint after 400 ms. A clear failure advances immediately. It tries at most three candidates. Each candidate can learn the destination, but only the winning connection receives application data. Fastway never migrates an established stream or replays a request. A `fallback` group tries candidates in order.
+For TCP, only unpinned `url-test` groups made entirely of nodes with available alternatives can stagger connection attempts. If the first attempt stalls, Fastway can try a different endpoint after 400 ms. A clear failure advances immediately. It tries at most three candidates. A private gateway among the candidates disables staggered dials. Private certificate errors and authenticated CONNECT denials end the attempt. Each candidate can learn the destination, but only the winning connection receives application data. Fastway never migrates an established stream or replays a request. A `fallback` group tries candidates in order.
 
 To check a slow download, use **节点** → **下载**, confirm the node name, and choose **下载优先** to compare results. Each confirmed test downloads 1 MiB from `speed.cloudflare.com` over verified HTTPS through that exact node. The rate in MB/s excludes connection setup. The test consumes subscription data, allows one request at a time, and times out after 15 seconds. It never pins a node or tries an alternative. Skip the test to avoid this request. The result reflects one transfer to one host. Lower latency and faster failover cannot raise a node's bandwidth.
 
@@ -279,7 +312,7 @@ x-fastway-preconnect: false
 
 - A new subscription profile sets `x-fastway-optimized` to `true`. Imported profiles without this field retain their rules. When an `AUTO` group and a final `MATCH,AUTO` rule exist, the optimization inserts direct routes for `.cn` and [selected domains](../Core/src/config.rs) before that rule. Earlier rules win. Private standby profiles skip these additions. [HTTP/2 reuse and domestic direct routing](../deploy/private-proxy.en.md#reuse-connections-and-choose-direct-routes) are independent opt-ins for private profiles. Direct sites use the local network and DNS.
 - A new optimized subscription gets a separate **域名策略 · OpenAI / Codex** group for ChatGPT, OpenAI, and related resources. Eligible default checks expect HTTP 200 from `https://chatgpt.com/robots.txt`. Fastway respects custom URLs, nonstandard status expectations, and filters.
-- In rule mode, when that automatic group handles both `chatgpt.com` and `openai.com`, Fastway can retest up to four healthy candidates. ChatGPT, Codex, sign-in, and API connections prefer the same primary node. The website and static assets can use a different node based on their own results. Pinning the group stops this extra evaluation.
+- In rule mode, when that `url-test` group handles both `chatgpt.com` and `openai.com`, Fastway can retest up to four healthy candidates. ChatGPT, Codex, sign-in, and API connections prefer the same primary node. The website and static assets can use a different node based on their own results. Pinning the group stops this extra evaluation.
 - Each evaluation can add up to 24 requests without login credentials. These include both sites' `robots.txt`, the public Codex page, and the OpenAI home page. Multiplexing trials can add six small requests and one Codex page download with a 1 MiB validation limit.
 - Fastway tests Xray Mux.Cool on eligible VMess and VLESS TCP nodes. The primary can use it after a latency comparison and a full-page check. A pool has at most four streams. The first web page connection stays separate. New connections can use plain, separate streams if the pool fills, slows down, or fails.
 - Eligible preconnections start only after a real response. Fastway can hold one spare connection each for `chatgpt.com`, `api.openai.com`, and `openai.com` on port 443. The timing adapts to previous replies. The [private gateway](../deploy/private-proxy.en.md#what-the-gateway-covers) also pauses preconnection for a host when repeated spares expire unused. Idle limits are 10 seconds for VMess and VLESS, 8 for SSR, and 6 for other protocols. Changing networks or route plans discards stale spares. Preconnection reveals a destination to the upstream without sending a page request.

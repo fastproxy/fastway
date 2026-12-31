@@ -231,6 +231,11 @@ impl Client {
         let _permit = timeout_at(deadline, self.pacing.enter(&network, waited))
             .await
             .map_err(|_| Failure::Unavailable)?;
+        static HANDSHAKES: Semaphore = Semaphore::const_new(6);
+        let _handshake = timeout_at(deadline, HANDSHAKES.acquire())
+            .await
+            .map_err(|_| Failure::Unavailable)?
+            .map_err(|_| Failure::Unavailable)?;
         let parent = timeout_at(deadline, self.authenticate(dialer, pool.carrier))
             .await
             .ok()

@@ -30,6 +30,7 @@ extension PrivateTransports.Mode {
 @MainActor
 final class PrivateServerPage: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
     var onOverview: (() -> Void)?
+    var onManageNodes: ((String?) -> Void)?
     private weak var server: PrivateServerSession?
     private var policy: PrivateTransports.Policy?
     private var online = false
@@ -174,6 +175,15 @@ final class PrivateServerPage: NSViewController, NSTableViewDataSource, NSTableV
                 }
             } else if let server, !server.unavailable, server.snapshot == nil {
                 empty.show("server.rack", "正在读取协议", server.message ?? "正在获取私人服务器状态。", pressed: nil)
+            } else if let group = snapshot?.groups.first(where: { group in
+                group.nodes.contains { $0.kind == "fastway-mtls" && $0.available }
+            }) {
+                let detail = group.kind == "adaptive"
+                    ? "自适应策略为每条新连接选择线路。可在节点页查看主线、大流量线路和暂时排除的节点。"
+                    : "此配置按策略组选择私人线路。请在节点页选择网关或测量延迟。"
+                empty.show("server.rack", "私人线路由策略组管理", detail, button: "查看节点") { [weak self] in
+                    self?.onManageNodes?(group.name)
+                }
             } else {
                 empty.show("server.rack", "当前配置不支持协议切换", "请使用只有一个 fastway-mtls 节点、network 为 h2 的本地配置。", pressed: onOverview)
             }

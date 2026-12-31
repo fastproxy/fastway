@@ -105,6 +105,32 @@ private final class Sparkline: NSView {
     }
 }
 
+extension EngineSnapshot.Group {
+    var adaptiveUnavailable: Bool {
+        kind == "adaptive" && fixed == nil && (current == nil || current == "REJECT")
+    }
+
+    var selectionLabel: String {
+        if fixed != nil { return "手动固定" }
+        switch kind {
+        case "select": return "手动选择"
+        case "fallback": return "故障转移"
+        case "adaptive": return adaptiveUnavailable ? "暂无可用线路" : "自适应"
+        default: return "自动选择"
+        }
+    }
+
+    func badge(for node: EngineSnapshot.Node) -> String? {
+        if node.name == fixed { return "已固定" }
+        if node.excluded == true { return "暂时排除" }
+        if usesSeparateWebsite && node.name == website { return "官网" }
+        let separateBulk = fixed == nil && bulkCurrent != nil && bulkCurrent != current
+        if separateBulk && node.name == bulkCurrent { return "大流量" }
+        if node.name == current { return usesSeparateWebsite || separateBulk ? "主线" : "当前" }
+        return nil
+    }
+}
+
 extension EngineSnapshot.Node {
     private var privacyLabel: String? {
         guard kind == "fastway-mtls" else { return nil }
@@ -118,7 +144,17 @@ extension EngineSnapshot.Node {
     var isPrivacyMode: Bool { privacyLabel != nil }
 
     var protocolName: String {
-        let label = switch kind {
+        if kind == "fastway-mtls" {
+            if let privacyLabel { return privacyLabel }
+            guard let network else { return "Fastway mTLS" }
+            return "\(Self.label(for: network)) · mTLS"
+        }
+        let label = Self.label(for: kind)
+        return protocolVersion.map { "\(label) v\($0)" } ?? label
+    }
+
+    private static func label(for kind: String) -> String {
+        switch kind {
         case "ss": "Shadowsocks"
         case "ssr": "ShadowsocksR"
         case "trojan": "Trojan"
@@ -130,17 +166,11 @@ extension EngineSnapshot.Node {
         case "snell": "Snell"
         case "naive": "NaiveProxy"
         case "mieru": "Mieru"
-        case "trust-tunnel": "TrustTunnel"
+        case "trust-tunnel", "trusttunnel": "TrustTunnel"
         case "h2-connect": "H2 CONNECT"
-        case "fastway-mtls":
-            switch network {
-            case "h2": "H2 · mTLS"
-            case "hysteria2": "Hysteria 2 · mTLS"
-            default: privacyLabel ?? "Fastway mTLS"
-            }
+        case "tuic4": "TUIC v4"
         default: kind.uppercased()
         }
-        return protocolVersion.map { "\(label) v\($0)" } ?? label
     }
 
     var networkLabel: String? { network.map { "network: \($0)" } }

@@ -119,6 +119,7 @@ async fn socks(
     let cancel = tracked.cancelled();
     #[cfg(target_os = "linux")]
     if tracked.standby.is_none()
+        && !tracked.watch.active()
         && let Some(remote) = tracked.stream.as_ref().raw_tcp()
         && let Ok(relay) = crate::splice::Relay::new()
     {

@@ -1,0 +1,29 @@
+# Replace both URLs in a private copy. Fastway fetches them directly.
+# Both providers may see destinations. Each new TCP flow uses just one node.
+mode: rule
+mixed-port: 7890
+x-fastway-optimized: false
+x-fastway-mux: false
+x-fastway-preconnect: false
+
+proxy-providers:
+  PlanA:
+    type: http
+    url: "https://a.example.com/subscription"
+    interval: 3600
+  PlanB:
+    type: http
+    url: "https://b.example.com/subscription"
+    interval: 3600
+
+proxy-groups:
+  - name: AUTO
+    type: adaptive
+    use: [PlanA, PlanB]
+    url: "https://cp.cloudflare.com/generate_204"
+    expected-status: 204
+    interval: 120
+    tolerance: 40
+
+rules:
+  - MATCH,AUTO

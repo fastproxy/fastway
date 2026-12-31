@@ -13,10 +13,11 @@ use xray_transport::DnsResolver;
 use crate::{
     config::{CompiledProfile, Input, MAX_PROFILE, Mode, Need, Network},
     outbound::{BoxStream, Connector, Destination, MtlsFailure, PrivatePeers},
-    private_transport::Transport,
+    private_transport::{Listener, Transport},
     process::Source,
 };
 
+mod adaptive;
 mod catalog;
 mod datagrams;
 mod dial;
@@ -45,6 +46,22 @@ pub use status::{Snapshot, Versions};
 
 const ROUTE_ATTEMPTS: usize = 3;
 
+fn network_error(kind: std::io::ErrorKind) -> bool {
+    use std::io::ErrorKind::*;
+    matches!(
+        kind,
+        ConnectionRefused
+            | ConnectionReset
+            | ConnectionAborted
+            | NetworkUnreachable
+            | HostUnreachable
+            | NetworkDown
+            | TimedOut
+            | UnexpectedEof
+            | BrokenPipe
+    )
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SavedSelection {
@@ -63,7 +80,7 @@ pub struct State {
     quality: Option<quality::Window>,
     private: Option<private::Controller>,
     private_peers: PrivatePeers,
-    catalog: RwLock<Catalog>,
+    catalog: Arc<RwLock<Catalog>>,
     probes: ProbePool,
     pub stats: Arc<Stats>,
     pub mixed_port: u16,
@@ -104,6 +121,9 @@ impl State {
             {
                 Some(quality::Window::new(
                     primary.private_hysteria2()
+                        || primary
+                            .auxiliary_transport()
+                            .is_some_and(|kind| kind.listener() == Listener::Quic)
                         || primary.privacy() == Some(crate::config::PrivacyMode::Http3),
                 ))
             }
@@ -111,13 +131,17 @@ impl State {
         };
         let monitor_connections = monitor_connections && profile.profile.privacy().is_none();
         let private_peers = PrivatePeers::new(&profile.profile);
-        let private = profile.profile.paired_h2().map(|node| {
-            private::Controller::new(
-                profile.profile.quic_port(),
-                profile.profile.x_fastway_hy2_port.unwrap_or(node.port),
-                private_peers.wireguard_port(),
-            )
-        });
+        let private = profile
+            .profile
+            .paired_h2()
+            .filter(|_| !profile.uses_adaptive())
+            .map(|node| {
+                private::Controller::new(
+                    profile.profile.quic_port(),
+                    profile.profile.x_fastway_hy2_port.unwrap_or(node.port),
+                    private_peers.wireguard_port(),
+                )
+            });
         profile.bind_rules(&profile_dir, None)?;
         let sources = Sources::new(profile_dir, state_dir, &profile);
         let rule_updates = rule_updates::Updates::load(&mut profile, &sources, &egress).await?;
@@ -135,7 +159,7 @@ impl State {
             quality,
             private,
             private_peers,
-            catalog: RwLock::new(catalog),
+            catalog: Arc::new(RwLock::new(catalog)),
             probes: ProbePool::new()?,
             stats: Arc::new(Stats::new(monitor_connections)),
             mixed_port,
@@ -156,6 +180,10 @@ impl State {
         let mut profile = CompiledProfile::parse(payload)?;
         let previous = self.profile();
         let (new, old) = (&profile.profile, &previous.profile);
+        ensure!(
+            old.paired_h2().is_none() || profile.uses_adaptive() == previous.uses_adaptive(),
+            "changing single-gateway transport control requires a restart"
+        );
         ensure!(
             new.proxy_providers == old.proxy_providers
                 && new.proxies == old.proxies
@@ -259,20 +287,23 @@ impl State {
 
     pub fn restore_selections(
         &self,
-        choices: std::collections::BTreeMap<String, SavedSelection>,
+        mut choices: std::collections::BTreeMap<String, SavedSelection>,
     ) -> Result<()> {
         ensure!((1..=64).contains(&choices.len()), "invalid selection count");
         let mut catalog = self.catalog.write().unwrap();
-        for (group, choice) in &choices {
-            let identity = catalog
+        for (group, choice) in &mut choices {
+            let matched = catalog
                 .groups
                 .get(group)
-                .and_then(|g| g.members.iter().find(|m| m.label == choice.name))
-                .and_then(|member| catalog.pin_identity(group, member));
-            ensure!(
-                identity.as_deref() == Some(choice.identity.as_str()),
-                "saved node changed"
-            );
+                .and_then(|g| {
+                    g.members.iter().find(|member| {
+                        member.matches_saved_name(&choice.name)
+                            && catalog.pin_identity(group, member).as_ref()
+                                == Some(&choice.identity)
+                    })
+                })
+                .context("saved node changed")?;
+            choice.name.clone_from(&matched.label);
         }
         for (group, choice) in choices {
             catalog.select(&group, Some(&choice.name))?;
@@ -319,7 +350,7 @@ impl State {
                         .await?
                 }
             };
-            let catalog = self.catalog.read().unwrap();
+            let catalog = self.routing_catalog();
             // DNS ran outside the lock. A concurrent reload must not pair old
             // policy with new groups, or use a superseded network interface.
             if !Arc::ptr_eq(&profile, &catalog.profile)
@@ -350,6 +381,7 @@ impl State {
                 Trace {
                     network,
                     traffic: None,
+                    private_transport: None,
                     chain: vec![target.to_owned()],
                     multiplexed: false,
                     preconnected: false,
@@ -371,17 +403,27 @@ impl State {
         destination: &Destination,
         source: Option<Source>,
     ) -> Result<Dialed, DialError> {
-        let (egress, routes, race_nodes, mux, page_permit, spare, trace, selection) = self
-            .plan(
+        let (egress, routes, race_nodes, mux, page_permit, spare, trace, selection, adaptive) =
+            self.plan(
                 destination,
                 source,
                 Network::Tcp,
-                |catalog, selected, global, trace| {
+                |catalog, selected, global, mut trace| {
                     let egress = catalog.egress.clone();
                     let race_nodes = !global && catalog.can_race(selected);
                     let mut routes = ArrayVec::<Route, ROUTE_ATTEMPTS>::new();
-                    let lane = catalog.routes_for(selected, destination, &mut routes);
-                    let transport = catalog.transport(lane, destination);
+                    let (transport, adaptive) = if let Some((route, observation)) =
+                        catalog.adaptive_route(selected, destination)
+                    {
+                        if let Some(trace) = &mut trace {
+                            catalog.trace_adaptive(selected, &route, trace);
+                        }
+                        routes.push(route);
+                        (service::Transport::default(), Some(observation))
+                    } else {
+                        let lane = catalog.routes_for(selected, destination, &mut routes);
+                        (catalog.transport(lane, destination), None)
+                    };
                     let selection = match (&self.private, routes.first()) {
                         (Some(controller), Some(Route::Node(node)))
                             if matches!(node.connector, Some(Connector::FastwayMtls(_))) =>
@@ -412,6 +454,7 @@ impl State {
                         spare,
                         trace,
                         selection,
+                        adaptive,
                     )
                 },
             )
@@ -430,6 +473,8 @@ impl State {
             .map(|window| (window, Instant::now()));
         let mut attempt = quality::Attempt::default();
         let mut reused = false;
+        let mut setup_failed = false;
+        let started = adaptive.as_ref().map(|_| Instant::now());
         let result = if let Some((_, choice)) = selection
             && !choice.follows_profile()
             && let [Route::Node(node)] = routes.as_slice()
@@ -455,6 +500,22 @@ impl State {
         {
             Ok((Some(node.as_ref()), stream, mux.is_some(), None))
         } else if let [Route::Node(node)] = routes.as_slice()
+            && let Some(Connector::Auxiliary(client)) = &node.connector
+        {
+            client
+                .connect(
+                    destination,
+                    &egress.dialer,
+                    egress.resolver.as_ref(),
+                    &mut attempt.waited,
+                )
+                .await
+                .map(|(stream, _)| (Some(node.as_ref()), stream, client.kind.multiplexed(), None))
+                .map_err(|failure| {
+                    attempt.failure = Some(failure);
+                    DialError::Unavailable
+                })
+        } else if let [Route::Node(node)] = routes.as_slice()
             && let Some(Connector::Dedicated(client)) = &node.connector
         {
             client
@@ -478,11 +539,30 @@ impl State {
             )
             .await
             .map(|(picked, stream, lease)| (Some(picked), stream, false, lease))
+        } else if adaptive.is_some()
+            && let [Route::Node(node)] = routes.as_slice()
+        {
+            dial::try_dial_node(node, destination, &egress)
+                .await
+                .map(|stream| (Some(node.as_ref()), stream, false, None))
+                .map_err(|error| {
+                    setup_failed = adaptive::setup_failure(&error);
+                    DialError::Unavailable
+                })
         } else {
             dial::connect(&routes, race_nodes, mux.as_ref(), destination, &egress)
                 .await
                 .map(|(picked, stream, multiplexed)| (picked, stream, multiplexed, None))
         };
+        if let Some((observation, start)) = adaptive.as_ref().zip(started)
+            && (result.is_ok() || setup_failed || adaptive::private_failure(attempt.failure))
+        {
+            let elapsed = result.is_ok().then(|| start.elapsed());
+            self.catalog
+                .write()
+                .unwrap()
+                .record_setup(observation, elapsed);
+        }
         if let Some((controller, choice)) = selection {
             let observation = match &result {
                 Ok((_, stream, _, None)) if choice.follows_profile() => {
@@ -519,18 +599,24 @@ impl State {
             let picked = picked.map_or("DIRECT", |node| node.key.name.as_ref());
             trace.multiplexed = multiplexed || stream.private_multiplexed();
             trace.preconnected = preconnected;
-            trace.traffic = selection.and_then(|(_, choice)| choice.traffic);
+            trace.traffic = adaptive.as_ref().map(|o| o.traffic);
+            if let Some((_, choice)) = selection {
+                trace.record_private(choice);
+            }
             if standby.is_some() {
                 trace.chain[0] = picked.to_owned();
-            } else if trace.chain[0] != picked {
+            } else if adaptive.is_none() && trace.chain[0] != picked {
                 trace.chain.insert(0, picked.to_owned());
             }
             trace
         });
         Ok(Dialed {
             stream,
-            watch: selection
-                .map(|(controller, choice)| controller.watch(choice, destination))
+            watch: adaptive
+                .map(|observation| DownloadWatch::adaptive(&self.catalog, observation, destination))
+                .or_else(|| {
+                    selection.map(|(controller, choice)| controller.watch(choice, destination))
+                })
                 .unwrap_or_default(),
             standby,
             trace,

@@ -37,6 +37,25 @@ python3 -B Tests/Integration/measure_failover.py "$OLD_CORE" "$NEW_CORE" --round
 
 脚本逐行输出 JSON，包含轮次、版本、主节点状态、建连次数、响应来源、校验结果和耗时。请按主节点状态分别比较。请求失败或走错线路时，本次对照无效。只有当前版本时，可运行 `python3 -B Tests/Integration/test_failover.py -v` 检查选路行为。
 
+## 探测正常，业务连接却失败时
+
+[自适应选路测试](../Tests/Integration/measure_adaptive.py)让两条线路一直正常响应探测，主线只对实际目标的 CONNECT 断开连接。每轮轮换三组测试的顺序，同时核对响应来源和哪些节点收到了目标地址。基线版本为 `1802d998ceb1`，新版基于同一版本构建，`Core/src` 摘要为 `a98dfec065c1`，计算方法见下方命令。
+
+| 故障期间的策略 | 成功 / 失败 | 主线 / 备用线路收到的 CONNECT 数 | 成功请求耗时中位数 | 取值范围 |
+| --- | ---: | ---: | ---: | ---: |
+| 基线 `url-test` | 24 / 0 | 24 / 24 | 0.450 ms | 0.412–0.529 ms |
+| 新版 `url-test` | 24 / 0 | 24 / 24 | 0.448 ms | 0.405–0.535 ms |
+| 新版 `adaptive` | 22 / 2 | 2 / 22 | 0.332 ms | 0.300–0.388 ms |
+
+`adaptive` 前两次请求返回 502，此后 22 次只走备用线路。`url-test` 每次都向两条线路发送了目标地址，只有备用线路收到应用数据。故障前和恢复探测成功后，三组各自的 24 次请求均只走主线。全部 216 次观测的响应和路径均符合预期。耗时仅涵盖本机回环往返，无法据此推算公网速度。
+
+将 `OLD_CORE` 指向 `1802d998ceb1` 的发布版内核，`NEW_CORE` 指向新版发布内核。
+
+```sh
+(cd Core && git ls-files --cached --others --exclude-standard -- src | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256)
+python3 -B Tests/Integration/measure_adaptive.py "$OLD_CORE" "$NEW_CORE" --rounds 24
+```
+
 ## 状态轮询与测速去重
 
 [本地测试](../Tests/Integration/measure.py)生成 200 个节点、6 个策略组和 20,001 条规则。先读取完整的 `/status`，再带上相同的目录和规则版本请求 `/updates`。五次测试中，每次完整 JSON 响应体都是 **1,050,428 字节**，每次增量响应体都是 **136 字节**。数值不含 HTTP 头。目录或规则变化时，响应会变大。
@@ -148,6 +167,8 @@ python3 -B Tests/Integration/measure_gateway.py "$OLD_CORE" "$OLD_SERVER" "$NEW_
 python3 -B Tests/Integration/measure_gateway.py "$OLD_CORE" "$OLD_SERVER" "$NEW_CORE" "$NEW_SERVER" \
     --sessions 12 --rounds 8 --setups 20 --packets 100 --mib 4
 ```
+
+[私人线路并发测试](../Tests/Integration/verify_private_udp.py)在同一份配置里定义 20 条线路，主端口使用 H2 和 HTTP/1.1，辅助端口使用 14 种 TCP 传输与 4 种 QUIC 传输。逐次固定线路并保持之前的 TCP 流，再用目标端口规则分别转发 UDP。测试逐条核对双向数据，并检查 40 条活跃流的类型和节点。私人 Hysteria 2 使用单独配置。
 
 [QUIC 丢包测试](../Tests/Integration/verify_private_quic_loss.py)使用新版两端。握手后先转发全部外层数据报，再在各方向每 100 个丢 1 个、每 20 个丢 1 个。五种私人 QUIC 传输各跑三个阶段，每阶段逐条检查 128 个有独立序号的 2 KiB 应用回显、原始选路、来源和字节计数。测试端不会重发应用消息或修改宿主网络。该测试只核对周期性丢包下的交付情况，不测时延。
 

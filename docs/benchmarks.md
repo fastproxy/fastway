@@ -33,6 +33,25 @@ python3 -B Tests/Integration/measure_failover.py "$OLD_CORE" "$NEW_CORE" --round
 
 Each JSON line reports the round, version, primary condition, connection counts, winner, validity, and elapsed milliseconds. Compare valid samples for each condition separately. A failed request or unexpected path invalidates the run. With only the current binary, run `python3 -B Tests/Integration/test_failover.py -v` to check the routing behavior.
 
+## When probes pass but real connections fail
+
+The [adaptive routing test](../Tests/Integration/measure_adaptive.py) keeps both probe URLs healthy while the primary closes CONNECT for the application target. It rotates the three cases each round and checks both the reply and which peers received the target. The baseline is `1802d998ceb1`. The updated release uses the same base with `Core/src` digest `a98dfec065c1` (command below).
+
+| Policy during outage | Successful / failed | Primary / backup CONNECTs | Successful median | Range |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline `url-test` | 24 / 0 | 24 / 24 | 0.450 ms | 0.412–0.529 ms |
+| Updated `url-test` | 24 / 0 | 24 / 24 | 0.448 ms | 0.405–0.535 ms |
+| Updated `adaptive` | 22 / 2 | 2 / 22 | 0.332 ms | 0.300–0.388 ms |
+
+With `adaptive`, the first two requests returned 502. The next 22 went only to the backup. With `url-test`, both peers saw each CONNECT target, and only the backup received application data. All three cases sent 24 of 24 requests to the primary before the outage and again after a fresh successful probe. All 216 observations matched the expected paths. These timings cover a local identity round trip. They cannot predict internet speeds.
+
+Set `OLD_CORE` to the release binary from `1802d998ceb1` and `NEW_CORE` to the updated binary.
+
+```sh
+(cd Core && git ls-files --cached --others --exclude-standard -- src | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256)
+python3 -B Tests/Integration/measure_adaptive.py "$OLD_CORE" "$NEW_CORE" --rounds 24
+```
+
 ## Polling and shared probes
 
 The [local workload](../Tests/Integration/measure.py) creates 200 nodes, six groups, and 20,001 rules. It reads a complete `/status` snapshot, then calls `/updates` with the same catalog and rule revisions. Across five runs, every full JSON body measured **1,050,428 bytes** and every unchanged update measured **136 bytes**. These sizes exclude HTTP headers. An update is larger when either section changes.
@@ -136,6 +155,8 @@ python3 -B Tests/Integration/measure_gateway.py "$OLD_CORE" "$OLD_SERVER" "$NEW_
 python3 -B Tests/Integration/measure_gateway.py "$OLD_CORE" "$OLD_SERVER" "$NEW_CORE" "$NEW_SERVER" \
     --sessions 12 --rounds 8 --setups 20 --packets 100 --mib 4
 ```
+
+The [concurrent private path test](../Tests/Integration/verify_private_udp.py) configures 20 nodes together. H2 and HTTP/1.1 use the primary port. The auxiliary port handles 14 TCP and four QUIC transports. The test selects each node in turn, keeps earlier TCP streams open, then routes UDP by destination port. It checks the payloads in both directions and the node and network for all 40 active flows. Private Hysteria 2 has a separate profile.
 
 The [QUIC loss test](../Tests/Integration/verify_private_quic_loss.py) runs against the new client and server. After the handshake, the loopback fixture forwards all outer datagrams, then drops every 100th and then every 20th in each direction. For each stage and each of five private QUIC transports it checks 128 distinct 2 KiB application echoes, the original route, source and byte counts. It does not retry application messages or modify the host network. This checks delivery under periodic loss. It does not measure latency.
 

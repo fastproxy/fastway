@@ -1,6 +1,6 @@
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, RwLock, Weak},
     time::Duration,
 };
 
@@ -9,8 +9,10 @@ use tokio::time::Instant;
 
 use super::{Choice, Controller, Session};
 use crate::{
-    config::OPENAI_DOMAINS, outbound::Destination, private_transport::Transport,
-    state::public_target,
+    config::OPENAI_DOMAINS,
+    outbound::Destination,
+    private_transport::Transport,
+    state::{Catalog, adaptive::Observation, public_target},
 };
 
 const THRESHOLD: usize = 8 * 1024 * 1024;
@@ -84,11 +86,11 @@ fn web(target: &Destination) -> bool {
     matches!(target.port, 80 | 443) && target.ip.is_none() && public_target(target)
 }
 
-#[derive(Default)]
-pub(super) struct Downloads(VecDeque<(Destination, Instant)>);
+#[derive(Clone, Default)]
+pub(in crate::state) struct Downloads(VecDeque<(Destination, Instant)>);
 
 impl Downloads {
-    pub(super) fn classify(&self, target: &Destination) -> TrafficClass {
+    pub(in crate::state) fn classify(&self, target: &Destination) -> TrafficClass {
         if !web(target) {
             return TrafficClass::General;
         }
@@ -107,7 +109,11 @@ impl Downloads {
         if matches(DOWNLOAD) {
             return TrafficClass::Download;
         }
-        if self.0.iter().any(|(entry, _)| entry == target) {
+        if self
+            .0
+            .iter()
+            .any(|(entry, expires)| entry == target && *expires > Instant::now())
+        {
             TrafficClass::Learned
         } else {
             TrafficClass::General
@@ -124,7 +130,7 @@ impl Downloads {
         }
     }
 
-    fn remember(&mut self, target: Destination) {
+    pub(in crate::state) fn remember(&mut self, target: Destination) {
         let now = Instant::now();
         self.0
             .retain(|(entry, expires)| *entry != target && *expires > now);
@@ -135,9 +141,20 @@ impl Downloads {
     }
 }
 
+enum Observer {
+    Private {
+        session: Weak<Mutex<Session>>,
+        epoch: u64,
+    },
+    Adaptive {
+        catalog: Weak<RwLock<Catalog>>,
+        observation: Observation,
+        started: Option<Instant>,
+    },
+}
+
 struct Transfer {
-    session: Weak<Mutex<Session>>,
-    epoch: u64,
+    observer: Observer,
     target: Destination,
     remaining: usize,
 }
@@ -150,8 +167,10 @@ impl Controller {
         DownloadWatch(
             (choice.traffic == Some(TrafficClass::General) && web(target)).then(|| {
                 Box::new(Transfer {
-                    session: Arc::downgrade(&self.0),
-                    epoch: choice.epoch,
+                    observer: Observer::Private {
+                        session: Arc::downgrade(&self.0),
+                        epoch: choice.epoch,
+                    },
                     target: target.clone(),
                     remaining: THRESHOLD,
                 })
@@ -161,19 +180,66 @@ impl Controller {
 }
 
 impl DownloadWatch {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn active(&self) -> bool {
+        self.0.is_some()
+    }
+
+    pub(in crate::state) fn adaptive(
+        catalog: &Arc<RwLock<Catalog>>,
+        observation: Observation,
+        target: &Destination,
+    ) -> Self {
+        Self(
+            (web(target) && observation.traffic != TrafficClass::Ai).then(|| {
+                Box::new(Transfer {
+                    observer: Observer::Adaptive {
+                        catalog: Arc::downgrade(catalog),
+                        observation,
+                        started: None,
+                    },
+                    target: target.clone(),
+                    remaining: THRESHOLD,
+                })
+            }),
+        )
+    }
+
     pub(crate) fn received(&mut self, count: usize) {
         let Some(pending) = self.0.as_mut() else {
             return;
         };
+        if let Observer::Adaptive { started, .. } = &mut pending.observer {
+            started.get_or_insert_with(Instant::now);
+        }
         if count < pending.remaining {
             pending.remaining -= count;
             return;
         }
         let transfer = self.0.take().unwrap();
-        if let Some(session) = transfer.session.upgrade() {
-            let mut session = session.lock().unwrap();
-            if session.choice.epoch == transfer.epoch {
-                session.downloads.remember(transfer.target);
+        match transfer.observer {
+            Observer::Private { session, epoch } => {
+                if let Some(session) = session.upgrade() {
+                    let mut session = session.lock().unwrap();
+                    if session.choice.epoch == epoch {
+                        session.downloads.remember(transfer.target);
+                    }
+                }
+            }
+            Observer::Adaptive {
+                catalog,
+                observation,
+                started,
+            } => {
+                let elapsed = started.unwrap().elapsed();
+                if let Some(catalog) = catalog.upgrade() {
+                    catalog.write().unwrap().record_download(
+                        observation,
+                        transfer.target,
+                        elapsed,
+                        THRESHOLD,
+                    );
+                }
             }
         }
     }

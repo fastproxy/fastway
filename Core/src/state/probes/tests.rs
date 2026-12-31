@@ -5,6 +5,7 @@ use crate::{
 };
 use serde_json::Value;
 
+mod adaptive;
 mod prepare;
 
 const PROFILE: &str = r#"
@@ -408,6 +409,7 @@ async fn replacing_a_provider_with_identical_names_requires_fresh_measurements()
     let egress = Arc::new(crate::egress::configure(None).unwrap());
     let build = |previous: Option<&Catalog>| {
         let provider = ProviderData {
+            digest: [0; 32],
             skipped: 0,
             entries: inline
                 .profile

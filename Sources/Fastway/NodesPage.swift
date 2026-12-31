@@ -123,8 +123,12 @@ final class NodesPage: NSViewController, NSTableViewDataSource, NSTableViewDeleg
             }
             if changedFilter { list.resetScroll() }
             count.stringValue = group == nil ? "" : query.isEmpty ? "\(nodes.count) 个节点" : "\(rows.count) / \(nodes.count) 个节点"
-            mode.stringValue = group.map { !online ? "仅浏览" : $0.fixed != nil ? "手动固定" :
-                $0.kind == "select" ? "手动选择" : $0.kind == "fallback" ? "故障转移" : "自动选择" } ?? ""
+            mode.stringValue = group.map { online ? $0.selectionLabel : "仅浏览" } ?? ""
+            mode.textColor = online && group?.adaptiveUnavailable == true ? UIStyle.warning : UIStyle.muted
+            mode.toolTip = group?.kind == "adaptive"
+                ? "按探测和实际建连表现选择新连接的线路，视频和下载还会参考实际传输速率。暂时排除的节点可通过测速恢复。"
+                : nil
+            mode.setAccessibilityHelp(mode.toolTip)
             list.empty.isHidden = !rows.isEmpty
             if names.isEmpty {
                 list.empty.show("server.rack", "还没有节点列表", "刷新订阅后可查看节点，连接后可选择节点和测速。", pressed: onOverview)
@@ -259,18 +263,21 @@ private final class NodeCell: ListCell {
 
     func update(_ node: EngineSnapshot.Node, online: Bool, group: EngineSnapshot.Group?,
                 transport: PrivateTransports.Route?, result: AppModel.Download?, busy: Bool) {
-        let current = online && node.name == group?.current
         let fixed = online && node.name == group?.fixed
-        let website = online && group?.usesSeparateWebsite == true && node.name == group?.website
+        let excluded = online && node.excluded == true && !fixed
+        let tag = online ? group?.badge(for: node) : nil
+        let selected = tag != nil && !excluded
         let label = NodeLabel(node.name)
         region.isHidden = label.region == nil
         region.stringValue = label.region ?? ""
         name.stringValue = label.name
         name.toolTip = node.name
-        name.font = .systemFont(ofSize: 14, weight: current || website ? .semibold : .regular)
-        name.textColor = current || website ? UIStyle.green : node.available ? UIStyle.ink : UIStyle.muted
-        badge.isHidden = !current && !website
-        badge.stringValue = fixed ? "已固定" : website ? "官网" : group?.usesSeparateWebsite == true ? "主线" : "当前"
+        name.font = .systemFont(ofSize: 14, weight: selected ? .semibold : .regular)
+        name.textColor = selected ? UIStyle.green : node.available && !excluded ? UIStyle.ink : UIStyle.muted
+        badge.isHidden = tag == nil
+        badge.stringValue = tag ?? ""
+        badge.textColor = excluded ? UIStyle.warning : UIStyle.green
+        badge.toolTip = excluded ? "探测失败或连续建连失败。测速成功后会自动恢复，也可手动固定。" : nil
         kind.stringValue = transport?.label ?? node.protocolName
         network.stringValue = transport?.detail ?? node.packetLabel ?? ""
         network.isHidden = network.stringValue.isEmpty
@@ -284,13 +291,13 @@ private final class NodeCell: ListCell {
         if node.isPrivacyMode {
             download.toolTip = "固定隐私模式不参与下载对比"
         } else {
-            download.toolTip = node.kind == "fastway-mtls" ? "请在服务器页对比私人协议" : "通过该节点测试下载速率（1 MiB）"
+            download.toolTip = node.kind == "fastway-mtls" ? "仅单个已配对的 H2 网关可在服务器页对比协议" : "通过该节点测试下载速率（1 MiB）"
         }
         if let ms = node.delay {
             delay.stringValue = "\(ms) ms"
             delay.textColor = ms < 120 ? UIStyle.green : ms < 260 ? UIStyle.warning : UIStyle.danger
         } else {
-            delay.stringValue = !node.available ? "不支持" : node.tested ? "超时" : node.nodeId == nil ? "—" : "未测速"
+            delay.stringValue = !node.available ? "不支持" : node.tested ? "探测失败" : node.nodeId == nil ? "—" : "未测速"
             delay.textColor = node.tested || !node.available ? UIStyle.danger : UIStyle.muted
         }
         bars.contentTintColor = delay.textColor

@@ -32,6 +32,40 @@ struct SessionTests {
     }
 
     @Test
+    func restoringAPinAfterAnotherProviderAddsTheSameName() async throws {
+        let folder = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = ProfileStore(directory: folder.appendingPathComponent("store"))
+        let session = EngineSession(store: store, managesSystemProxy: false)
+        defer { try? session.stop() }
+        let profile = folder.appendingPathComponent("fixture.yaml")
+        try """
+        proxy-providers:
+          original: {type: file, path: first.yaml}
+          other: {type: file, path: second.yaml}
+        proxy-groups: [{name: AUTO, type: adaptive, use: [original, other]}]
+        rules: ['MATCH,AUTO']
+        """.write(to: profile, atomically: true, encoding: .utf8)
+        func write(_ filename: String, _ name: String, _ port: Int) throws {
+            try "proxies: [{name: \(name), type: http, server: 127.0.0.1, port: \(port)}]"
+                .write(to: folder.appendingPathComponent(filename), atomically: true, encoding: .utf8)
+        }
+        try write("first.yaml", "shared", 1)
+        try write("second.yaml", "other", 2)
+        try await session.importProfile(profile)
+        let (client, _) = try await session.start()
+        try await client.choose("shared", group: "AUTO")
+        let before = try await client.snapshot()
+        try await session.remember(try #require(before.defaultGroup))
+        try session.stop()
+        try write("second.yaml", "shared", 2)
+        let (_, snapshot) = try await session.start()
+        let after = try #require(snapshot.defaultGroup)
+        #expect(after.fixed == "shared [original]")
+        #expect(session.remembers(after))
+    }
+
+    @Test
     func rememberedSelectionRequiresOptInAndMatchingEndpoint() async throws {
         let folder = try makeFolder()
         defer { try? FileManager.default.removeItem(at: folder) }

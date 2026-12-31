@@ -30,6 +30,12 @@ For a full local Clash profile, disconnect and choose **导入配置**. Fastway 
 
 **App UDP** works through TUN or SOCKS5 UDP ASSOCIATE on [eligible routes](docs/guide.md#udp-forwarding). Check the UDP label in **节点**. A QUIC connection to a node alone says nothing about its ability to forward app UDP.
 
+## Multiple subscriptions and gateways
+
+Disconnect, then use **设置 → 订阅管理 → 新增订阅** to add each source with its own refresh interval. For a standard subscription profile, select **自适应** under **选路策略**. The core uses probes, actual connection setup times and observed download rates to pick one node per new connection. Failed nodes sit out until a successful probe. If all fail, automatic forwarding stops. Manual pins take precedence.
+
+Start with [two subscriptions](examples/adaptive.example.yaml) or [two private VPS gateways and two subscriptions](examples/multiple-gateways.example.yaml). Pair each gateway separately. Keep gateways and subscription nodes in separate groups and route destinations to each with rules. Different connections can use different protocols concurrently. A single connection uses one path. See [setup, probe traffic and recovery](docs/guide.md#multiple-subscriptions-and-adaptive-routing).
+
 ## Performance
 
 | Workload | Observed result | Why it changes |
@@ -72,7 +78,7 @@ The optional `x-fastway-domestic-direct: true` setting sends [listed domains](de
 ## Network security and limits
 
 - **Control the exit.** The [manual profile](examples/subscription.example.yaml) has no automatic direct route or scheduled group probes. A new subscription created in the app enables optimizations that can route selected domains directly. Review **规则** before relying on a route.
-- **Know who sees the destination.** For TCP, an automatic group can try up to three candidates. Each can learn the destination. Only the winner receives application data. Fastway does not replay requests. Pin a trusted node to keep a group on one route.
+- **Know who sees the destination.** A TCP connection through `url-test` can disclose its destination to up to three candidates. Only the winner receives application data. An `adaptive` group selects one node per attempt. Fastway does not replay requests. Pin a trusted node to keep a group on one route.
 - **Verify both peers.** The TLS transports of the private gateway require mutual TLS 1.3. The client checks the server IP against its certificate and stores private keys outside the profile. These transports accept public IPv4 destinations on TCP ports 80 and 443 and any UDP ports the operator explicitly enables. Certificate failures and authenticated CONNECT denials do not trigger [optional standby](deploy/private-proxy.en.md#time-limited-standby).
 - **Plan for tunnel interruptions.** [TUN recovery](docs/guide.md#tun-recovery) is on by default. While the core is running, Fastway waits 5, 10 and 20 seconds before successive attempts. Apps may use the underlying network while the tunnel is down. Turn off **TUN 自动恢复** to disable retries and their HTTPS checks.
 - **Keep local data private.** The mixed proxy listens on `127.0.0.1`. Other local processes can use it. The TCP control API requires a token. Never publish subscriptions, profiles, keys, caches, or raw connection logs.

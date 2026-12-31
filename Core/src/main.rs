@@ -31,7 +31,7 @@ use tokio::{
     signal::unix::{SignalKind, signal},
 };
 
-const USAGE: &str = "fastway-core --config PATH [--state-dir PATH] [--asset-dir PATH] [--proxy-port PORT] [--control-port PORT] [--control-socket PATH] [--max-connections COUNT] [--relay-buffer-kib SIZE] [--supervised | --check | --check-import [--scripted ORIGINAL] | --profile-json | --subscription-settings | --subscription-catalog [--provider NAME] | --set-subscription MINUTES [--provider NAME]]";
+const USAGE: &str = "fastway-core --config PATH [--state-dir PATH] [--asset-dir PATH] [--proxy-port PORT] [--control-port PORT] [--control-socket PATH] [--max-connections COUNT] [--relay-buffer-kib SIZE] [--supervised | --check | --check-import [--scripted ORIGINAL] | --profile-json | --subscription-settings | --subscription-catalog [--provider NAME] | --set-subscription MINUTES [--provider NAME] | --add-subscription MINUTES | --remove-subscription NAME | --set-auto-policy adaptive|url-test]";
 
 struct Options {
     config: PathBuf,
@@ -47,7 +47,7 @@ struct Options {
     check_import: bool,
     scripted: Option<PathBuf>,
     profile_json: bool,
-    subscription_interval: Option<u64>,
+    subscription_edit: Option<subscription::Edit>,
     read_subscriptions: bool,
     subscription_catalog: bool,
     provider: Option<String>,
@@ -71,7 +71,7 @@ impl Options {
             check_import: false,
             scripted: None,
             profile_json: false,
-            subscription_interval: None,
+            subscription_edit: None,
             read_subscriptions: false,
             subscription_catalog: false,
             provider: None,
@@ -120,9 +120,23 @@ impl Options {
                             .map_err(|_| anyhow::anyhow!("invalid provider name"))?,
                     )
                 }
-                "--set-subscription" => {
-                    options.subscription_interval =
-                        Some(value()?.to_str().context("invalid interval")?.parse()?)
+                "--set-subscription"
+                | "--add-subscription"
+                | "--remove-subscription"
+                | "--set-auto-policy" => {
+                    use subscription::Edit;
+                    ensure!(
+                        options.subscription_edit.is_none(),
+                        "incompatible subscription operations"
+                    );
+                    let value = value()?;
+                    let value = value.to_str().context("invalid subscription option")?;
+                    options.subscription_edit = Some(match option {
+                        "--set-auto-policy" => Edit::AutoPolicy(value.to_owned()),
+                        "--remove-subscription" => Edit::Remove(value.to_owned()),
+                        "--add-subscription" => Edit::Add(value.parse()?),
+                        _ => Edit::Set(value.parse()?),
+                    });
                 }
                 _ => bail!("unknown option. {USAGE}"),
             }
@@ -140,7 +154,7 @@ impl Options {
                 options.supervised,
                 options.read_subscriptions,
                 options.subscription_catalog,
-                options.subscription_interval.is_some()
+                options.subscription_edit.is_some()
             ]
             .into_iter()
             .filter(|b| *b)
@@ -191,8 +205,8 @@ async fn run() -> Result<()> {
     if options.read_subscriptions {
         return subscription::settings(&options.config);
     }
-    if let Some(minutes) = options.subscription_interval {
-        return subscription::edit(&options.config, minutes, options.provider.as_deref());
+    if let Some(edit) = options.subscription_edit {
+        return subscription::edit(&options.config, edit, options.provider.as_deref());
     }
     let profile = state::read_profile(&options.config)
         .await

@@ -48,6 +48,7 @@ public struct EngineSnapshot: Decodable, Sendable {
         public let name: String
         public let kind: String
         public let current: String?
+        public let bulkCurrent: String?
         public let fixed: String?
         public let fixedIdentity: String?
         public let website: String?
@@ -68,6 +69,7 @@ public struct EngineSnapshot: Decodable, Sendable {
         public let delay: UInt64?
         public let tested: Bool
         public let available: Bool
+        public let excluded: Bool?
     }
 
     public struct Provider: Decodable, Sendable {

@@ -31,6 +31,9 @@ final class SettingsPage: NSViewController, NSTextFieldDelegate {
     private let hiddenAddress = UIStyle.label(size: 13, color: UIStyle.muted)
     private let reveal = ActionButton("", symbol: "eye", style: .quiet)
     private let interval = NSTextField()
+    private let add = ActionButton("新增订阅", symbol: "plus")
+    private let remove = ActionButton("移除订阅…", symbol: "trash", style: .quiet)
+    private let cancel = ActionButton("取消", style: .quiet)
     private let save = ActionButton("保存", symbol: "checkmark", style: .primary)
     private let profile = UIStyle.label(size: 15, weight: .semibold)
     private let profileHint = UIStyle.caption()
@@ -42,11 +45,17 @@ final class SettingsPage: NSViewController, NSTextFieldDelegate {
     private let intervalValue = UIStyle.label(monospaced: true)
     private let minutesLabel = UIStyle.caption("分钟", size: 13)
     private let refresh = ActionButton("立即刷新", symbol: "arrow.clockwise")
+    private lazy var policy = UIStyle.segmented(["测速优选", "自适应"], width: 82, target: self,
+                                                action: #selector(changePolicy))
+    private lazy var policyRow = UIStyle.row([
+        label("选路策略"), policy, UIStyle.caption("自适应只拨一条线路，自动跳过故障节点。测速优选最多并发尝试 3 个节点。")
+    ], spacing: 12)
     private let speed = NSSwitch()
     private lazy var appearance = UIStyle.segmented(["跟随系统", "浅色", "深色"], width: 78,
                                                      target: self, action: #selector(changeAppearance))
     private var savedSubscription: SubscriptionSetting?
     private var savedInterval = 60
+    private var adding = false
     private var editingSave = false
     private var loadedVersion = 0
     private var validation: String?
@@ -120,6 +129,20 @@ final class SettingsPage: NSViewController, NSTextFieldDelegate {
         address.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         address.nextKeyView = interval
         interval.nextKeyView = save
+        add.pressed = { [weak self] in
+            guard let self else { return }
+            adding = true
+            update()
+            focusSubscription()
+        }
+        remove.pressed = { [weak self] in self?.confirmRemoval() }
+        cancel.pressed = { [weak self] in
+            guard let self else { return }
+            view.window?.makeFirstResponder(nil)
+            adding = false
+            loadedVersion = -1
+            update()
+        }
         save.pressed = { [weak self] in self?.saveSubscription() }
         refresh.pressed = { [weak self] in
             guard let self, let name = subscriptions.titleOfSelectedItem else { return }
@@ -131,13 +154,16 @@ final class SettingsPage: NSViewController, NSTextFieldDelegate {
         }
         UIStyle.popup(subscriptions, label: "订阅源", target: self, action: #selector(updateProvider))
         subscriptions.widthAnchor.constraint(equalToConstant: 210).isActive = true
+        policy.setAccessibilityLabel("选路策略")
+        policy.setContentHuggingPriority(.required, for: .horizontal)
+        policy.toolTip = "对全部订阅生效。自适应根据探测、建连耗时和下载速度选择新连接。全部故障时等待探测恢复。"
 
         sourceName.widthAnchor.constraint(lessThanOrEqualToConstant: 176).isActive = true
         sourceName.setContentCompressionResistancePriority(.init(490), for: .horizontal)
         let source = UIStyle.row([label("订阅源"), subscriptions, sourceName, providerDetails, NSView(), refresh], spacing: 12)
         let location = UIStyle.row([label("订阅地址"), address, hiddenAddress, reveal], spacing: 12)
         let timing = UIStyle.row([label("自动刷新"), interval, minutesLabel, intervalValue,
-                                  NSView(), issue, save], spacing: 12)
+                                  NSView(), issue, cancel, save], spacing: 12)
         source.heightAnchor.constraint(equalToConstant: 36).isActive = true
         location.heightAnchor.constraint(equalToConstant: 36).isActive = true
         timing.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
@@ -146,7 +172,30 @@ final class SettingsPage: NSViewController, NSTextFieldDelegate {
         issue.lineBreakMode = .byWordWrapping
         issue.preferredMaxLayoutWidth = 402
         issue.alignment = .right
-        return UIStyle.column([UIStyle.section("订阅管理"), source, location, timing], spacing: 15)
+        return UIStyle.column([UIStyle.section("订阅管理", actions: [remove, add]), source, location, timing, policyRow], spacing: 15)
+    }
+
+    @objc private func changePolicy() {
+        guard policy.isEnabled, let current = savedSubscription?.autoPolicy else { return }
+        let next: AutoPolicy = policy.selectedSegment == 1 ? .adaptive : .urlTest
+        if next != current { model.setAutoPolicy(next) }
+    }
+
+    private func confirmRemoval() {
+        guard let source = savedSubscription, model.canChangeProfile else { return }
+        guard confirm("移除「\(source.name)」？", action: "移除订阅",
+                      detail: "此配置将停止刷新该订阅，也不再使用它的节点。其他订阅保持不变。") else { return }
+        model.removeSubscription(provider: source.name)
+    }
+
+    private func confirm(_ message: String, action: String, detail: String) -> Bool {
+        let version = model.profileVersion
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.informativeText = detail
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: action).hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn && version == model.profileVersion && model.canChangeProfile
     }
 
     private func label(_ text: String) -> NSTextField {
@@ -164,7 +213,10 @@ final class SettingsPage: NSViewController, NSTextFieldDelegate {
 
     func focusSubscription() {
         _ = view
-        if address.isEditable { view.window?.makeFirstResponder(address) }
+        guard address.isEditable else { return }
+        revealed = true
+        updateVisibility()
+        view.window?.makeFirstResponder(address)
     }
 
     func update() {
@@ -174,16 +226,20 @@ final class SettingsPage: NSViewController, NSTextFieldDelegate {
         let names = configured + active.filter { !configured.contains($0) }
         let options = names.isEmpty ? ["新订阅"] : names
         if subscriptions.itemTitles != options {
-            let selected = subscriptions.titleOfSelectedItem
+            let previous = Set(subscriptions.itemTitles)
+            let newSource = adding && editingSave ? configured.first { !previous.contains($0) } : nil
+            let selected = newSource ?? subscriptions.titleOfSelectedItem
             subscriptions.removeAllItems()
             subscriptions.addItems(withTitles: options)
             if let selected, names.contains(selected) { subscriptions.selectItem(withTitle: selected) }
         }
-        subscriptions.isHidden = names.count <= 1
-        subscriptions.isEnabled = !model.profileBusy
+        if model.connection != .disconnected || loadedVersion != model.profileVersion { adding = false }
+        if model.connection.changing { revealed = false }
+        subscriptions.isHidden = adding || names.count <= 1
         sourceName.isHidden = !subscriptions.isHidden
-        sourceName.stringValue = usesStandby ? "备用线路" : names.first ?? "新订阅"
-        sourceName.toolTip = names.first
+        let placeholder = model.profileName == nil ? "新订阅" : "未配置"
+        sourceName.stringValue = usesStandby ? "备用线路" : (adding ? "新订阅" : names.first ?? placeholder)
+        sourceName.toolTip = sourceName.stringValue
         profile.stringValue = model.profileName ?? "尚未导入配置"
         profile.toolTip = model.profileName
         if usesStandby {
@@ -191,7 +247,13 @@ final class SettingsPage: NSViewController, NSTextFieldDelegate {
                 ? "此配置使用本机缓存。要更换订阅，请导入其他配置。"
                 : "此配置使用本机缓存。断开连接后可导入其他配置。"
         } else if model.connection == .disconnected {
-            profileHint.stringValue = model.session.requiresCleanup ? "请先恢复系统代理设置。" : "可导入 YAML 或 JSON 配置文件，或在下方填写订阅。"
+            if model.session.requiresCleanup {
+                profileHint.stringValue = "请先恢复系统代理设置。"
+            } else if model.profileName != nil && model.subscriptionSettings.first?.addGroup == nil {
+                profileHint.stringValue = "此配置需通过 YAML 指定新增订阅所属的策略组。"
+            } else {
+                profileHint.stringValue = "可导入 YAML 或 JSON 配置文件，或在下方填写订阅。"
+            }
         } else {
             profileHint.stringValue = "正在使用此配置。断开连接后可更换配置或编辑订阅。"
         }
@@ -199,29 +261,33 @@ final class SettingsPage: NSViewController, NSTextFieldDelegate {
         importer.isEnabled = model.canChangeProfile || model.importing
         speed.state = UserDefaults.standard.bool(forKey: Defaults.showMenuSpeed) ? .on : .off
         if editingSave && !model.profileBusy { editingSave = false }
-        address.isEditable = model.canChangeProfile && !usesStandby
+        let editable = model.canChangeProfile && !usesStandby && (!configured.isEmpty || model.profileName == nil)
+        address.isEditable = editable
         address.isSelectable = true
-        interval.isEditable = model.canChangeProfile && !usesStandby
+        interval.isEditable = editable
         interval.isSelectable = true
         updateProvider()
     }
 
     private func updateVisibility() {
         let locked = model.connection != .disconnected || usesStandby
-        if !locked { revealed = false }
+            || (model.profileName != nil && savedSubscription == nil && !adding)
+        add.isHidden = locked || adding || model.subscriptionSettings.first?.addGroup == nil
+        remove.isHidden = locked || adding || savedSubscription?.canRemove != true
         save.isHidden = locked
         interval.isHidden = locked
         minutesLabel.isHidden = locked
         intervalValue.isHidden = !locked
-        let canReveal = locked && savedSubscription != nil
+        let canReveal = savedSubscription != nil || !address.stringValue.isEmpty
         reveal.isHidden = !canReveal
         reveal.symbolName = revealed ? "eye.slash" : "eye"
         reveal.toolTip = revealed ? "隐藏订阅地址" : "显示订阅地址"
         reveal.setAccessibilityLabel(reveal.toolTip)
-        let masked = locked && (!revealed || !canReveal)
+        let masked = canReveal ? !revealed : locked
         address.isHidden = masked
         hiddenAddress.isHidden = !masked
-        if let url = savedSubscription.flatMap({ URL(string: $0.address) }), let host = url.host {
+        if canReveal {
+            let host = URL(string: address.stringValue)?.host ?? ""
             hiddenAddress.stringValue = "\(host)    /    ••••••••"
         } else {
             hiddenAddress.stringValue = "该配置未提供可编辑的订阅地址"
@@ -238,6 +304,7 @@ final class SettingsPage: NSViewController, NSTextFieldDelegate {
     @objc private func toggleSpeed() { onSpeedChange?(speed.state == .on) }
 
     func controlTextDidChange(_ notification: Notification) {
+        if notification.object as? NSTextField === address { revealed = true }
         validation = nil
         updateSave()
     }
@@ -263,10 +330,22 @@ final class SettingsPage: NSViewController, NSTextFieldDelegate {
             updateSave()
             return
         }
+        guard !model.subscriptionSettings.contains(where: { $0.name != savedSubscription?.name && $0.address == url }) else {
+            validation = "该订阅地址已存在。"
+            updateSave()
+            return
+        }
+        if let source = savedSubscription, source.address != url, model.session.hasRememberedSelections {
+            guard confirm("更换「\(source.name)」的订阅地址？", action: "更换地址",
+                          detail: "更换地址会清除所有策略组的固定记录。新增订阅可以保留这些记录。") else { return }
+        }
         validation = nil
         editingSave = true
-        model.setSubscription(address: url == savedSubscription?.address ? nil : url,
-                              minutes: minutes, provider: savedSubscription?.name)
+        if let source = savedSubscription {
+            model.setSubscription(address: url == source.address ? nil : url, minutes: minutes, provider: source.name)
+        } else {
+            model.addSubscription(address: url, minutes: minutes)
+        }
     }
 
     private func updateSave() {
@@ -276,12 +355,21 @@ final class SettingsPage: NSViewController, NSTextFieldDelegate {
             || Int(minutes) != savedInterval
         let empty = url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let problem = empty && savedSubscription != nil ? "订阅地址不能为空，原订阅仍保留。" : validation
-        save.isEnabled = model.canChangeProfile && !usesStandby && changed && !empty
-        save.title = editingSave && model.profileBusy ? "保存中…" : "保存"
-        let unsaved = model.connection == .disconnected && changed
+        save.isEnabled = address.isEditable && changed && !empty
+        save.title = editingSave && model.profileBusy ? "保存中…" : (adding ? "添加" : "保存")
+        let unsaved = model.connection == .disconnected && (adding || changed)
+        policyRow.isHidden = savedSubscription?.autoPolicy == nil || usesStandby
+        policy.isEnabled = model.canChangeProfile && !unsaved
+        if !model.profileBusy { policy.selectedSegment = savedSubscription?.autoPolicy == .adaptive ? 1 : 0 }
+        subscriptions.isEnabled = !model.profileBusy && !unsaved
+        add.isEnabled = model.canChangeProfile && !unsaved
+        remove.isEnabled = model.canChangeProfile && !unsaved && !model.session.hasRememberedSelections
+        remove.toolTip = model.session.hasRememberedSelections ? "请先在节点页清除固定记录" : "移除当前订阅"
+        cancel.isHidden = !unsaved
+        cancel.isEnabled = model.canChangeProfile
         refresh.isEnabled = !unsaved && model.canRefresh(provider: subscriptions.titleOfSelectedItem)
         refresh.toolTip = unsaved ? "请先保存订阅更改" : "刷新当前订阅"
-        issue.stringValue = problem ?? model.message ?? ""
+        issue.stringValue = problem ?? (unsaved && model.isSuccessMessage ? "" : model.message ?? "")
         if problem != nil { issue.textColor = UIStyle.danger }
         else if model.isSuccessMessage { issue.textColor = UIStyle.green }
         else { issue.textColor = UIStyle.warning }
@@ -291,7 +379,7 @@ final class SettingsPage: NSViewController, NSTextFieldDelegate {
 
     private func updateProviderFields() {
         let name = subscriptions.titleOfSelectedItem
-        let selected = model.subscriptionSettings.first { $0.name == name }
+        let selected = adding ? nil : model.subscriptionSettings.first { $0.name == name }
         guard selected != savedSubscription || loadedVersion != model.profileVersion else { return }
         loadedVersion = model.profileVersion
         revealed = false
@@ -313,7 +401,12 @@ final class SettingsPage: NSViewController, NSTextFieldDelegate {
         intervalValue.stringValue = provider.map { "每 \($0.refreshSeconds / 60) 分钟" } ?? "—"
         refresh.title = busy ? "刷新中…" : "立即刷新"
         refresh.symbolName = busy ? "hourglass" : "arrow.clockwise"
-        refresh.isHidden = usesStandby
+        refresh.isHidden = usesStandby || adding
+        if adding, let group = model.subscriptionSettings.first?.addGroup {
+            providerDetails.stringValue = "将加入策略组「\(group)」，保留原有订阅"
+            providerDetails.toolTip = providerDetails.stringValue
+            return
+        }
         if let until = model.catalog?.standbyUntil {
             let date = Date(timeIntervalSince1970: Double(until))
             providerDetails.stringValue = "截止 " + date.formatted(date: .numeric, time: .shortened)

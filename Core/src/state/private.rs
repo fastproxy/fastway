@@ -15,7 +15,7 @@ use crate::{
 
 pub(super) mod benchmark;
 mod ranking;
-mod traffic;
+pub(super) mod traffic;
 use ranking::{Comparison, Objective};
 pub(crate) use traffic::DownloadWatch;
 pub(super) use traffic::TrafficClass;

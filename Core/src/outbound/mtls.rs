@@ -8,7 +8,7 @@ mod multi_quic;
 mod multi_tcp;
 mod peers;
 mod wireguard;
-pub(crate) use peers::PrivatePeers;
+pub(crate) use peers::{Peer, PrivatePeers};
 pub(super) mod multiplex;
 mod pacing;
 

@@ -1,0 +1,47 @@
+# Pair both gateways first. Replace the IPs, primary ports and subscription
+# URLs in a private copy. Keys stay outside this file.
+mode: rule
+mixed-port: 7890
+x-fastway-optimized: false
+x-fastway-mux: false
+x-fastway-preconnect: false
+
+proxies:
+  - {name: VPS-A, type: fastway-mtls, network: h2, server: 192.0.2.10, port: 443}
+  - {name: VPS-B, type: fastway-mtls, network: h2, server: 192.0.2.20, port: 443}
+  # To include a paired H3 listener on VPS-B, enable it on the gateway first,
+  # then uncomment this node and add VPS-B-H3 to Private below.
+  # - {name: VPS-B-H3, type: fastway-mtls, network: h3, server: 192.0.2.20, port: 443, x-fastway-transport-port: 8443}
+
+proxy-providers:
+  PlanA:
+    type: http
+    url: "https://a.example.com/subscription"
+    interval: 3600
+  PlanB:
+    type: http
+    url: "https://b.example.com/subscription"
+    interval: 3600
+
+proxy-groups:
+  - name: Private
+    type: adaptive
+    proxies: [VPS-A, VPS-B]
+    url: "https://cp.cloudflare.com/generate_204"
+    expected-status: 204
+    interval: 60
+    tolerance: 40
+  - name: Public
+    type: adaptive
+    use: [PlanA, PlanB]
+    url: "https://cp.cloudflare.com/generate_204"
+    expected-status: 204
+    interval: 300
+    tolerance: 40
+    empty-fallback: REJECT
+
+rules:
+  # Replace these examples only with destinations you intend to share.
+  - DOMAIN-SUFFIX,work-b.example.com,VPS-B
+  - DOMAIN-SUFFIX,downloads.example.com,Public
+  - MATCH,Private

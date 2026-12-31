@@ -39,11 +39,21 @@ struct FlowInfo {
 pub struct Trace {
     pub(super) network: crate::config::Network,
     pub(super) traffic: Option<super::private::TrafficClass>,
+    pub(super) private_transport: Option<crate::private_transport::Transport>,
     pub(super) chain: Vec<String>,
     pub(super) multiplexed: bool,
     pub(super) preconnected: bool,
     pub(super) rule: String,
     pub(super) payload: String,
+}
+
+impl Trace {
+    pub(super) fn record_private(&mut self, choice: super::private::Choice) {
+        if let Some(traffic) = choice.traffic {
+            self.traffic = Some(traffic);
+            self.private_transport = Some(choice.transport);
+        }
+    }
 }
 
 pub struct Dialed {
@@ -125,8 +135,10 @@ impl Stats {
                     "rule": info.trace.rule,
                     "rulePayload": info.trace.payload,
                 });
+                if let Some(transport) = info.trace.private_transport {
+                    record["metadata"]["privateTransport"] = transport.id().into();
+                }
                 if let Some(class) = info.trace.traffic {
-                    record["metadata"]["privateTransport"] = class.transport().id().into();
                     record["metadata"]["trafficClass"] = serde_json::json!(class);
                 }
                 record

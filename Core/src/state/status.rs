@@ -45,6 +45,8 @@ pub struct GroupStatus {
     name: String,
     kind: String,
     current: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bulk_current: Option<String>,
     fixed: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     fixed_identity: Option<String>,
@@ -70,6 +72,8 @@ pub struct NodeStatus {
     delay: Option<u64>,
     tested: bool,
     available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    excluded: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -85,7 +89,7 @@ pub struct ProviderStatus {
 
 impl State {
     pub fn group_info(&self, name: &str) -> Option<serde_json::Value> {
-        let catalog = self.catalog.read().unwrap();
+        let catalog = self.routing_catalog();
         let group = catalog
             .profile
             .groups
@@ -126,7 +130,7 @@ impl State {
     }
 
     pub fn snapshot(&self, versions: Versions) -> Snapshot {
-        let mut catalog = self.catalog.read().unwrap();
+        let mut catalog = self.routing_catalog();
         if catalog.mux_retired()
             || self
                 .private
@@ -231,6 +235,7 @@ impl Catalog {
                             delay: history.and_then(|h| h.latest()),
                             tested: history.is_some(),
                             available: m.available,
+                            excluded: selection.adaptive.as_ref().map(|pool| pool.excluded(m)),
                         }
                     })
                     .collect();
@@ -239,6 +244,9 @@ impl Catalog {
                     name: name.clone(),
                     kind: group.config.kind.clone(),
                     current: self.current(name).map(str::to_owned),
+                    bulk_current: selection
+                        .bulk_index()
+                        .map(|i| selection.members[i].label.clone()),
                     fixed: selection.fixed_label().map(str::to_owned),
                     fixed_identity: self.fixed_identity(name),
                     website: service.and_then(|(website, _)| website.map(str::to_owned)),

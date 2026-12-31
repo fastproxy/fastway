@@ -61,7 +61,7 @@ extension EngineSnapshot {
     }
 
     var hasPrivateServer: Bool {
-        quality != nil && providers.isEmpty && groups.contains { group in
+        quality != nil && providers.isEmpty && !groups.contains { $0.kind == "adaptive" } && groups.contains { group in
             group.nodes.contains { $0.kind == "fastway-mtls" && $0.network == "h2" }
         }
     }

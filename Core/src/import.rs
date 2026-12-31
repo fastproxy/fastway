@@ -133,7 +133,22 @@ fn explain(error: &anyhow::Error) -> String {
             "unknown route target" | "invalid route target" => {
                 "规则或策略组引用了未知目标，请核对节点和组名。"
             }
-            "unsupported group type" => "策略组仅支持 select、url-test 和 fallback。",
+            "unsupported group type" => "策略组仅支持 select、url-test、fallback 和 adaptive。",
+            "adaptive groups cannot be nested" => {
+                "自适应策略组不能嵌套，也不能用作其他组的备用策略。"
+            }
+            "adaptive groups require leaf nodes and only allow REJECT as an empty fallback" => {
+                "自适应组只能包含节点和订阅源。空组回退仅支持 REJECT。"
+            }
+            "adaptive groups cannot mix private and public nodes" => {
+                "请把私人网关与普通节点或订阅分到不同的自适应组，再用规则分流。"
+            }
+            "adaptive groups cannot use private single-gateway policies" => {
+                "自适应组与单网关专用策略不兼容。请检查隐私模式、私人 Hysteria 2、备用线路和监听端口。"
+            }
+            "x-fastway-transport-port requires a distinct auxiliary listener on a paired gateway" => {
+                "辅助传输需要已配对的私人网关。请将 x-fastway-transport-port 设为与主端口不同的监听端口。"
+            }
             "duplicate node name" | "duplicate group name" => {
                 "节点或策略组重名，请先改成不同的名称。"
             }
@@ -198,7 +213,12 @@ async fn inspect(
             .warnings
             .push("当前为全局直连模式，流量不会经过隐私网关。".into());
     }
-    if original.is_some() || privacy {
+    if profile.uses_adaptive() {
+        report.warnings.push(
+            "自适应组会根据探测、建连耗时和下载速度为新连接选路。同组节点可能收到目标地址。自动选路时全部失效将停止转发，直到探测恢复。".into(),
+        );
+    }
+    if original.is_some() || privacy || profile.uses_adaptive() {
         let direct = profile
             .rules
             .iter()

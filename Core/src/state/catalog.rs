@@ -1,5 +1,6 @@
 use super::{
     ROUTE_ATTEMPTS, Route,
+    adaptive::{Expirations, Pool},
     prepare::Slots,
     private::Choice,
     probes::{ProbeHistory, ProbeIndex, ProbeKey, ProbeSpec},
@@ -46,6 +47,24 @@ pub(super) struct Entry {
 
 impl Entry {
     pub fn new(node: &Node, provider: Option<Arc<str>>) -> Arc<Self> {
+        let mut entry = Self::from_node(node, provider);
+        if (entry.udp && !node.uses_local_identity())
+            || (entry.connector.is_some() && MuxConnector::eligible(node))
+        {
+            entry.source = Some(Box::new(node.clone()));
+        }
+        Arc::new(entry)
+    }
+
+    pub(super) fn subscription(node: Node, provider: Arc<str>) -> Arc<Self> {
+        let mut entry = Self::from_node(&node, Some(provider));
+        if entry.connector.is_some() {
+            entry.source = Some(Box::new(node));
+        }
+        Arc::new(entry)
+    }
+
+    fn from_node(node: &Node, provider: Option<Arc<str>>) -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         const NETWORKS: &[&str] = &[
             "h2",
@@ -109,7 +128,10 @@ impl Entry {
             ),
         )
         .expect("transport settings serialize to a digest");
-        Arc::new(Self {
+        if let Some(port) = node.x_fastway_transport_port {
+            transport.update(port.to_be_bytes());
+        }
+        Self {
             udp,
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             key: NodeKey {
@@ -126,15 +148,16 @@ impl Entry {
                 if node.kind == "mieru" && configured.eq_ignore_ascii_case("tcp") {
                     return Some("tcp");
                 }
+                if let Some(kind) = node.auxiliary_transport() {
+                    return Some(kind.id());
+                }
                 NETWORKS.iter().copied().find(|&name| name == configured)
             }),
             endpoint: (host, node.port),
             transport_identity: transport.finalize().into(),
-            source: ((udp && !node.uses_local_identity())
-                || (connector.is_some() && MuxConnector::eligible(node)))
-            .then(|| Box::new(node.clone())),
+            source: None,
             connector,
-        })
+        }
     }
 }
 
@@ -160,8 +183,29 @@ pub(super) struct Member {
     pub probe: Option<ProbeKey>,
 }
 
+impl Member {
+    pub(super) fn matches_saved_name(&self, saved: &str) -> bool {
+        if self.label == saved {
+            return true;
+        }
+        let Target::Node(key) = &self.target else {
+            return false;
+        };
+        let Some(provider) = &key.provider else {
+            return false;
+        };
+        saved == &*key.name
+            || saved
+                .strip_prefix(&*key.name)
+                .and_then(|s| s.strip_prefix(" ["))
+                .and_then(|s| s.strip_suffix(']'))
+                == Some(provider.as_ref())
+    }
+}
+
 pub(super) struct GroupState {
-    index: usize,
+    pub index: usize,
+    pub adaptive: Option<Box<Pool>>,
     pub members: Vec<Member>,
     pub fixed: Option<usize>,
     pub binding: Option<String>,
@@ -171,6 +215,17 @@ pub(super) struct GroupState {
 }
 
 impl GroupState {
+    pub fn primary_index(&self) -> Option<usize> {
+        self.candidates.first().copied()
+    }
+
+    pub fn bulk_index(&self) -> Option<usize> {
+        let pool = self.adaptive.as_ref()?;
+        self.fixed
+            .or_else(|| pool.bulk_winner())
+            .or_else(|| self.primary_index())
+    }
+
     pub fn current(&self) -> Option<&str> {
         self.candidates
             .first()
@@ -214,6 +269,7 @@ pub(super) struct Catalog {
     pub providers: BTreeMap<String, Arc<ProviderData>>,
     pub nodes: HashMap<NodeKey, Arc<Entry>>,
     pub groups: HashMap<String, GroupState>,
+    pub expirations: Expirations,
     // A bare name must be unambiguous. "use" always resolves through the
     // actual provider, even when the same label occurs in other providers.
     names: HashMap<String, Option<Target>>,
@@ -327,6 +383,7 @@ impl Catalog {
             nodes,
             names,
             groups: HashMap::new(),
+            expirations: Expirations::default(),
             history: HashMap::new(),
             service: None,
             private_spares: Slots::default(),
@@ -376,7 +433,16 @@ impl Catalog {
                 }
             }
         }
-        for idx in 0..profile.groups.len() {
+        for (idx, group) in profile.groups.iter().enumerate() {
+            if group.config.kind == "adaptive" {
+                let name = &group.config.name;
+                let old = previous
+                    .and_then(|c| c.groups.get(name))
+                    .and_then(|g| g.adaptive.as_deref());
+                let pool = Pool::new(&catalog, &catalog.groups[name].members, old);
+                catalog.expirations.extend(pool.expirations(idx));
+                catalog.groups.get_mut(name).unwrap().adaptive = Some(Box::new(pool));
+            }
             catalog.update_ranking(idx);
         }
         Ok(catalog)
@@ -409,7 +475,10 @@ impl Catalog {
                 .is_some_and(|entry| entry.connector.is_some()),
             Target::Named(name) => {
                 crate::config::builtin(name)
-                    || self.groups.get(name).is_some_and(|g| g.primary().is_some())
+                    || self.groups.get(name).is_some_and(|g| {
+                        g.primary().is_some()
+                            || g.adaptive.is_some() && g.members.iter().any(|m| m.available)
+                    })
             }
         }
     }
@@ -449,6 +518,19 @@ impl Catalog {
         }
         let mut seen = HashSet::new();
         targets.retain(|target| group.includes(target.name()) && seen.insert(target.clone()));
+        if config.kind == "adaptive" {
+            let mut private = None;
+            for target in &targets {
+                let Target::Node(key) = target else {
+                    anyhow::bail!("adaptive groups require leaf nodes");
+                };
+                let local = key.provider.is_none() && self.nodes[key].kind == "fastway-mtls";
+                ensure!(
+                    *private.get_or_insert(local) == local,
+                    "adaptive groups cannot mix private and public nodes"
+                );
+            }
+        }
         let mut counts = HashMap::new();
         for target in &targets {
             *counts.entry(target.name()).or_insert(0) += 1;
@@ -515,6 +597,7 @@ impl Catalog {
         }
         Ok(GroupState {
             index: idx,
+            adaptive: None,
             automatic_leaf_group: config.kind == "url-test"
                 && members.iter().any(|m| m.available)
                 && members.iter().all(|m| matches!(m.target, Target::Node(_))),
@@ -630,6 +713,11 @@ impl Catalog {
             group.candidates.push(i);
             return current != Some(i);
         }
+        if let Some(pool) = &group.adaptive {
+            let winner = pool.primary(current, &group.members, config.tolerance.unwrap_or(40));
+            group.candidates.extend(winner);
+            return current != winner;
+        }
         let quality = |member: &Member| {
             member
                 .probe
@@ -664,7 +752,7 @@ impl Catalog {
             && let Some(i) = current
             && let Some(delay) = quality(&group.members[i]).flatten()
             && let Some(&(first, _)) = best.first()
-            && delay <= first.saturating_add(config.tolerance)
+            && delay <= first.saturating_add(config.tolerance.unwrap_or_default())
         {
             group.candidates.push(i);
         }
@@ -755,6 +843,10 @@ impl Catalog {
         }
         if group.fixed.is_some() || self.private_pin.is_some() {
             return Some(Route::Reject);
+        }
+        if let Some(pool) = &group.adaptive {
+            let index = pool.udp_winner()?;
+            return self.packet_target(&group.members[index].target, wireguard, resolved);
         }
         let kind = &config.kind;
         if kind == "select" {

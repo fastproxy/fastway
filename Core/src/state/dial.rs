@@ -1,7 +1,7 @@
 use super::{DialError, Entry, ROUTE_ATTEMPTS, Route};
 use crate::{
     egress::Egress,
-    outbound::{BoxStream, Destination, MuxConnector, direct},
+    outbound::{BoxStream, Connector, Destination, MtlsFailure, MuxConnector, direct},
 };
 use arrayvec::ArrayVec;
 use futures_util::{StreamExt, stream::FuturesUnordered};
@@ -15,14 +15,26 @@ pub(super) async fn dial_node(
     destination: &Destination,
     egress: &Egress,
 ) -> Option<BoxStream> {
-    let connector = node.connector.as_ref()?;
+    try_dial_node(node, destination, egress).await.ok()
+}
+
+pub(super) async fn try_dial_node(
+    node: &Entry,
+    destination: &Destination,
+    egress: &Egress,
+) -> anyhow::Result<BoxStream> {
+    let connector = node.connector.as_ref().ok_or(DialError::Unavailable)?;
     timeout(
         Duration::from_secs(6),
         connector.connect(destination, &egress.dialer, egress.resolver.as_ref()),
     )
-    .await
-    .ok()?
-    .ok()
+    .await?
+}
+
+fn has_private_gateway(routes: &[Route]) -> bool {
+    routes
+        .iter()
+        .any(|route| matches!(route, Route::Node(node) if node.kind == "fastway-mtls"))
 }
 
 pub(super) async fn connect<'a>(
@@ -32,7 +44,7 @@ pub(super) async fn connect<'a>(
     destination: &Destination,
     egress: &Egress,
 ) -> Result<(Option<&'a Entry>, BoxStream, bool), DialError> {
-    if race_nodes {
+    if race_nodes && !has_private_gateway(routes) {
         return race(routes, mux, destination, egress).await;
     }
     for route in routes {
@@ -44,11 +56,22 @@ pub(super) async fn connect<'a>(
                     .map_err(|_| DialError::Unavailable);
             }
             Route::Reject => return Err(DialError::Denied),
-            Route::Node(node) => {
-                if let Some(stream) = dial_node(node, destination, egress).await {
-                    return Ok((Some(node), stream, false));
+            Route::Node(node) => match try_dial_node(node, destination, egress).await {
+                Ok(stream) => {
+                    let multiplexed = matches!(&node.connector, Some(Connector::Auxiliary(peer)) if peer.kind.multiplexed());
+                    return Ok((Some(node), stream, multiplexed));
                 }
-            }
+                Err(error) if node.kind == "fastway-mtls" => {
+                    if !matches!(&node.connector, Some(Connector::FastwayMtls(_)))
+                        || !error
+                            .downcast_ref::<MtlsFailure>()
+                            .is_some_and(|reason| reason.unreachable())
+                    {
+                        return Err(DialError::Unavailable);
+                    }
+                }
+                Err(_) => {}
+            },
         }
     }
     Err(DialError::Unavailable)

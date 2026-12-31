@@ -9,6 +9,8 @@ use fancy_regex::Regex;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use url::Url;
 
+use crate::private_transport::{Listener, Transport};
+
 mod rules;
 pub(crate) use rules::{Input, Need, Network, Rule, RuleSets};
 
@@ -116,6 +118,10 @@ fn node_number<'de, D: serde::Deserializer<'de>>(de: D) -> Result<u16, D::Error>
     }
 }
 
+fn transport_port<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<u16>, D::Error> {
+    node_number(de).map(Some)
+}
+
 fn string_list<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Vec<String>>, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
@@ -152,6 +158,8 @@ pub struct Node {
     pub server: String,
     #[serde(deserialize_with = "node_number")]
     pub port: u16,
+    #[serde(default, deserialize_with = "transport_port")]
+    pub x_fastway_transport_port: Option<u16>,
     pub uuid: Option<String>,
     #[serde(alias = "user")]
     pub username: Option<String>,
@@ -322,6 +330,24 @@ impl Node {
         self.kind == "fastway-mtls"
     }
 
+    pub(crate) fn auxiliary_transport(&self) -> Option<Transport> {
+        if !self.uses_local_identity() {
+            return None;
+        }
+        Transport::parse(self.network.as_deref()?)
+            .filter(|kind| matches!(kind.listener(), Listener::Tcp | Listener::Quic))
+    }
+
+    pub(crate) fn validate_transport_port(&self) -> Result<()> {
+        match (self.auxiliary_transport(), self.x_fastway_transport_port) {
+            (None, None) => Ok(()),
+            (Some(_), Some(port)) if self.port != 0 && port != 0 && port != self.port => Ok(()),
+            _ => bail!(
+                "x-fastway-transport-port requires a distinct auxiliary listener on a paired gateway"
+            ),
+        }
+    }
+
     pub fn private_hysteria2(&self) -> bool {
         self.uses_local_identity() && self.network.as_deref() == Some("hysteria2")
     }
@@ -407,8 +433,7 @@ pub struct GroupConfig {
     pub expected_status: Option<u16>,
     #[serde(default)]
     pub disable_udp: bool,
-    #[serde(default)]
-    pub tolerance: u64,
+    pub tolerance: Option<u64>,
     #[serde(skip)]
     pub service_checks: bool,
 }
@@ -555,7 +580,7 @@ impl Profile {
         if implicit_rules
             && let [auto] = self.proxy_groups.as_slice()
             && auto.name == "AUTO"
-            && auto.kind == "url-test"
+            && matches!(auto.kind.as_str(), "url-test" | "adaptive")
             && auto.proxies.is_empty()
             && !auto.providers.is_empty()
             && auto.empty_fallback.is_none()
@@ -574,11 +599,9 @@ impl Profile {
                     .map(|domain| format!("DOMAIN-SUFFIX,{domain},{OPENAI_GROUP}")),
             );
         }
-        if let Some(group) = self
-            .proxy_groups
-            .iter_mut()
-            .find(|group| group.name == OPENAI_GROUP && group.kind == "url-test")
-            && matches!(group.expected_status, None | Some(204))
+        if let Some(group) = self.proxy_groups.iter_mut().find(|group| {
+            group.name == OPENAI_GROUP && matches!(group.kind.as_str(), "url-test" | "adaptive")
+        }) && matches!(group.expected_status, None | Some(204))
             && matches!(
                 group.url.as_deref(),
                 None | Some(
@@ -588,7 +611,7 @@ impl Profile {
         {
             group.url = Some("https://chatgpt.com/robots.txt".into());
             group.expected_status = Some(200);
-            group.service_checks = true;
+            group.service_checks = group.kind == "url-test";
         }
         let index = self.rules.len() - 1;
         if !self.x_fastway_domestic_direct
@@ -618,7 +641,10 @@ pub struct Group {
 impl Group {
     fn compile(config: GroupConfig) -> Result<Self> {
         ensure!(
-            matches!(config.kind.as_str(), "select" | "url-test" | "fallback"),
+            matches!(
+                config.kind.as_str(),
+                "select" | "url-test" | "fallback" | "adaptive"
+            ),
             "unsupported group type"
         );
         let include = config
@@ -697,6 +723,10 @@ impl Profile {
 }
 
 impl CompiledProfile {
+    pub fn uses_adaptive(&self) -> bool {
+        self.groups.iter().any(|g| g.config.kind == "adaptive")
+    }
+
     pub fn parse(data: &[u8]) -> Result<Self> {
         let mut profile: Profile = parse_yaml(data)?;
         ensure!(
@@ -729,6 +759,11 @@ impl CompiledProfile {
             );
         }
         for node in &mut profile.proxies {
+            node.validate_transport_port()?;
+            ensure!(
+                node.x_fastway_transport_port.is_none() || profile.x_fastway_standby.is_none(),
+                "auxiliary paths cannot use standby"
+            );
             if node.uses_local_identity() {
                 match node.network.as_deref() {
                     Some("privacy-wg") => node.network = Some(PrivacyMode::WG_NETWORK.into()),
@@ -820,7 +855,7 @@ impl CompiledProfile {
                 interval: None,
                 expected_status: None,
                 disable_udp: false,
-                tolerance: 0,
+                tolerance: None,
                 service_checks: false,
             });
         }
@@ -903,6 +938,7 @@ impl CompiledProfile {
                 "unknown route target"
             );
         }
+        validate_adaptive(&profile, &groups, single_path)?;
         let group_order = group_order(&groups)?;
         Ok(Self {
             profile,
@@ -924,6 +960,66 @@ pub fn validate_name(name: &str) -> Result<()> {
         !name.trim().is_empty() && name != "GLOBAL" && !builtin(name),
         "reserved or empty route name"
     );
+    Ok(())
+}
+
+fn validate_adaptive(profile: &Profile, groups: &[Group], single_path: bool) -> Result<()> {
+    let adaptive: HashSet<_> = groups
+        .iter()
+        .filter(|g| g.config.kind == "adaptive")
+        .map(|g| g.config.name.as_str())
+        .collect();
+    if adaptive.is_empty() {
+        return Ok(());
+    }
+    ensure!(
+        !single_path
+            && profile.x_fastway_standby.is_none()
+            && profile.x_fastway_multi_port.is_none()
+            && profile.x_fastway_quic_port.is_none()
+            && profile.x_fastway_hy2_port.is_none()
+            && profile.x_fastway_wireguard_port.is_none(),
+        "adaptive groups cannot use private single-gateway policies"
+    );
+    let names: HashSet<_> = groups.iter().map(|g| g.config.name.as_str()).collect();
+    let private: HashSet<_> = profile
+        .proxies
+        .iter()
+        .filter(|node| node.uses_local_identity())
+        .map(|node| node.name.as_str())
+        .collect();
+    for group in groups {
+        let config = &group.config;
+        ensure!(
+            !group_targets(group).any(|target| adaptive.contains(target.as_str())),
+            "adaptive groups cannot be nested"
+        );
+        if config.kind != "adaptive" {
+            continue;
+        }
+        ensure!(
+            matches!(config.empty_fallback.as_deref(), None | Some("REJECT"))
+                && config
+                    .proxies
+                    .iter()
+                    .all(|target| !builtin(target) && !names.contains(target.as_str())),
+            "adaptive groups require leaf nodes and only allow REJECT as an empty fallback"
+        );
+        if config
+            .proxies
+            .iter()
+            .any(|target| private.contains(target.as_str()))
+        {
+            ensure!(
+                config.providers.is_empty()
+                    && config
+                        .proxies
+                        .iter()
+                        .all(|target| private.contains(target.as_str())),
+                "adaptive groups cannot mix private and public nodes"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -1070,6 +1166,106 @@ mod tests {
 
     const PRIVATE: &str =
         "proxies: [{name: Private, type: fastway-mtls, server: 127.0.0.1, port: 443}]";
+
+    #[test]
+    fn auxiliary_ports_only_apply_to_local_tcp_and_quic_listener_paths() {
+        let parse = |network: &str, port: &str| {
+            let node =
+                PRIVATE.replace("port: 443", &format!("port: 443, network: {network}{port}"));
+            CompiledProfile::parse(node.as_bytes())
+        };
+        let valid = ", x-fastway-transport-port: 9443";
+        for &kind in Transport::ALL {
+            let allowed = matches!(kind.listener(), Listener::Tcp | Listener::Quic);
+            assert_eq!(parse(kind.id(), valid).is_ok(), allowed, "{kind:?}");
+            if allowed {
+                for port in [
+                    "",
+                    ", x-fastway-transport-port: 0",
+                    ", x-fastway-transport-port: 443",
+                ] {
+                    assert!(parse(kind.id(), port).is_err());
+                }
+            }
+        }
+        for reserved in [
+            "tcp",
+            "raw",
+            "privacy-h3",
+            "privacy-wg",
+            "fwp-h3",
+            "fwp-wg",
+            "unknown",
+        ] {
+            assert!(parse(reserved, valid).is_err());
+        }
+        let path = PRIVATE.replace("port: 443", &format!("port: 443, network: h3{valid}"));
+        let digest = "b".repeat(64);
+        let standby = format!(
+            "x-fastway-standby: {{cache: {digest}, sha256: {digest}, until: 123, indices: [0]}}"
+        );
+        for invalid in [
+            path.replace("fastway-mtls", "http"),
+            path.replace("9443", "65536"),
+            path.replace("9443", "null"),
+            format!("{path}\n{standby}"),
+            format!("{path}\nx-fastway-multi-port: 8443"),
+        ] {
+            assert!(
+                CompiledProfile::parse(invalid.as_bytes()).is_err(),
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn adaptive_groups_require_leaf_nodes_of_one_trust_class() {
+        let source = r#"
+proxies:
+  - {name: Private, type: fastway-mtls, server: 127.0.0.1, port: 443, network: h2}
+  - {name: A, type: http, server: 127.0.0.1, port: 1}
+proxy-providers: {p: {type: file, path: nodes.yml}}
+proxy-groups:
+  - {name: Manual, type: select, proxies: [A]}
+  - {name: Smart, type: adaptive, "#;
+        let parse = |tail: &str| CompiledProfile::parse(format!("{source}{tail}").as_bytes());
+        for valid in [
+            "proxies: [Private]}",
+            "proxies: [A], use: [p], empty-fallback: REJECT}",
+        ] {
+            assert!(parse(valid).is_ok());
+        }
+        for invalid in [
+            "proxies: [A, Private]}",
+            "proxies: [Private], use: [p]}",
+            "proxies: [Private, Dynamic]}",
+            "proxies: [A, DIRECT]}",
+            "proxies: [A, REJECT]}",
+            "proxies: [Manual]}",
+            "proxies: [A], empty-fallback: DIRECT}",
+            "proxies: [A], empty-fallback: Manual}",
+            "proxies: [A]}\n  - {name: Parent, type: select, proxies: [Smart]}",
+            "proxies: [A]}\n  - {name: Parent, type: url-test, proxies: [A], empty-fallback: Smart}",
+        ] {
+            assert!(parse(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn adaptive_groups_keep_single_gateway_policies_separate() {
+        let profile =
+            format!("{PRIVATE}\nproxy-groups: [{{name: G, type: adaptive, proxies: [Private]}}]");
+        let h2 = profile.replace("port: 443", "port: 443, network: h2");
+        assert!(CompiledProfile::parse(h2.as_bytes()).is_ok());
+        for invalid in [
+            h2.replace("network: h2", "network: hysteria2"),
+            h2.replace("network: h2", "network: privacy-wg"),
+            h2.replace("network: h2", "network: privacy-h3"),
+            format!("{h2}\nx-fastway-quic-port: 9443"),
+        ] {
+            assert!(CompiledProfile::parse(invalid.as_bytes()).is_err());
+        }
+    }
 
     #[test]
     fn udp_listener_overrides_require_a_paired_gateway_and_distinct_ports() -> Result<()> {
@@ -1341,6 +1537,22 @@ rules:
             Some("https://chatgpt.com/robots.txt")
         );
         assert_eq!(target(&config, "www.baidu.com"), "REJECT");
+    }
+
+    #[test]
+    fn adaptive_subscriptions_keep_optimized_rules_without_service_racing() {
+        let config = profile(
+            "x-fastway-optimized: true\nproxy-groups: [{name: AUTO, type: adaptive, use: [p]}]",
+        );
+        assert_eq!(config.groups.len(), 2);
+        let group = &config.groups[1].config;
+        assert_eq!(group.kind, "adaptive");
+        assert_eq!(group.url.as_deref(), Some("https://chatgpt.com/robots.txt"));
+        assert_eq!(group.expected_status, Some(200));
+        assert!(!group.service_checks);
+        assert_eq!(target(&config, "api.openai.com"), OPENAI_GROUP);
+        assert_eq!(target(&config, "www.baidu.com"), "DIRECT");
+        assert_eq!(target(&config, "sample.org"), "AUTO");
     }
 
     #[test]

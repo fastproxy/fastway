@@ -142,6 +142,7 @@ pub enum Connector {
     Tuic(tuic::Client),
     PooledXray(XrayPool),
     FastwayMtls(mtls::Client),
+    Auxiliary(Box<mtls::Peer>),
     Dedicated(mtls::dedicated::Client),
     Xray(Box<TcpOutbound>),
     Mux(Arc<MuxConnector>),
@@ -206,7 +207,13 @@ impl Connector {
                 no_transport_options(node) && node.alpn.is_none(),
                 "unexpected private transport options"
             );
-            let connector = if node.privacy().is_some() || node.private_hysteria2() {
+            let connector = if let (Some(kind), Some(port)) =
+                (node.auxiliary_transport(), node.x_fastway_transport_port)
+            {
+                mtls::Peer::auxiliary(node, kind, port)
+                    .map(Box::new)
+                    .map(Self::Auxiliary)
+            } else if node.privacy().is_some() || node.private_hysteria2() {
                 mtls::dedicated::Client::load(node).map(Self::Dedicated)
             } else {
                 mtls::Client::load(node).map(Self::FastwayMtls)
@@ -279,6 +286,12 @@ impl Connector {
         resolver: &dyn DnsResolver,
     ) -> Result<BoxStream> {
         let stream: BoxStream = match self {
+            Self::Auxiliary(client) => {
+                return Ok(client
+                    .connect(destination, dialer, resolver, &mut false)
+                    .await?
+                    .0);
+            }
             Self::Dedicated(client) => {
                 return Ok(client.connect(destination, dialer, &mut false).await?);
             }
