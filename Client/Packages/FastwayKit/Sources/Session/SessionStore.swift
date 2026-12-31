@@ -286,7 +286,12 @@ public final class SessionStore {
                         end(with: .tunnelLost(.withdrawalTimeout))
                     } else {
                         phase = .connected
-                        operationNotice = .operationFailed(failure)
+                        if next == .tunnel, failure == .tunnelFailed(.serviceUnavailable) {
+                            authorization = .failed(failure)
+                            onAuthorizationRequired?()
+                        } else {
+                            operationNotice = .operationFailed(failure)
+                        }
                     }
                 }
                 return failure

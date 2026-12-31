@@ -228,4 +228,22 @@ struct TransportTests {
         try await eventually { store.phase == .connected }
         #expect(store.transport == .tunnel && store.authorization == nil && store.notice == nil)
     }
+
+    @Test func switchingToAnUnresponsiveServiceOffersARepair() async throws {
+        let engine = FixtureEngine()
+        engine.connectDelay = .milliseconds(1)
+        let store = SessionStore(engine: engine, pollInterval: .milliseconds(5))
+        await store.start()
+        defer { try? store.prepareForQuit() }
+        #expect(await store.connect()?.value == nil)
+        engine.transportFailure = .tunnelFailed(.serviceUnavailable)
+        let task = try #require(store.setTransport(.tunnel))
+        #expect(await task.value == .tunnelFailed(.serviceUnavailable))
+        #expect(store.phase == .connected && store.transport == .systemProxy)
+        #expect(store.authorization == .failed(.tunnelFailed(.serviceUnavailable)))
+        engine.transportFailure = nil
+        store.authorizeTunnel()
+        try await eventually { store.phase == .connected && store.transport == .tunnel }
+        #expect(store.authorization == nil && store.operationNotice == nil)
+    }
 }
