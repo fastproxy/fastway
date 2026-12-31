@@ -289,6 +289,22 @@
         }
       }
     },
+    "Check your company VPN settings in the AppKit client.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在 AppKit 客户端中检查公司 VPN 设置。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請在 AppKit 用戶端中檢查公司 VPN 設定。"
+          }
+        }
+      }
+    },
     "Checking the configuration took too long.": {
       "localizations": {
         "zh-Hans": {

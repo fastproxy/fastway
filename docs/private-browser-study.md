@@ -10,6 +10,8 @@ The [H2 follow-up](#private-h2-follow-up) separates the benefit of switching fro
 
 The study ranks paths by the time to complete the same work. Privacy and bandwidth decide close results. Each candidate must preserve authentication, routing rules, and recovery. H1, H2, and H3 refer to HTTP/1.1, HTTP/2, and HTTP/3. The names in these tests describe [Fastway's paired implementations](../Shared/private_transport.rs). Subscription clients and upstream programs need separate measurements.
 
+**Control the route before comparing browsers.** Use a synthetic origin outside the saved company targets. A company hostname can use a different resolver and transport, and its absence from `/connections` is expected. Confirm the destination at the controlled test peer. The results below describe the paired Fastway gateway only.
+
 | Workload or goal | Choice and tradeoff |
 | --- | --- |
 | Web pages, APIs, and uploads | For a paired profile with `network: h2`, keep **默认 H2** (Default H2). This retains any authorized time-limited standby and allows an older gateway to negotiate HTTP/1.1. Pinning H2 manually disables standby. |

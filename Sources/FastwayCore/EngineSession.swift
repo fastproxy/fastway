@@ -27,6 +27,7 @@ public final class EngineSession {
     private let managesSystemProxy: Bool
     private var process: Process?
     private var input: Pipe?
+    package private(set) var companyVPN: CompanyVPNControl?
     private var client: EngineClient?
     private var instanceLock: ProfileStore.LockedProfile?
     private var remembered: [String: SavedSelection]
@@ -270,6 +271,7 @@ public final class EngineSession {
             guard store.name != nil else { throw FastwayError.missingProfile }
             if managesSystemProxy { try systemProxy.restore() }
             remembered = try profile.readSelections()
+            let company = try store.companyVPN()
             let token = UUID().uuidString + UUID().uuidString
             let output = Pipe()
             let input = Pipe()
@@ -277,6 +279,10 @@ public final class EngineSession {
             process.executableURL = try executable()
             process.arguments = profileArguments + ["--proxy-port", "0", "--control-port", "0", "--supervised"]
             process.environment = ProcessInfo.processInfo.environment.merging(["FASTWAY_CONTROL_TOKEN": token]) { _, current in current }
+            process.environment?["FASTWAY_COMPANY_ROUTES"] = try company?.encodedRoutes()
+            let control = try company.map {
+                try CompanyVPNControl(configuration: $0, writer: input.fileHandleForWriting)
+            }
             if managesSystemProxy && usingTunnel {
                 let session = try makeTunnel()
                 process.environment?.merge(session.network.environment) { _, new in new }
@@ -300,6 +306,7 @@ public final class EngineSession {
             }
             let snapshot = try await api.snapshot()
             guard snapshot.proxyPort == ready.proxyPort, process.isRunning else { throw FastwayError.engineStart("") }
+            try control?.requireSupport(snapshot)
             proxyPort = ready.proxyPort
             if managesSystemProxy {
                 var reachable = false
@@ -321,6 +328,8 @@ public final class EngineSession {
             }
             let current = try await api.snapshot(since: snapshot)
             try checkSession(process)
+            try control?.requireSupport(current)
+            companyVPN = control
             return (api, current)
         } catch {
             guard instanceLock === profile else { throw CancellationError() }
@@ -407,7 +416,29 @@ public final class EngineSession {
         }
     }
 
+    package var canConnectCompanyVPN: Bool {
+        guard let companyVPN, !companyVPN.status.active, isRunning, proxyPort != nil,
+              !stopping, !recoveryFailed, !switchingTunnel, pendingTunnel == nil else { return false }
+        if let tunnel { return confirmedEgress == tunnel.network && tunnel.issue == nil }
+        return confirmedEgress == nil && ownsSystemProxy
+    }
+
+    package func connectCompanyVPN(keyPassword: String, password: String) throws {
+        guard let companyVPN, canConnectCompanyVPN else {
+            throw FastwayError.companyVPN("请先确认 Fastway 的 TUN 代理或系统代理已正常连接。")
+        }
+        try companyVPN.connect(keyPassword: keyPassword, password: password)
+    }
+
+    package func disconnectCompanyVPN() throws {
+        guard isRunning, !stopping else { return }
+        try companyVPN?.disconnect()
+    }
+
     public func setTunnelEnabled(_ enabled: Bool) async throws {
+        guard companyVPN?.status.active != true else {
+            throw FastwayError.tunnelStart("请先断开公司 VPN。")
+        }
         guard !switchingTunnel, let process, process.isRunning, let client, let proxyPort else {
             throw FastwayError.tunnelStart("当前连接无法切换。")
         }
@@ -484,6 +515,7 @@ public final class EngineSession {
     func stop(restoringProxy restore: () throws -> Void) throws {
         guard instanceLock != nil else { return }
         stopping = true
+        try? companyVPN?.disconnect()
         let hadTunnel = tunnel != nil || pendingTunnel != nil
         releaseTunnels()
         do {
@@ -529,6 +561,7 @@ public final class EngineSession {
         client = nil
         process = nil
         input = nil
+        companyVPN = nil
         proxyPort = nil
     }
 

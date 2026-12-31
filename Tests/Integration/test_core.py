@@ -139,8 +139,9 @@ class Engine:
     def check(self):
         return subprocess.run(self.command + ["--check"], capture_output=True, timeout=10).returncode
 
-    def start(self, ctx):
+    def start(self, ctx, *, environment=None):
         env = {k: v for k, v in os.environ.items() if not k.startswith("FASTWAY_")}
+        env.update(environment or {})
         env["FASTWAY_CONTROL_TOKEN"] = self.token
         proc = subprocess.Popen(
             self.command + ["--control-port", "0", "--proxy-port", "0", "--supervised",

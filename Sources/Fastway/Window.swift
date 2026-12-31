@@ -2,11 +2,12 @@ import AppKit
 
 @MainActor
 enum Page: Int, CaseIterable {
-    case connection, activity, nodes, rules, server, settings
+    case connection, activity, nodes, rules, server, company, settings
 
     var shortcut: String {
         switch self {
         case .server: "6"
+        case .company: "7"
         case .settings: "5"
         default: String(rawValue + 1)
         }
@@ -19,6 +20,7 @@ enum Page: Int, CaseIterable {
         case .nodes: "节点"
         case .rules: "规则"
         case .server: "服务器"
+        case .company: "公司 VPN"
         case .settings: "设置"
         }
     }
@@ -30,6 +32,7 @@ enum Page: Int, CaseIterable {
         case .nodes: "代理节点"
         case .rules: "分流规则"
         case .server: "私人服务器"
+        case .company: "公司 VPN"
         case .settings: "设置"
         }
     }
@@ -41,6 +44,7 @@ enum Page: Int, CaseIterable {
         case .nodes: "server.rack"
         case .rules: "arrow.triangle.branch"
         case .server: "lock.shield"
+        case .company: "building.2"
         case .settings: "gearshape"
         }
     }
@@ -50,6 +54,7 @@ enum Page: Int, CaseIterable {
 final class FastwayWindow: NSWindowController, NSWindowDelegate {
     private let model: AppModel
     private let server = PrivateServerPage()
+    private let company: CompanyVPNPage
     private let overview: OverviewPage
     private let activity: ActivityPage
     private let nodes: NodesPage
@@ -63,6 +68,7 @@ final class FastwayWindow: NSWindowController, NSWindowDelegate {
     init(model: AppModel, onImport: @escaping () -> Void, onSpeed: @escaping (Bool) -> Void) {
         self.model = model
         overview = OverviewPage(model: model)
+        company = CompanyVPNPage(model: model)
         activity = ActivityPage(model: model)
         nodes = NodesPage(model: model)
         rules = RulesPage(model: model)
@@ -127,17 +133,22 @@ final class FastwayWindow: NSWindowController, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    func windowWillMiniaturize(_ notification: Notification) { settings.concealSubscription() }
+    func windowWillMiniaturize(_ notification: Notification) {
+        settings.concealSubscription()
+        company.clearPasswords()
+    }
     func windowDidDeminiaturize(_ notification: Notification) { update() }
 
     func windowWillClose(_ notification: Notification) {
         settings.concealSubscription()
+        company.clearPasswords()
         NSApp.setActivationPolicy(.accessory)
     }
 
     func activate(_ page: Page) {
         guard page != selectedPage else { return }
         if selectedPage == .settings { settings.concealSubscription() }
+        if selectedPage == .company { company.clearPasswords() }
         selectedPage = page
         if page == .server, model.connection == .connected { model.privateServer?.refresh(force: true) }
         sidebar.select(page)
@@ -152,6 +163,7 @@ final class FastwayWindow: NSWindowController, NSWindowDelegate {
         case .nodes: controller = nodes
         case .rules: controller = rules
         case .server: controller = server
+        case .company: controller = company
         case .settings: controller = settings
         }
         content.addChild(controller)
@@ -180,6 +192,7 @@ final class FastwayWindow: NSWindowController, NSWindowDelegate {
         case .nodes: nodes.update()
         case .rules: rules.update()
         case .server: server.update(server: model.privateServer, connection: model.connection, snapshot: model.snapshot)
+        case .company: company.update()
         case .settings: settings.update()
         case nil: break
         }
@@ -229,7 +242,7 @@ private final class Sidebar: NSViewController, NSTableViewDelegate, NSTableViewD
         table.autoresizingMask = [.width]
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         table.intercellSpacing = .zero
-        table.rowHeight = 68
+        table.rowHeight = 60
         table.allowsEmptySelection = false
         table.dataSource = self
         table.delegate = self

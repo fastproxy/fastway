@@ -10,6 +10,12 @@ Use this procedure for one local H2 node. Fastway runs WireGuard in userspace be
 
 Do not reuse TLS credentials as WireGuard keys. A subscription cannot supply this pairing. Before changing the server, confirm which of the three profiles you use.
 
+## Verify the selected destination
+
+Use a test address outside your [company VPN list](../../docs/guide.md#company-vpn). A protected destination stays on the company path or is blocked. Switching between H2 and native WireGuard cannot make that destination eligible for this gateway.
+
+Check a new connection after switching transports. Confirm the actual peer and reply before comparing byte counts. Aggregate totals can include concurrent company VPN traffic.
+
 ## Deployment assumptions
 
 The scripts target a Debian host with systemd, WireGuard tools, iproute2, iptables and an IPv4 uplink named `eth0`. The existing, enabled `fwpi.service` owns IPv4 forwarding and a final FORWARD drop. This installer requires that service to be running. It never restarts it or toggles forwarding. A stop or restart of the Pi gateway also stops or restarts the Mac service to preserve firewall ordering. If your host uses a different firewall or has no such service, review and adapt the unit and hooks before installation.

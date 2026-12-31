@@ -159,7 +159,25 @@ final class AppModel {
         onChange?()
     }
 
-    var canChangeTransport: Bool { canChangeProfile || connection == .connected }
+    var transportTitle: String { usesTunnel ? "TUN 代理" : "系统代理" }
+    var companyVPNActive: Bool { connection == .connected && session.companyVPN?.status.active == true }
+    var transportSwitchHint: String? {
+        companyVPNActive ? "请先断开公司 VPN，再切换连接方式。" : nil
+    }
+    var canChangeTransport: Bool { canChangeProfile || (connection == .connected && !companyVPNActive) }
+
+    func toggleCompanyVPN(keyPassword: String, password: String) throws {
+        guard connection == .connected, let vpn = session.companyVPN else {
+            throw FastwayError.companyVPN("请先连接 Fastway，再连接公司 VPN。")
+        }
+        if vpn.status.active {
+            try session.disconnectCompanyVPN()
+        } else {
+            try session.connectCompanyVPN(keyPassword: keyPassword, password: password)
+        }
+        onChange?()
+    }
+
     var usesTunnel: Bool {
         if connection == .connected || connection == .switchingTransport || connection == .recovering { return session.usesTunnel }
         return defaults.bool(forKey: EngineSession.tunnelPreference)
@@ -571,6 +589,7 @@ final class AppModel {
                 connection = .connected
                 message = "TUN 已恢复。"
                 onChange?()
+                if companyVPNActive { await refresh() }
                 return
             } catch {
                 guard !Task.isCancelled else { return }
@@ -634,6 +653,7 @@ final class AppModel {
     }
 
     private func apply(_ snapshot: EngineSnapshot, sampling: Bool) {
+        session.companyVPN?.observe(snapshot)
         let oldWarning = self.snapshot?.warning
         if self.snapshot?.catalogRevision != snapshot.catalogRevision {
             catalogVersion += 1

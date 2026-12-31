@@ -1,6 +1,8 @@
 # Fastway 0.3.4（构建 35）网络回归验证
 
-本轮复查[构建 34](private-udp-verification.zh-CN.md)遗留的 SSR 下载、私人 HTTP/1.1 建连和公共 UDP 互通问题。先按下表确定场景，再对照[同机样本](network-regressions.csv)。测试未接管系统流量，未访问真实订阅或用户网关。
+**对照范围。** 本轮与[构建 34](private-udp-verification.zh-CN.md)比较，分别测量 SSR 下载、私人 HTTP/1.1 建连与公共 UDP 首次收发。没有接管系统流量、访问真实订阅或用户网关。复测时使用不命中公司目标的合成地址，先核对接收端，再解释耗时。
+
+[SSR 下载](#公共-ssr-下载) · [HTTP/1.1 建连](#私人-http11-建连) · [UDP 互通](#公共-udp-的首次收发) · [同机样本](network-regressions.csv)
 
 [当前配置指南](guide.zh-CN.md) · [全部实测报告](README.md)
 

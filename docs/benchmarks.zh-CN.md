@@ -13,6 +13,22 @@
 
 两个版本分别按各自锁文件构建发布版。记录代码版本、样本数、失败数、中位数和范围，核对实际路径、对端计数与返回内容。回环开销、模拟链路和公网 HTTPS 耗时分开统计。页面加载结果见[浏览器实测](private-browser-study.zh-CN.md)。
 
+## 测量延迟前先验证公司选路
+
+[公司 VPN 测试](../Tests/Integration/test_company_vpn.py)验证实际路径与会话行为。整套用例的运行时间包含证书生成和模拟故障，不能用来估算吞吐。
+
+先构建发布版内核并激活[测试环境](../AGENTS.md#verify-the-change)。在 Mac 上安装 OpenConnect 和 OpenSSL 3，再运行回环测试。测试使用临时网关和生成的凭据。
+
+```sh
+export FASTWAY_CORE_EXECUTABLE="$PWD/Core/target/release/fastway-core"
+export FASTWAY_OPENCONNECT_EXECUTABLE="$(command -v openconnect)"
+export OPENSSL="$(brew --prefix openssl@3)/bin/openssl"
+"$FASTWAY_OPENCONNECT_EXECUTABLE" --version &&
+  python3 -B -m unittest discover -s Tests/Integration -p 'test_company_vpn.py' -v
+```
+
+检查是否有用例跳过。证书错误或网关中断时，确认普通代理没有收到公司目标。VPN 未下发 DNS 时，验证公司域名失败而允许的 IP 仍可访问。物理网络变化后，确认旧登录已结束。报告只记录汇总结果，测试文件和日志都不要写入真实公司目标或凭据。
+
 ## 探测正常，业务连接却失败时
 
 [自适应选路测试](../Tests/Integration/measure_adaptive.py)让两条线路一直正常响应探测，主线只对实际目标的 CONNECT 断开连接。每轮轮换三组测试的顺序，同时核对响应来源和哪些节点收到了目标地址。基线版本为 `1802d998ceb1`，新版源码对应提交 `fc08f21`，`Core/src` 摘要为 `a98dfec065c1`，计算方法见下方命令。

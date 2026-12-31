@@ -18,6 +18,8 @@ impl reqwest::dns::Resolve for HttpDns {
     }
 }
 
+pub(crate) mod tunnel_dns;
+
 pub(crate) struct NoFallback;
 #[async_trait::async_trait]
 impl DnsResolver for NoFallback {
@@ -47,6 +49,10 @@ pub struct Egress {
 }
 
 impl Egress {
+    pub(crate) fn physical(self: &Arc<Self>) -> Option<Arc<Self>> {
+        self.interface.as_ref().map(|_| self.clone())
+    }
+
     pub(crate) fn rules_client(&self) -> Result<reqwest::Client> {
         let mut builder = reqwest::Client::builder()
             .no_proxy()

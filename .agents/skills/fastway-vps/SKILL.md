@@ -7,6 +7,12 @@ description: Deploy, inspect, troubleshoot, or scale a Fastway private gateway o
 
 Use the Rust `fastway-server` binary. Read the [deployment guide](../../../deploy/private-proxy.en.md#first-deployment) for pairing and [the service guide](../../../deploy/private-proxy.en.md#run-one-service-with-multiple-workers) for migration and recovery.
 
+## Identify the endpoint first
+
+The VPS commands manage Fastway listeners. For an employer's Cisco AnyConnect gateway, use [the client procedure](../../../docs/guide.md#company-vpn). Do not install a server, change firewall rules or copy a company identity to a VPS for that task.
+
+When a user reports a failed route, distinguish a protected company destination from a paired gateway path. Test the VPS with a separate approved target. A company destination is omitted from the local connection list even when the VPN carries traffic.
+
 ## Choose the task
 
 - For a plan, preview the flags locally. Show the listener groups and expected process count. A preview cannot establish host readiness.

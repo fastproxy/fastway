@@ -109,11 +109,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.mainMenu = menu
     }
 
+    private var companyTitle: String? {
+        model.connection == .connected ? model.session.companyVPN?.status.displayTitle : nil
+    }
+
     private func update() {
         if windowController?.window?.isVisible == true, windowController.window?.isMiniaturized == false { windowController.update() }
         let state = model.connection
         guard let button = statusItem?.button else { return }
-        button.image = UIStyle.symbol(state.symbol, size: 14, description: "Fastway · \(state.title)")
+        let title = ["Fastway", state.title, companyTitle].compactMap { $0 }.joined(separator: " · ")
+        button.image = UIStyle.symbol(state.symbol, size: 14, description: title)
         let showsSpeed = UserDefaults.standard.bool(forKey: Defaults.showMenuSpeed) && state == .connected
         let rate = showsSpeed ? UIStyle.rate(model.speed.down, brief: true) : nil
         if rate != menuRateText {
@@ -124,8 +129,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)]
             )
         }
-        button.toolTip = "Fastway · \(state.title)"
-        button.setAccessibilityLabel("Fastway · \(state.title)")
+        button.toolTip = title
+        button.setAccessibilityLabel(title)
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -141,8 +146,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let toggleTitle = state == .disconnected && model.session.requiresCleanup ? "恢复系统代理" : state.button
         menu.addItem(item(toggleTitle, #selector(toggleConnection(_:)), value: model.connectionActionID,
                           state: state == .connected, enabled: model.canToggleConnection))
-        menu.addItem(item(state == .switchingTransport ? "正在切换连接方式…" : "TUN 模式", #selector(toggleTunnel),
-                          state: model.usesTunnel, enabled: model.canChangeTransport))
+        let tunnel = item(state == .switchingTransport ? "正在切换连接方式…" : "TUN 模式", #selector(toggleTunnel),
+                          state: model.usesTunnel, enabled: model.canChangeTransport)
+        tunnel.toolTip = model.transportSwitchHint
+        menu.addItem(tunnel)
         menu.addItem(item("TUN 自动恢复", #selector(toggleTunnelRecovery), state: model.automaticallyRecoverTunnel))
         let events = model.session.store.tunnelEvents
         let history = item("TUN 事件记录", nil, enabled: !events.isEmpty)
@@ -196,7 +203,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
         for page in Page.allCases {
-            let row = item(page == .settings ? "设置…" : page.menuTitle, #selector(showPage(_:)), value: page.rawValue)
+            let title = switch page {
+            case .settings: "设置…"
+            case .company: companyTitle ?? page.menuTitle
+            default: page.menuTitle
+            }
+            let row = item(title, #selector(showPage(_:)), value: page.rawValue)
             row.image = UIStyle.symbol(page.symbol)
             menu.addItem(row)
         }

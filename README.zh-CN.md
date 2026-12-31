@@ -4,7 +4,15 @@
 
 [English](README.md) · 简体中文 · [使用指南](docs/guide.zh-CN.md) · [私人代理](deploy/private-proxy.md) · [性能实测](docs/benchmarks.zh-CN.md)
 
-Fastway 是原生 macOS 代理客户端，Rust 转发内核也能在 Linux 上独立运行。你可以粘贴订阅、导入本地 Clash 配置，或配对自己的 Linux 网关。例如，把工作流量固定到一台私人网关，让下载走独立的订阅组。
+Fastway 是原生 macOS 客户端，支持订阅节点、自建网关和公司 VPN。你可以让指定的内网服务走公司批准的 VPN，让其他连接继续遵循原有规则。Rust 内核也能在 Linux 上独立运行。
+
+| 我想做什么 | 从这里开始 |
+| --- | --- |
+| 粘贴订阅，自动识别格式 | [在 Mac 上开始使用](#在-mac-上开始使用) |
+| 让内网域名走公司 VPN | [配置 OpenConnect](#接入公司-vpn) |
+| 同时使用多个订阅或网关 | [选择分流策略](#哪些节点能看到目标地址) |
+| 自建服务器 | [配对 Linux 网关](#自建私人网关) |
+| 比较故障行为与延迟 | [性能实测](#性能实测) |
 
 ## 在 Mac 上开始使用
 
@@ -30,13 +38,19 @@ open dist/Fastway.app
 open Client/.build/xcode/Build/Products/Release/Fastway.app
 ```
 
-两个客户端共用同一配置目录，同一时间只能有一个建立连接。
+两个客户端共用同一配置目录，同一时间只能有一个建立连接。公司 VPN 离线时，预览版会阻止对已配置公司目标的访问。请使用 AppKit 客户端配置并登录公司 VPN。
 
 Debug 和 Release 均使用真实内核，示例数据仅用于测试。Release 构建会在本地缓存为空时下载并校验指定版本的 GeoIP 和 GeoSite 文件。使用独立配置进行回环测试且不修改系统代理时，请按[隔离启动说明](docs/macos-client.zh-CN.md#71-启动和本地验证)运行 Debug 版。
 
+## 接入公司 VPN
+
+公司允许使用 OpenConnect 和分流模式，且网关支持 Cisco AnyConnect SSL VPN 时，可单独安装 OpenConnect。在 Fastway 断开时按 **⌘7**，保存网关、证书和批准的公司目标。连接系统代理或 TUN 后，回到 **公司 VPN** 页面登录。
+
+**哪些流量受保护？** 公司 VPN 离线时，Fastway 会阻止它收到的公司目标请求，不会交给订阅节点或私人网关。绕过 Fastway 的应用不受这项保护。断开 Fastway 本身后，保护随之结束。[核对选路、DNS 和登录要求](docs/guide.zh-CN.md#公司-vpn)。
+
 ## 哪些节点能看到目标地址？
 
-规则模式先按目标决定使用哪个组。手动固定节点后，组内优先使用该节点。
+对于公司目标以外的请求，规则模式先按目标决定使用哪个组。手动固定节点后，组内优先使用该节点。
 
 | 目标 | 选择 | 出现故障时 |
 | --- | --- | --- |
@@ -71,6 +85,8 @@ Fastway 自动识别 Clash、Surge、Shadowrocket、Stash、Quantumult X、v2ray
 - 单台配对的 H2 网关可[对比传输方式](docs/guide.zh-CN.md#对比私人协议)或[配对原生 WireGuard](deploy/wireguard-mac/README.md)。独立的 [`fwp-wg` 和 `fwp-h3` 配置](deploy/privacy.md)使用专用监听器，私人路径失败时停止转发。请勿把 `fwp-wg` 后端暴露到公网。
 
 ## 性能实测
+
+以下测试覆盖本地代理与配对网关，未测量公司 VPN 吞吐。比较耗时时，请同时查看失败次数和收到目标地址的节点。
 
 在[探测成功但业务 CONNECT 失败的实验](docs/benchmarks.zh-CN.md#探测正常业务连接却失败时)中，`adaptive` 前两次失败，随后 22 次仅连接备用节点。`url-test` 的 24 次请求全部成功，每次两个节点都能看到目标地址。
 

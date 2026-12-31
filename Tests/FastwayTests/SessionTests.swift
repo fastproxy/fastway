@@ -32,6 +32,36 @@ struct SessionTests {
     }
 
     @Test
+    func menuShowsCompanyLoginFailureWhileTheProxyStaysConnected() async throws {
+        let folder = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = ProfileStore(directory: folder.appendingPathComponent("store"))
+        let session = EngineSession(store: store, managesSystemProxy: false)
+        try await session.importProfile(try makeFixture(in: folder))
+        try store.saveCompanyVPN(.init(gateway: "https://127.0.0.1:1", username: "", group: "",
+                                       ca: folder.appendingPathComponent("missing.pem").path,
+                                       certificate: folder.appendingPathComponent("missing.p12").path,
+                                       routes: ["corp.test"]))
+        let model = AppModel(session: session)
+        defer { try? model.finishForQuit() }
+        let controller = AppController(model: model)
+        let menu = NSMenu()
+        model.startObserving(connectOnLaunch: true)
+        try await wait { model.connection == .connected }
+        controller.populateStatusMenu(menu)
+        #expect(menu.item(withTitle: "公司 VPN 未连接")?.isEnabled == true)
+        try model.toggleCompanyVPN(keyPassword: "", password: "")
+        controller.populateStatusMenu(menu)
+        #expect(menu.item(withTitle: "正在连接公司 VPN…")?.isEnabled == true)
+        #expect(menu.item(withTitle: "TUN 模式")?.isEnabled == false)
+        try await wait { session.companyVPN?.status == .invalid }
+        controller.populateStatusMenu(menu)
+        #expect(menu.item(withTitle: "公司 VPN 连接失败")?.isEnabled == true)
+        #expect(menu.item(withTitle: "TUN 模式")?.isEnabled == true)
+        #expect(model.connection == .connected && session.isRunning)
+    }
+
+    @Test
     func restoringAPinAfterAnotherProviderAddsTheSameName() async throws {
         let folder = try makeFolder()
         defer { try? FileManager.default.removeItem(at: folder) }

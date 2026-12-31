@@ -19,6 +19,7 @@ use crate::{
 
 mod adaptive;
 mod catalog;
+mod company;
 mod datagrams;
 mod dial;
 mod prepare;
@@ -72,6 +73,7 @@ pub struct SavedSelection {
 /// One engine owns the scheduler and the live catalog for its whole lifetime.
 /// Reload publishes a validated catalog, never a second set of workers.
 pub struct State {
+    pub(crate) company: Option<crate::company::Company>,
     sources: Sources,
     rule_updates: rule_updates::Updates,
     pub(crate) udp_slots: Arc<tokio::sync::Semaphore>,
@@ -151,6 +153,7 @@ impl State {
             cache.publish()?;
         }
         Ok(Self {
+            company: None,
             sources,
             rule_updates,
             udp_slots: Arc::new(tokio::sync::Semaphore::new(256)),
@@ -248,12 +251,16 @@ impl State {
     pub fn set_egress(&self, network: Option<crate::egress::PhysicalNetwork>) -> Result<()> {
         let next = Arc::new(crate::egress::configure(network)?);
         let mut catalog = self.catalog.write().unwrap();
-        *catalog = Catalog::build(
+        let next = Catalog::build(
             catalog.profile.clone(),
             catalog.providers.clone(),
             next,
             Some(&catalog),
         )?;
+        if let Some(company) = &self.company {
+            company.set_egress(next.egress.physical())?;
+        }
+        *catalog = next;
         if let Some(private) = &self.private {
             private.network_changed();
             catalog.sync_private(private.choice());
@@ -325,12 +332,13 @@ impl State {
             .await?)
     }
 
-    async fn plan<R>(
+    async fn select_route<R>(
         &self,
         destination: &Destination,
         source: Option<Source>,
         network: Network,
-        finish: impl FnOnce(&Catalog, &catalog::Target, bool, Option<Trace>) -> R,
+        resolver: Option<&dyn DnsResolver>,
+        finish: impl FnOnce(&Catalog, &catalog::Target, bool, Option<&str>, Option<IpAddr>) -> R,
     ) -> Result<R, DialError> {
         loop {
             let (profile, mode, egress) = {
@@ -341,12 +349,17 @@ impl State {
                     catalog.egress.clone(),
                 )
             };
-            let (target, rule) = match mode {
-                Mode::Direct => ("DIRECT", None),
-                Mode::Global => (profile.default_group(), None),
+            let (target, rule, address) = match mode {
+                Mode::Direct => ("DIRECT", None, None),
+                Mode::Global => (profile.default_group(), None, None),
                 Mode::Rule => {
                     profile
-                        .rule_target(destination, egress.resolver.as_ref(), source, network)
+                        .rule_target(
+                            destination,
+                            resolver.unwrap_or(egress.resolver.as_ref()),
+                            source,
+                            network,
+                        )
                         .await?
                 }
             };
@@ -367,30 +380,49 @@ impl State {
             let selected = global
                 .or_else(|| catalog.resolve(target).ok())
                 .ok_or(DialError::Unavailable)?;
-            let trace = self.stats.monitoring().then(|| {
-                let target = selected.name();
-                let (kind, payload) = rule.map_or(("", ""), |source| {
-                    let (kind, tail) = source.split_once(',').unwrap_or((source, ""));
-                    let tail = tail.strip_suffix(",no-resolve").unwrap_or(tail);
-                    let payload = tail
-                        .strip_suffix(target)
-                        .and_then(|text| text.strip_suffix(','))
-                        .unwrap_or("");
-                    (kind, payload)
-                });
-                Trace {
-                    network,
-                    traffic: None,
-                    private_transport: None,
-                    chain: vec![target.to_owned()],
-                    multiplexed: false,
-                    preconnected: false,
-                    rule: kind.to_owned(),
-                    payload: payload.to_owned(),
-                }
-            });
-            return Ok(finish(&catalog, selected, global.is_some(), trace));
+            return Ok(finish(&catalog, selected, global.is_some(), rule, address));
         }
+    }
+
+    async fn plan<R>(
+        &self,
+        destination: &Destination,
+        source: Option<Source>,
+        network: Network,
+        finish: impl FnOnce(&Catalog, &catalog::Target, bool, Option<Trace>) -> R,
+    ) -> Result<R, DialError> {
+        self.select_route(
+            destination,
+            source,
+            network,
+            None,
+            |catalog, selected, global, rule, _| {
+                let trace = self.stats.monitoring().then(|| {
+                    let target = selected.name();
+                    let (kind, payload) = rule.map_or(("", ""), |source| {
+                        let (kind, tail) = source.split_once(',').unwrap_or((source, ""));
+                        let tail = tail.strip_suffix(",no-resolve").unwrap_or(tail);
+                        let payload = tail
+                            .strip_suffix(target)
+                            .and_then(|text| text.strip_suffix(','))
+                            .unwrap_or("");
+                        (kind, payload)
+                    });
+                    Trace {
+                        network,
+                        traffic: None,
+                        private_transport: None,
+                        chain: vec![target.to_owned()],
+                        multiplexed: false,
+                        preconnected: false,
+                        rule: kind.to_owned(),
+                        payload: payload.to_owned(),
+                    }
+                });
+                finish(catalog, selected, global, trace)
+            },
+        )
+        .await
     }
 
     #[cfg(test)]
@@ -403,6 +435,12 @@ impl State {
         destination: &Destination,
         source: Option<Source>,
     ) -> Result<Dialed, DialError> {
+        if let Some(company) = &self.company
+            && company.routes.matches(destination)
+        {
+            let tunnel = company.tunnel().ok_or(DialError::Denied)?;
+            return Box::pin(self.company_connect(&tunnel, destination, source)).await;
+        }
         let (egress, routes, race_nodes, mux, page_permit, spare, trace, selection, adaptive) =
             self.plan(
                 destination,
@@ -643,8 +681,8 @@ impl CompiledProfile {
         resolver: &dyn DnsResolver,
         source: Option<Source>,
         network: Network,
-    ) -> Result<(&str, Option<&str>), DialError> {
-        let mut resolved = None;
+    ) -> Result<(&str, Option<&str>, Option<IpAddr>), DialError> {
+        let mut resolved: Option<Vec<IpAddr>> = None;
         let mut executable = None;
         for (rule, source_rule) in self.rules.iter().zip(&self.profile.rules) {
             loop {
@@ -657,7 +695,13 @@ impl CompiledProfile {
                     executable: executable.as_deref(),
                 };
                 match rule.evaluate(&input, &self.sets) {
-                    Ok(true) => return Ok((&rule.target, Some(source_rule))),
+                    Ok(true) => {
+                        return Ok((
+                            &rule.target,
+                            Some(source_rule),
+                            resolved.as_ref().map(|ips| ips[0]),
+                        ));
+                    }
                     Ok(false) => break,
                     Err(Need::Process) => {
                         executable = Some(
@@ -690,7 +734,11 @@ impl CompiledProfile {
                 }
             }
         }
-        Ok((self.default_group(), None))
+        Ok((
+            self.default_group(),
+            None,
+            resolved.as_ref().map(|ips| ips[0]),
+        ))
     }
 }
 
@@ -732,7 +780,7 @@ mod tests {
                     .rule_target(&destination, &crate::egress::NoFallback, None, network)
                     .await;
                 let target = match result {
-                    Ok((target, _)) => target,
+                    Ok((target, _, _)) => target,
                     Err(DialError::Denied) => "denied",
                     Err(DialError::Unavailable) => "unavailable",
                 };

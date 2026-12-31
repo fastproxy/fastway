@@ -68,6 +68,12 @@ Use `aarch64` or `x86_64` with `unknown-linux-gnu` or `unknown-linux-musl`. Repe
 
 支持 `aarch64` 和 `x86_64` 与 `unknown-linux-gnu` 或 `unknown-linux-musl` 的四种组合。可在同一条命令中多次指定 `--target`。共用 Cargo 输出目录时，用 `CARGO_TARGET_DIR` 或 `--target-dir` 指定绝对路径。默认在 `dist/` 下新建版本目录，已有目录不会被覆盖。可用 `--output` 指定其他未使用的目录。在输出目录和每个解压后的目录中分别运行 `sha256sum -c SHA256SUMS`。部署前请从可信渠道核对哈希。包内不含设备身份、配置或地理数据。可选的私人服务见[网关部署说明](private-proxy.md)。
 
+## Which settings reach the standalone core? · 独立内核的配置范围
+
+The macOS app keeps company settings beside the proxy profile. Copying a YAML file to Linux does not transfer this protection or start a company login. Keep `company-vpn.json` and identity files off the VPS. Use the [macOS procedure](../docs/guide.md#company-vpn) for an approved company VPN.
+
+macOS 客户端单独保存公司目标。只把 YAML 复制到 Linux 不会启用公司目标保护，也不会发起登录。请勿将 `company-vpn.json` 或客户端身份文件传到 VPS。接入公司网络请按 [Mac 端步骤](../docs/guide.zh-CN.md#公司-vpn)操作。
+
 ## Local control
 
 The proxy listens on loopback. Use `--control-socket` in a directory accessible only to your account. The core sets the socket permissions to `0600`. The example network monitor uses `$XDG_RUNTIME_DIR/fastway/control.sock`. The [control API](../Core/src/control.rs) exposes additional compatibility routes on this socket.

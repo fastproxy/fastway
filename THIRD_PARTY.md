@@ -10,6 +10,12 @@
 
 Use the [notice generator](scripts/distribution-notices.py) for the full dependency inventory. The table below highlights components with additional context. Mihomo is a separate reference executable supplied by the tester. Fastway does not bundle it.
 
+## External OpenConnect executable
+
+The macOS [company VPN feature](docs/guide.md#company-vpn) launches a separately installed [OpenConnect](https://www.infradead.org/openconnect/) process. The app and installer do not ship that executable. The macOS CI job installs it for the loopback tests. The executable's own dependencies are outside the Cargo inventory below.
+
+For a test report, record the OpenConnect version and the number of executed cases. Exclude usernames, installation paths, certificate contents and company endpoints. A build that adds an executable to a package must also review the executable's distribution terms and notices.
+
 ## Code and geographic data
 
 | Component | Where it is used | License and source |

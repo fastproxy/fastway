@@ -8,6 +8,59 @@ import Testing
     "Set FASTWAY_CORE_EXECUTABLE to exercise the real engine"
 ))
 struct LoopbackTests {
+    @Test func savedCompanyRoutesStayBlockedWithoutVPNLogin() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let output = Pipe()
+        let node = try Self.python("""
+        import socket
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen()
+            print(listener.getsockname()[1], flush=True)
+            with listener.accept()[0] as peer:
+                line = peer.makefile('rb').readline()
+                assert line.startswith(b'CONNECT public.test:443 '), line
+                peer.sendall(b'HTTP/1.1 200 OK\\r\\n\\r\\n')
+        """, output: output)
+        defer { if node.isRunning { node.terminate() } }
+        let line = await Task.detached { output.fileHandleForReading.availableData }.value
+        let port = try #require(UInt16(String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)))
+        let source = folder.appending(path: "local.yaml")
+        try """
+        proxies: [{name: Local, type: http, server: 127.0.0.1, port: \(port)}]
+        proxy-groups: [{name: Manual, type: select, proxies: [Local]}]
+        rules: ["MATCH,Manual"]
+        """.write(to: source, atomically: true, encoding: .utf8)
+        let engine = EngineAdapter(isolatedDirectory: folder.appending(path: "data"))
+        try await engine.importProfile(source)
+        let settings = engine.dataDirectory.appending(path: "company-vpn.json")
+        try Data("{".utf8).write(to: settings)
+        await #expect(throws: ClientError.companyVPNConfiguration) { _ = try await engine.connect() }
+        #expect(!engine.isRunning && !engine.requiresCleanup)
+
+        try """
+        {"gateway":"https://127.0.0.1:1","username":"","group":"","ca":"/synthetic/ca.pem",
+         "certificate":"/synthetic/client.p12","routes":["corp.test","10.55.0.0/24"]}
+        """.write(to: settings, atomically: true, encoding: .utf8)
+        let initial = try await engine.connect()
+        defer { try? engine.disconnect() }
+        let client = try Self.python("""
+        import http.client
+        for host, expected in [('wiki.corp.test', 403), ('10.55.0.8', 403), ('public.test', 200)]:
+            connection = http.client.HTTPConnection('127.0.0.1', \(initial.proxyPort), timeout=5)
+            connection.request('CONNECT', host + ':443')
+            response = connection.getresponse()
+            assert response.status == expected, (host, response.status)
+            connection.close()
+        """)
+        await Task.detached { client.waitUntilExit() }.value
+        try #require(client.terminationStatus == 0)
+        await Task.detached { node.waitUntilExit() }.value
+        #expect(node.terminationStatus == 0)
+    }
+
     @Test func mixedPortEnforcesRulesAndReportsTransferredBytes() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

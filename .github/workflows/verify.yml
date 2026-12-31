@@ -44,6 +44,9 @@ jobs:
           python-version: "3.12"
       - name: Exercise imports, local relays and the private gateway on loopback
         run: |
+          brew install openconnect
+          export FASTWAY_OPENCONNECT_EXECUTABLE="$(brew --prefix openconnect)/bin/openconnect"
+          "$FASTWAY_OPENCONNECT_EXECUTABLE" --version
           export OPENSSL="$(brew --prefix openssl@3)/bin/openssl"
           (cd Server && cargo build --locked --release)
           python3 -m pip install 'h2==4.3.0'

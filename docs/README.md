@@ -2,6 +2,16 @@
 
 [English home](../README.md) · [中文首页](../README.zh-CN.md)
 
+## Choose the endpoint · 先区分接入方式
+
+| Endpoint · 目的地 | Credentials · 身份来源 | Setup · 操作 |
+| --- | --- | --- |
+| Company AnyConnect VPN · 公司内网 | IT-issued CA and client identity · 公司签发的证书 | [OpenConnect](guide.md#company-vpn) · [公司 VPN](guide.zh-CN.md#公司-vpn) |
+| Provider · 订阅节点 | Private subscription URL · 私人订阅链接 | [Import nodes](guide.md#subscription-formats-and-node-protocols) · [订阅导入](guide.zh-CN.md#订阅格式和节点协议) |
+| Fastway gateway · 自建网关 | Device key and paired gateway · 本地设备密钥与配对证书 | [Pair a VPS](../deploy/private-proxy.en.md#first-deployment) · [配对 VPS](../deploy/private-proxy.md#首次部署) |
+
+To troubleshoot an internal address, check [the company policy](guide.md#where-a-matching-request-goes) before changing groups. 内网无法访问时，先看[公司目标处理顺序](guide.zh-CN.md#命中公司目标后如何处理)，再调整普通节点。
+
 ## Set up a connection · 配置连接
 
 | Task · 任务 | English | 简体中文 |
@@ -31,6 +41,7 @@ Start with the [benchmark methods](benchmarks.md) or [中文复测步骤](benchm
 
 | Question · 问题 | Report · 报告 | Data · 数据 |
 | --- | --- | --- |
+| Does VPN loss block matching traffic? · 断线保护 | [Loopback checks](benchmarks.md#verify-company-routing-before-measuring-latency) · [验证步骤](benchmarks.zh-CN.md#测量延迟前先验证公司选路) | [Tests](../Tests/Integration/test_company_vpn.py) |
 | Does H2 reuse help? · 连接复用 | [Browser study](private-browser-study.md) · [中文版](private-browser-study.zh-CN.md) | [Concurrent H2](benchmarks.md#concurrent-private-h2-tunnels) |
 | What can a peer observe? · 流量可见性 | [FWP 浏览器、通话与 DNS](fwp-validation.zh-CN.md) | [复算步骤](fwp-data/README.md) |
 | How do calls recover? · 通话与恢复 | [固定隐私模式](privacy-validation.zh-CN.md) | [逐轮数据](privacy-data/README.md) |

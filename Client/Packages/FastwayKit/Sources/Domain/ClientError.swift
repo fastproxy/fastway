@@ -5,11 +5,12 @@ public enum ClientError: Error, Equatable, Sendable {
     case invalidSubscription, engineStartFailed, tunnelAuthorizationCancelled, tunnelFailed(TunnelFault), requestFailed(Int)
     case noNetworkService, networkPermissionDenied, networkConfigurationFailed(Int), anotherInstanceRunning
     case savedSelectionUnavailable, savedSelectionLimit, profileRejected(ProfileIssue), subscriptionExists
-    case proxyUnreachable, proxyOverridden, tunnelWithdrawalTimeout, unknown(String)
+    case companyVPNConfiguration, proxyUnreachable, proxyOverridden, tunnelWithdrawalTimeout, unknown(String)
 
     public var message: String {
         switch self {
         case .invalidProfile: tr("No usable nodes or unsupported configuration fields")
+        case .companyVPNConfiguration: tr("Check your company VPN settings in the AppKit client.")
         case .profileRejected(let issue): issue.message
         case .subscriptionExists: tr("This configuration already has a subscription. Edit it instead.")
         case .profileTooLarge: tr("Configuration exceeds 20 MB")

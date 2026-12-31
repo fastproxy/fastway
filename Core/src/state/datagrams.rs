@@ -28,6 +28,13 @@ impl State {
         source: Source,
         bind_policy: impl FnOnce(&CancellationToken),
     ) -> Result<Flow> {
+        if let Some(company) = &self.company
+            && company.routes.matches(&destination)
+        {
+            let tunnel = company.tunnel().ok_or(DialError::Denied)?;
+            return Box::pin(self.company_datagram(&tunnel, destination, source, bind_policy))
+                .await;
+        }
         let (route, egress, policy, selection, mut trace) = self
             .plan(
                 &destination,

@@ -1,6 +1,8 @@
 # Fastway 0.3.3（构建 34）私人网关 UDP 和 SSR 验证
 
-构建 34 验证两项变化。私人网关增加应用 UDP 转发，公共 SSR 恢复旧选项。测试覆盖三个 Mac 安装包和四个 Linux 压缩包。请结合[逐轮数据](private-udp-benchmarks.csv)阅读，后续修订见[构建 35 回归](network-regressions.zh-CN.md)。
+**先区分两种 UDP 出口。** 本报告验证私人网关和公共代理，交付测试覆盖三个 Mac 安装包和四个 Linux 压缩包。私人网关要求节点和网关两端放行。现在的[公司目标](guide.zh-CN.md#命中公司目标后如何处理)使用独立隧道，不能从下表推断其 UDP 能力。
+
+[私人网关](#私人网关) · [公共 SSR](#公共-ssr) · [逐轮数据](private-udp-benchmarks.csv) · [构建 35 回归](network-regressions.zh-CN.md)
 
 [当前配置指南](guide.zh-CN.md) · [全部实测报告](README.md)
 

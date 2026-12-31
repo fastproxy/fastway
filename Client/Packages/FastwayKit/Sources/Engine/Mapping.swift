@@ -15,6 +15,7 @@ extension ClientError {
         }
         self = switch error {
         case .invalidProfile(let reason): profileFailure == .invalidProfile ? Self.rejection(reason) : profileFailure
+        case .companyVPN: .companyVPNConfiguration
         case .savedSelectionUnavailable: .savedSelectionUnavailable
         case .savedSelectionLimit: .savedSelectionLimit
         case .missingProfile: .missingProfile

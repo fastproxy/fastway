@@ -2,6 +2,8 @@
 
 [Back to the README](../README.md) · [简体中文](private-proxy.md) · [User guide](../docs/guide.md)
 
+Use this guide to run your own Fastway server. For an organization’s Cisco AnyConnect gateway, use the [company VPN guide](../docs/guide.md#company-vpn). No Fastway server installation is required for that connection.
+
 Pair one client with a Linux VPS that has a public IPv4 address. TLS 1.3 authenticates both peers. The client checks the IP in the gateway certificate. Keep each private key on the machine that generated it.
 
 | Deployment | Start here | Public listeners in the examples |
@@ -93,6 +95,8 @@ scp gateway:fastway-setup/pair/client/client.crt gateway:fastway-setup/pair/clie
 ```
 
 ## Connect and verify
+
+**Verify each path independently.** Choose a test destination outside the saved company list and any direct rules. Check the selected gateway and the reply. A company target can remain blocked while this gateway is healthy. Never add internal company names to a public reachability test.
 
 1. Save your previous profile and its referenced files. Disconnect in Fastway and choose **导入配置**. Press ⇧⌘G in the file picker, enter `~/.fastway/identities/`, and choose `fastway.yaml` under the matching `IP-443` directory.
 2. Select **系统代理** or **TUN 代理**. The app should show the **Private** node.
