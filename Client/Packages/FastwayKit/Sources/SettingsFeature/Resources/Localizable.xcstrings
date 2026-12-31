@@ -1381,6 +1381,22 @@
         }
       }
     },
+    "Open GitHub": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 GitHub"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打開 GitHub"
+          }
+        }
+      }
+    },
     "Open System Settings": {
       "localizations": {
         "zh-Hans": {

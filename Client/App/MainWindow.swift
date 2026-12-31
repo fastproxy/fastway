@@ -9,24 +9,25 @@ import Session
 import SettingsFeature
 import SwiftUI
 import TrafficFeature
+import Updates
 
 struct MainWindow: View {
     @Bindable var app: AppModel
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
-    @State private var columns = NavigationSplitViewVisibility.automatic
+    @State private var sidebarWidth: CGFloat = 196
 
     private static let items = MainPage.allCases.map { SidebarItem(id: $0, title: $0.title, symbol: $0.symbol) }
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columns) {
+        NavigationSplitView {
             SidebarList(items: Self.items, selection: $app.page)
-                .overlay(alignment: .bottomLeading) { if columns != .detailOnly { UpdateCard(updates: app.updates) } }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { if $0 >= 180 { sidebarWidth = min($0, 220) } }
                 .navigationSplitViewColumnWidth(min: 180, ideal: 196, max: 220)
         } detail: {
             MainDetail(app: app)
-                .overlay(alignment: .bottomLeading) { if columns == .detailOnly { UpdateCard(updates: app.updates) } }
         }
+        .overlay(alignment: .bottomLeading) { UpdateCard(updates: app.updates, width: sidebarWidth) }
         .frame(minWidth: 980, minHeight: 640)
         .onChange(of: app.session.phase.isOnline) { _, online in
             if !online { app.trafficDisplay.resume() }
@@ -148,6 +149,6 @@ struct SettingsWindow: View {
     @Bindable var app: AppModel
 
     var body: some View {
-        SettingsView(session: app.session, preferences: app.preferences, updates: app.updates, pane: $app.settingsPane)
+        SettingsView(session: app.session, preferences: app.preferences, updates: app.updates, releases: GitHubUpdates.releases, pane: $app.settingsPane)
     }
 }

@@ -5,12 +5,13 @@ public import Observation
 @Observable
 public final class UpdateStore {
     public enum Status: Equatable, Sendable {
-        case idle, checking, current, available(AppRelease), failed(UpdateError)
+        case idle, checking, finished, failed(UpdateError)
     }
 
     public private(set) var status = Status.idle
+    public private(set) var available: AppRelease?
     public private(set) var lastChecked: Date?
-    private var mutedUntil: Date?
+    private var isMuted = false
     public var checksAutomatically: Bool {
         didSet {
             defaults.set(checksAutomatically, forKey: Key.automatic)
@@ -32,7 +33,7 @@ public final class UpdateStore {
         static let automatic = "checksForUpdates"
         static let lastChecked = "lastUpdateCheck"
         static let release = "availableRelease"
-        static let mutedUntil = "updateReminderMutedUntil"
+        static let mutedDay = "updateReminderMutedDay"
     }
 
     public init(service: any UpdateService, version: AppVersion?, defaults: UserDefaults = .standard) {
@@ -42,36 +43,34 @@ public final class UpdateStore {
         self.defaults = defaults
         checksAutomatically = defaults.bool(forKey: Key.automatic)
         lastChecked = defaults.object(forKey: Key.lastChecked) as? Date
-        mutedUntil = defaults.object(forKey: Key.mutedUntil) as? Date
-        endMuteIfDue(at: .now)
+        refreshMute()
         if let data = defaults.data(forKey: Key.release), let release = try? JSONDecoder().decode(AppRelease.self, from: data),
            isNewer(release) {
-            status = .available(release)
+            available = release
         }
     }
 
-    public var available: AppRelease? {
-        if case .available(let release) = status { release } else { nil }
-    }
-
-    public var reminder: AppRelease? { mutedUntil == nil ? available : nil }
+    public var reminder: AppRelease? { checksAutomatically && !isMuted ? available : nil }
 
     public func muteForToday(_ now: Date = .now, calendar: Calendar = .current) {
-        mutedUntil = calendar.dateInterval(of: .day, for: now)?.end
-        defaults.set(mutedUntil, forKey: Key.mutedUntil)
+        defaults.set(Self.day(now, calendar), forKey: Key.mutedDay)
+        isMuted = true
     }
 
-    public func endMuteIfDue(at now: Date) {
-        guard let mutedUntil, now >= mutedUntil else { return }
-        self.mutedUntil = nil
-        defaults.removeObject(forKey: Key.mutedUntil)
+    public func refreshMute(_ now: Date = .now, calendar: Calendar = .current) {
+        let next = defaults.array(forKey: Key.mutedDay) as? [Int] == Self.day(now, calendar)
+        if next != isMuted { isMuted = next }
+    }
+
+    private static func day(_ date: Date, _ calendar: Calendar) -> [Int] {
+        [.era, .year, .month, .day].map { calendar.component($0, from: date) }
     }
 
     public func start() {
         guard version != nil, timer == nil else { return }
         timer = Task { [weak self] in
             while !Task.isCancelled {
-                self?.endMuteIfDue(at: .now)
+                self?.refreshMute()
                 self?.checkIfDue()
                 try? await Task.sleep(for: .seconds(3600))
             }
@@ -96,7 +95,7 @@ public final class UpdateStore {
             do throws(UpdateError) {
                 finish(try await service.latestRelease())
             } catch {
-                if isManual { status = .failed(error) }
+                if isManual || error == .newerFormat { status = .failed(error) }
             }
             request = nil
             isManual = false
@@ -110,7 +109,8 @@ public final class UpdateStore {
         lastChecked = .now
         defaults.set(lastChecked, forKey: Key.lastChecked)
         defaults.set(isNewer ? try? JSONEncoder().encode(release) : nil, forKey: Key.release)
-        status = isNewer ? .available(release) : .current
+        available = isNewer ? release : nil
+        status = .finished
     }
 
     private func isNewer(_ release: AppRelease) -> Bool { version.map { release.version > $0 } ?? true }

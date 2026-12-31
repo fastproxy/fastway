@@ -6,15 +6,19 @@ public import SwiftUI
 
 public struct UpdateCard: View {
     private let updates: UpdateStore
+    private let width: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isShown = false
 
-    public init(updates: UpdateStore) { self.updates = updates }
+    public init(updates: UpdateStore, width: CGFloat) {
+        self.updates = updates
+        self.width = width
+    }
 
     public var body: some View {
         ZStack(alignment: .bottomLeading) {
             if isShown, let release = updates.reminder, let asset = release.downloadForThisMac {
-                UpdateStrip(version: release.version, download: asset.url) { updates.muteForToday() }
+                UpdateStrip(version: release.version, download: asset.url, width: width) { updates.muteForToday() }
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -32,6 +36,7 @@ public struct UpdateCard: View {
 private struct UpdateStrip: View {
     let version: AppVersion
     let download: URL
+    let width: CGFloat
     let close: () -> Void
     @Environment(\.openURL) private var openURL
     @State private var isHovered = false
@@ -51,6 +56,7 @@ private struct UpdateStrip: View {
                         Text(version.description)
                             .fontWeight(.medium)
                             .monospacedDigit()
+                            .minimumScaleFactor(0.85)
                             .foregroundStyle(Theme.Inverse.primary)
                     }
                     .lineLimit(1)
@@ -65,7 +71,7 @@ private struct UpdateStrip: View {
             CloseButton(action: close)
         }
         .frame(height: 52)
-        .frame(maxWidth: 200)
+        .frame(width: width - 20)
         .background(Theme.Inverse.surface, in: .rect(cornerRadius: Theme.Radius.floating))
         .padding(10)
         .accessibilityElement(children: .contain)

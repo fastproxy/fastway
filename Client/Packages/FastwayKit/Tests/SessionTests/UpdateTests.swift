@@ -42,13 +42,14 @@ struct UpdateTests {
         #expect(throws: UpdateError.newerFormat) { try UpdateManifest(manifest(schema: 2), platform: "macos", releasePage: page) }
         for url in [
             "https://example.com/fastproxy/fastway/releases/b.zip", "http://github.com/fastproxy/fastway/releases/b.zip",
-            "https://github.com/fastproxy/fastway/releases/../../other/b.zip", "https://github.com/fastproxy/fastway/releases-b.zip"
+            "https://github.com/fastproxy/fastway/releases/../../other/b.zip", "https://github.com/fastproxy/fastway/releases-b.zip",
+            "https://github.com/fastproxy/fastway/releases/%2e%2e/%2e%2e/%2e%2e/other/b.zip"
         ] {
             #expect(throws: UpdateError.unreadable) { try UpdateManifest(manifest(url: url), platform: "macos", releasePage: page) }
         }
     }
 
-    @Test func foundReleaseSurvivesRelaunchAndClosingItsReminderLastsOneDay() async throws {
+    @Test func foundReleaseSurvivesRelaunchAndFailedChecks() async throws {
         let suite = "UpdateTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -62,14 +63,35 @@ struct UpdateTests {
         let offline = StubUpdates(result: .failure(.unreachable))
         let relaunched = UpdateStore(service: offline, version: AppVersion("20261231-1"), defaults: defaults)
         #expect(relaunched.available == release && relaunched.reminder == nil)
-        let midnight = try #require(Calendar.current.dateInterval(of: .day, for: .now)).end
-        relaunched.endMuteIfDue(at: midnight - 1)
-        #expect(relaunched.reminder == nil)
-        relaunched.endMuteIfDue(at: midnight)
+        relaunched.refreshMute(.now + 86_400)
         #expect(relaunched.reminder == release)
+        await relaunched.check().value
+        #expect(relaunched.status == .failed(.unreachable) && relaunched.reminder == release)
         let installed = UpdateStore(service: service, version: release.version, defaults: defaults)
-        #expect(installed.status == .idle)
+        #expect(installed.available == nil)
         await installed.check().value
-        #expect(installed.status == .current)
+        #expect(installed.status == .finished && installed.available == nil)
+    }
+
+    @Test func closingTheReminderFollowsTheLocalCalendarDay() throws {
+        let suite = "UpdateTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let release = try UpdateManifest(manifest(), platform: "macos", releasePage: page).latest
+        defaults.set(try JSONEncoder().encode(release), forKey: "availableRelease")
+        let updates = UpdateStore(service: StubUpdates(result: .success(release)), version: nil, defaults: defaults)
+        var shanghai = Calendar(identifier: .gregorian)
+        shanghai.timeZone = try #require(TimeZone(identifier: "Asia/Shanghai"))
+        var losAngeles = shanghai
+        losAngeles.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+        let closed = try #require(shanghai.date(from: DateComponents(year: 2027, month: 1, day: 5, hour: 22)))
+        updates.muteForToday(closed, calendar: shanghai)
+        updates.refreshMute(closed + 15 * 3600, calendar: losAngeles)
+        #expect(updates.reminder == nil)
+        updates.refreshMute(closed + 3 * 3600, calendar: shanghai)
+        #expect(updates.reminder == release)
+        updates.muteForToday(closed + 365 * 86_400, calendar: shanghai)
+        updates.refreshMute(closed, calendar: shanghai)
+        #expect(updates.reminder == release)
     }
 }

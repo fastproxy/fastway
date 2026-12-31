@@ -28,12 +28,14 @@ public struct SettingsView: View {
     private let session: SessionStore
     private let preferences: Preferences
     private let updates: UpdateStore
+    private let releases: URL
     @Binding private var pane: SettingsPane
 
-    public init(session: SessionStore, preferences: Preferences, updates: UpdateStore, pane: Binding<SettingsPane>) {
+    public init(session: SessionStore, preferences: Preferences, updates: UpdateStore, releases: URL, pane: Binding<SettingsPane>) {
         self.session = session
         self.preferences = preferences
         self.updates = updates
+        self.releases = releases
         _pane = pane
     }
 
@@ -69,7 +71,7 @@ public struct SettingsView: View {
         case .general: GeneralPane(preferences: preferences)
         case .subscription: SubscriptionPane(session: session)
         case .network: NetworkPane(session: session)
-        case .advanced: AdvancedPane(session: session, updates: updates)
+        case .advanced: AdvancedPane(session: session, updates: updates, releases: releases)
         }
     }
 }

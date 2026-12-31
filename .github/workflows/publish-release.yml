@@ -20,6 +20,10 @@ concurrency:
   group: publish-release
   cancel-in-progress: false
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   publish:
     runs-on: ubuntu-24.04
@@ -55,9 +59,12 @@ jobs:
       - name: Write the release notes
         run: |
           jq -r .requirements package/release.json > notes.md
-          last="$(git tag --list "$PLATFORM-*" --merged "$GITHUB_SHA^" --sort=-version:refname | head -n 1)"
+          last=""
+          if [ -f previous/latest.json ]; then
+            last="$(jq -r --arg platform "$PLATFORM" '.platforms[$platform].version // empty' previous/latest.json)"
+          fi
           if [ -n "$last" ]; then
-            { printf '\n## Changes\n\n'; git log --no-merges --format='- %s' "$last..$GITHUB_SHA"; } >> notes.md
+            { printf '\n## Changes\n\n'; git log --no-merges --format='- %s' "refs/tags/$PLATFORM-$last..$GITHUB_SHA"; } >> notes.md
           fi
       - name: Publish the files and make this the latest release
         run: |

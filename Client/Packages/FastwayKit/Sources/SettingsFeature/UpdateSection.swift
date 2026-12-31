@@ -6,6 +6,7 @@ import SwiftUI
 
 struct UpdateSection: View {
     @Bindable var updates: UpdateStore
+    let releases: URL
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -19,39 +20,45 @@ struct UpdateSection: View {
     }
 
     private var title: String {
-        switch updates.status {
-        case .idle: tr("Check for a new version")
-        case .checking: tr("Checking for updates…")
-        case .current: tr("Fastway is up to date")
-        case .available(let release): tr("Version \(release.version.description) is available")
+        if updates.status == .checking { return tr("Checking for updates…") }
+        if let release = updates.available { return tr("Version \(release.version.description) is available") }
+        return switch updates.status {
         case .failed: tr("Couldn’t check for updates")
+        case .finished: tr("Fastway is up to date")
+        case .idle, .checking: tr("Check for a new version")
         }
     }
 
     private var detail: String? {
-        switch updates.status {
-        case .available(let release):
+        if case .failed(let error) = updates.status { return error.message }
+        if updates.status != .checking, let release = updates.available {
             guard release.supports(ProcessInfo.processInfo.operatingSystemVersion) else {
                 return tr("Requires macOS \(release.minimumSystemVersion) or later.")
             }
             guard let asset = release.downloadForThisMac else { return tr("No download is available for this Mac.") }
             return tr("\(asset.size.formatted(.byteCount(style: .file))) · Downloads in your browser")
-        case .failed(let error): return error.message
-        default: return updates.lastChecked.map { tr("Last checked: \($0.formatted(date: .abbreviated, time: .shortened))") }
         }
+        return updates.lastChecked.map { tr("Last checked: \($0.formatted(date: .abbreviated, time: .shortened))") }
     }
 
     @ViewBuilder private var action: some View {
-        switch updates.status {
-        case .checking: ProgressView().controlSize(.small)
-        case .available(let release):
+        if updates.status == .checking {
+            ProgressView().controlSize(.small)
+        } else if updates.status == .failed(.newerFormat) {
+            Button(tr("Open GitHub")) { openURL(releases) }
+        } else if let release = updates.available {
             HStack(spacing: 10) {
                 Button(tr("Release Notes")) { openURL(release.notes) }
                 if let asset = release.downloadForThisMac {
-                    Button(tr("Download")) { openURL(asset.url) }.primaryAction()
+                    Button(tr("Download")) {
+                        openURL(asset.url)
+                        updates.muteForToday()
+                    }
+                    .primaryAction()
                 }
             }
-        default: Button(tr("Check Now")) { updates.check() }
+        } else {
+            Button(tr("Check Now")) { updates.check() }
         }
     }
 }

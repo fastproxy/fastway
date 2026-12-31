@@ -117,8 +117,10 @@ private extension CodingUserInfoKey {
 
 private extension URL {
     func isInside(_ parent: URL) -> Bool {
-        scheme == "https" && user() == nil && port == nil && host() == parent.host()
-            && standardized.path().hasPrefix(parent.path() + "/")
+        let path = path(percentEncoded: true)
+        return scheme == "https" && user() == nil && port == nil && host() == parent.host()
+            && path.hasPrefix(parent.path() + "/") && !path.contains("%") && !path.contains("\\")
+            && path.split(separator: "/").allSatisfy { $0 != "." && $0 != ".." }
     }
 }
 

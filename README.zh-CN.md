@@ -106,7 +106,7 @@ Fastway 自动识别 Clash、Surge、Shadowrocket、Stash、Quantumult X、v2ray
 | 开启系统代理 | 通过代理向 `www.gstatic.com` 和 `cp.cloudflare.com` 发起 HTTPS 检查 | 至少有一个返回 204 后才更改系统设置。 |
 | 组内定时探测 | 默认目标为 `cp.cloudflare.com/generate_204`，优化配置还可能检查特定站点。 | 核对每组的探测网址，或使用手动 `select` 组。 |
 | 确认 **下载** 测试 | 通过选中节点从 `speed.cloudflare.com` 下载 1 MiB | 不确认就不会发起该次测试。 |
-| 检查 SwiftUI 客户端的新版本 | 启动时及每天一次从 `github.com` 获取 `latest.json` | 在**设置 → 高级**关闭**自动检查更新**。 |
+| 检查 SwiftUI 客户端的新版本 | 每天最多成功获取一次 `github.com` 上的 `latest.json`，失败后每小时重试 | 在**设置 → 高级**关闭**自动检查更新**。 |
 
 订阅通过直连刷新。探测和可选优化会产生额外流量，连接前请[核对请求目标与开关](docs/guide.zh-CN.md#优化开关)。本机其他进程可使用回环代理。忽略系统代理设置的应用或在 TUN 中断时运行的应用可能直连。请使用 HTTPS，妥善保管密钥、订阅链接和原始日志。Fastway 无法保证匿名，也无法保证 IP 或账号不会被封禁。
 

@@ -6,6 +6,7 @@ import SwiftUI
 struct AdvancedPane: View {
     let session: SessionStore
     let updates: UpdateStore
+    let releases: URL
 
     var body: some View {
         VStack(spacing: 6) {
@@ -22,7 +23,7 @@ struct AdvancedPane: View {
         .accessibilityElement(children: .combine)
         .frame(maxWidth: .infinity)
         .padding(.vertical, 28)
-        UpdateSection(updates: updates)
+        UpdateSection(updates: updates, releases: releases)
         SettingsGroup {
             SettingsRow(tr("Data Folder")) {
                 Button(tr("Show in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([session.dataDirectory]) }
