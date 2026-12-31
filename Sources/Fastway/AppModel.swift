@@ -311,10 +311,13 @@ final class AppModel {
     }
 
     private func reloadProfile() async throws {
-        profileVersion += 1
         cachedCatalog = nil
-        subscriptionSettings = []
-        subscriptionSettings = try await session.subscriptionSettings()
+        var settings: [SubscriptionSetting] = []
+        defer {
+            subscriptionSettings = settings
+            profileVersion += 1
+        }
+        settings = try await session.subscriptionSettings()
         await loadCachedCatalog()
     }
 

@@ -189,7 +189,12 @@ struct ProfileTests {
         #expect(fields().contains { $0.stringValue == "该订阅地址已存在。" })
         try enter(second)
         try button("添加").performClick(nil)
-        try await wait { !model.profileBusy }
+        let deadline = ContinuousClock.now + .seconds(6)
+        while model.profileBusy && ContinuousClock.now < deadline {
+            page.update()
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        try #require(!model.profileBusy)
         #expect(model.subscriptionSettings.map(\.address) == [original, second])
         let picker = try #require(visible(page.view).compactMap { $0 as? NSPopUpButton }.first)
         #expect(picker.titleOfSelectedItem == model.subscriptionSettings.last?.name)
