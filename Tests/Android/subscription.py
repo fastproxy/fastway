@@ -23,6 +23,8 @@ from emulator import DOMAIN, LOCAL, PACKAGE, Emulator, serve
 
 HOST = "10.0.2.2"  # Android Emulator alias for the host's loopback interface.
 IP = "192.0.2.1"
+LOOKALIKE = "img.wechat.com.example"
+DOMESTIC = "国内 IP 和部分微信域名通过本机网络直连"
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -47,7 +49,7 @@ class Fixture(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_CONNECT(self):
-        if self.server.subscription or self.path not in (f"{DOMAIN}:443", f"{IP}:443"):
+        if self.server.subscription or self.path not in (f"{DOMAIN}:443", f"{IP}:443", f"{LOOKALIKE}:443"):
             self.send_error(502)
             return
         self.server.calls.append((self.server.node, self.path))
@@ -119,6 +121,7 @@ def exercise(device, stack):
     print("Subscription and quota loaded", flush=True)
 
     device.tap("概览")
+    device.find(DOMESTIC)
     device.connect_first_time()
     device.tap("节点")
     device.tap("Alpha")
@@ -135,6 +138,7 @@ def exercise(device, stack):
         print(f"{target} via {node}", flush=True)
 
     tcp("Alpha", DOMAIN)
+    tcp("Alpha", LOOKALIKE)
     expected.append(("Alpha", f"{IP}:443"))
     reply = device.shell(f"(echo cancel; sleep .5) | timeout 5 nc -q 1 -w 3 {IP} 443")
     if reply != "started" or calls != expected:
@@ -148,6 +152,7 @@ def exercise(device, stack):
     device.find(r".*已记住\s+Bravo.*")
     tcp("Bravo", DOMAIN)
     device.disconnect()
+    device.find(DOMESTIC)
     device.tap("连接")
     device.find("断开")
     wait_for_notification(device, "↓ 下载")

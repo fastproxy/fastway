@@ -4,6 +4,10 @@ Fastway includes native Android and macOS clients, a shared Rust forwarding core
 
 ## Android changes
 
+Treat app inclusion and destination routing as separate decisions. Run the [app picker test](Tests/Android/app_routing.py) on a disposable emulator. Check search focus, missing packages, the saved selection and cancellation. Do not publish device inventories.
+
+For the [mobile policy](Core/src/mobile/profile.rs), test both automatic group types and a reimport of the same YAML. Cover absent, false and true legacy flags. Check a suffix, a lookalike, synthetic IPv4 and IPv6 data, global mode and actual TCP and UDP receivers. Missing GeoIP data must reject an edit before any fetch or write. Keep these extra rules out of desktop compilation, manual groups, explicit rules and paired mode. See the [test procedure](docs/benchmarks.md#verify-android-paths-before-comparing-speeds).
+
 | Responsibility | Implementation | Relevant check |
 | --- | --- | --- |
 | VPN lifecycle, permissions and app selection | [Service](Android/app/src/main/java/org/fastway/android/FastwayVpnService.java), [app selection](Android/app/src/main/java/org/fastway/android/AppRouting.java) | [Subscription emulator test](Tests/Android/subscription.py) |

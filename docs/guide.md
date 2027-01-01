@@ -14,8 +14,17 @@
 
 ### Check a phone connection
 
+First check the app, then the destination. In **设置 → 应用分流 → 选择应用**, **仅选中** sends only checked apps into the VPN. **排除选中** leaves them outside it. Disconnect before saving a change and reconnect before testing.
+
+| What you see | What it means | What to check |
+| --- | --- | --- |
+| No entry for the new request | The app may be outside the VPN | Clear the search and check its package against the saved mode. |
+| `DIRECT` despite a remembered node | The connection entered the VPN and matched a direct rule | Inspect the matching suffix or GeoIP rule. A pin controls a group only after routing selects it. |
+| The same policy after importing YAML | The mobile core recognizes the standard profile by its content | Use an explicit rule list for custom routing. To disable the other optimized additions too, set `x-fastway-optimized: false`. |
+| Adding a source fails before download | The required GeoIP data may be missing or invalid | Verify the installation and bundled data before retrying. Keep the previous profile. |
+
 1. Compare one included app with one excluded app. Only included traffic appears in Fastway. Check **流量** for the actual route and matched rule.
-2. If a domain rule misses, check whether the app resolves names itself or uses encrypted DNS. A connection to a literal IP can match different rules.
+2. If a domain rule misses, check whether the app resolves names itself or uses encrypted DNS. In rule mode, standard subscriptions [route literal mainland China IPs and selected WeChat domains directly](../Android/README.md#changes-in-build-7). Check a new connection for `GEOIP` or `DOMAIN-SUFFIX` and a `DIRECT` route. Use global mode or explicit rules to change that behavior.
 3. If a provider changes a pinned node, check the refresh result before clearing the cache. [Subscription management](../Android/README.md#connect-a-subscription) describes how to release a pin.
 
 ### Set up the AppKit client

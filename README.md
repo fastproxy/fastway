@@ -6,7 +6,9 @@ English · [简体中文](README.zh-CN.md) · [User guide](docs/guide.md) · [Pr
 
 Fastway routes traffic through subscription nodes or a gateway you operate. The Android VPN and Mac clients share a Rust core that also runs on Linux. Choose which apps enter the tunnel, then decide which nodes may see each destination.
 
-**Android 0.2.3 (build 5)** pauses live speed updates while the screen is off. The VPN keeps forwarding traffic and counting bytes. The TCP relay shared with macOS TUN can send more data between acknowledgments when the receiver allows it. [See what changed](Android/README.md#changes-in-build-5).
+**Android 0.2.5 (build 7)** lets you [search by app or package name](Android/README.md#changes-in-build-7) and keep your selections as you type.
+
+**Check your route before upgrading.** In rule mode, standard Android subscriptions now send connections to mainland China IPs and selected WeChat domains directly over the device network, even if you turned this off in 0.2.4. Those destinations can see your network’s public IP. A pinned proxy only handles traffic routed to its group. To use the proxy for new VPN connections, select **全局** (global) or [define your own rules](docs/guide.md#check-a-phone-connection).
 
 | Device | Start here | Traffic entry point |
 | --- | --- | --- |

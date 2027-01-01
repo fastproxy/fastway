@@ -13,6 +13,8 @@ Use the [notice generator](scripts/distribution-notices.py) for the full depende
 
 ## Android build inputs
 
+The [standard Android route policy](Core/src/mobile/profile.rs) uses the bundled GeoIP data to classify literal IP addresses. Check the data hashes and notices together when changing the bundle. The [app picker](Android/app/src/main/java/org/fastway/android/AppRoutingActivity.java) loads launcher icons from installed packages at runtime. Those icons are outside the APK asset inventory.
+
 The [Android build](Android/build-native.sh) links Core with the mobile feature and the Tunnel packet worker into `libfastway_android.so`. Use the [Android lockfile](Android/native/Cargo.lock) for the JNI and networking dependency graph. The standalone Linux inventory does not describe this binary.
 
 The Gradle wrapper pins its distribution checksum in [gradle-wrapper.properties](Android/gradle/wrapper/gradle-wrapper.properties). Keep the wrapper notices with its scripts. [Compare the packaged JNI library](Android/README.md#check-the-package--核对安装包) with the ARM64 output of the same Cargo build. Gradle preserves the bytes stripped by Cargo. The wrapper checksum covers the Gradle download only.

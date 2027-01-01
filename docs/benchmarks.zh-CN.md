@@ -15,7 +15,28 @@
 
 ## 先核对 Android 路径，再比较速度
 
-按 [Android 验证步骤](../Android/README.md#check-the-package--核对安装包)使用合成数据，分别记录三类结果。
+### Android 0.2.5 分流验证
+
+响应变快有可能是请求绕过了代理。对照时固定应用接管范围、模式、目标和节点。每条新连接先核对接收端，再纳入吞吐统计。
+
+[移动端测试](../Core/src/mobile/tests.rs)用合成 GeoIP 数据将一个回环 IP 临时归为 CN，用本机服务接收流量。域名匹配测试无需访问微信。
+
+```sh
+(cd Core && cargo test --locked --features mobile --lib mobile::tests)
+```
+
+| 场景 | 预期结果 |
+| --- | --- |
+| 规则模式，命中地址库的纯 IP | 直连 TCP 和 UDP 接收端收到测试载荷。 |
+| 规则模式，比较 `img.wechat.com` 与 `img.wechat.com.example` | 只有前者命中微信域名后缀。 |
+| 全局模式，同一个被接管的应用 | 新连接交给自动策略组。 |
+| 应用已排除 | 单独检查外部接收端。该请求不能用于测量隧道吞吐。 |
+
+用空白模拟器分别运行[应用分流与订阅测试](../Android/README.md#verify-forwarding--核对实际转发)。应用选择测试只验证保存结果，实际流量去向还需核对接收端。
+
+### 负载与接收端
+
+按 [Android 验证步骤](../Android/README.md#verify-forwarding--核对实际转发)使用合成数据，分别记录三类结果。
 
 | 负载 | 核对内容 |
 | --- | --- |

@@ -2,7 +2,7 @@
 
 [简体中文](privacy.md) · [Client guide](../docs/guide.md) · [Measurements](../docs/benchmarks.md#paired-privacy-modes)
 
-For a phone that shows a port restriction in its notification, use the [Android gateway checks](private-proxy.en.md#pair-an-android-phone). That message can appear when the screen turns off. It does not identify a change of transport.
+For [Android pairing](private-proxy.en.md#pair-an-android-phone), confirm the phone is using its private gateway and that the test app is included. The standard subscription’s automatic direct routes apply only in profile mode. Excluded apps remain outside the VPN in either mode.
 
 Choose one mode for one paired device. Build the client and server from the same revision. Generate fresh keys and issuers for each additional listener. For several gateways in an adaptive group, use [paired H2 paths](private-proxy.en.md#combine-paired-gateways) instead.
 

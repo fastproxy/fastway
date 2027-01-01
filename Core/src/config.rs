@@ -32,7 +32,7 @@ pub struct Profile {
     #[serde(default)]
     pub mode: Mode,
     #[serde(default)]
-    x_fastway_optimized: bool,
+    pub(crate) x_fastway_optimized: bool,
     #[serde(default)]
     x_fastway_domestic_direct: bool,
     pub x_fastway_mux: Option<bool>,
@@ -578,7 +578,7 @@ impl Profile {
         Ok(())
     }
 
-    fn optimize_routes(&mut self, implicit_rules: bool) {
+    fn optimize_routes(&mut self, implicit_rules: bool, extra_auto_rules: &[&str]) {
         let index = self.rules.len() - 1;
         if implicit_rules
             && let [auto] = self.proxy_groups.as_slice()
@@ -628,7 +628,8 @@ impl Profile {
                 index..index,
                 DIRECT_DOMAINS
                     .iter()
-                    .map(|domain| format!("DOMAIN-SUFFIX,{domain},DIRECT")),
+                    .map(|domain| format!("DOMAIN-SUFFIX,{domain},DIRECT"))
+                    .chain(extra_auto_rules.iter().map(|&rule| rule.to_owned())),
             );
         }
     }
@@ -731,7 +732,10 @@ impl CompiledProfile {
     }
 
     pub fn parse(data: &[u8]) -> Result<Self> {
-        let mut profile: Profile = parse_yaml(data)?;
+        Self::compile(parse_yaml(data)?, &[])
+    }
+
+    pub(crate) fn compile(mut profile: Profile, extra_auto_rules: &[&str]) -> Result<Self> {
         ensure!(
             !profile.proxies.is_empty() || !profile.proxy_providers.is_empty(),
             "profile has no nodes or providers"
@@ -869,7 +873,7 @@ impl CompiledProfile {
                 .push(format!("MATCH,{}", profile.proxy_groups[0].name));
         }
         if profile.x_fastway_optimized && profile.x_fastway_standby.is_none() {
-            profile.optimize_routes(implicit_rules);
+            profile.optimize_routes(implicit_rules, extra_auto_rules);
         }
         if profile.x_fastway_domestic_direct {
             profile.add_domestic_routes()?;

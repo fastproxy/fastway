@@ -15,7 +15,28 @@ Build both revisions in release mode with their own lockfiles. Record the source
 
 ## Verify Android paths before comparing speeds
 
-Run the [Android checks](../Android/README.md#check-the-package--核对安装包) with synthetic data. Keep three results separate.
+### Android 0.2.5 routing checks
+
+A faster response can mean that the connection skipped the proxy. Hold the app selection, mode, destination and node constant. Check the receiver for each new flow before including it in a throughput comparison.
+
+Run the [mobile tests](../Core/src/mobile/tests.rs) with synthetic GeoIP data and loopback receivers. The fixture classifies a loopback IP as CN for the test only. It checks domain matching without contacting WeChat.
+
+```sh
+(cd Core && cargo test --locked --features mobile --lib mobile::tests)
+```
+
+| Case | Expected observation |
+| --- | --- |
+| Rule mode, matching literal IP | The direct TCP and UDP receivers get the test payload. |
+| Rule mode, `img.wechat.com` versus `img.wechat.com.example` | Only the first name matches the WeChat suffix. |
+| Global mode, same in-scope app | The automatic group handles the new connection. |
+| App excluded from VPN | Check the external receiver separately. This request cannot measure tunnel throughput. |
+
+Run the [picker and subscription fixtures](../Android/README.md#verify-forwarding--核对实际转发) separately on a clean emulator. The picker checks saved choices. It does not establish where packets went.
+
+### Workloads and recipients
+
+Run the [Android checks](../Android/README.md#verify-forwarding--核对实际转发) with synthetic data. Keep three results separate.
 
 | Workload | What to verify |
 | --- | --- |

@@ -2,7 +2,7 @@
 
 [English](privacy.en.md) · [客户端指南](../docs/guide.zh-CN.md) · [测量方法](../docs/benchmarks.zh-CN.md#固定隐私模式)
 
-手机通知显示端口限制时，先按[手机配对说明](private-proxy.md#配对-android-手机)核对目标。Android 熄屏后会暂停显示速率，单凭通知变化无法判断传输协议是否切换。
+[Android 配对](private-proxy.md#配对-android-手机)后，检查当前使用的是私人网关，测试应用也在接管范围内。标准订阅的自动直连仅适用于配置模式。两种模式下，排除的应用都会绕过 VPN。
 
 为一台设备选择一种模式。客户端和服务端从同一提交构建。每套监听器分别生成密钥和签发材料。如果要在自适应组中组合多台网关，请使用[已配对的 H2 路径](private-proxy.md#组合多台网关)。
 

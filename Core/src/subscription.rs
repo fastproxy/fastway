@@ -234,7 +234,7 @@ fn can_remove(profile: &Profile) -> bool {
     profile.proxy_providers.len() > 1 && simple_auto(profile)
 }
 
-fn auto_policy(profile: &Profile) -> Option<&str> {
+pub(crate) fn auto_policy(profile: &Profile) -> Option<&str> {
     if !simple_auto(profile) {
         return None;
     }

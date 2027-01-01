@@ -11,14 +11,16 @@
 | macOS SwiftUI | [Preview](../README.md#swiftui-client-preview) · [发布与升级](releases.zh-CN.md) | [运行模式](macos-client-run-mode.zh-CN.md) · [授权](macos-client-tun-authorization.zh-CN.md) |
 | Linux | [Core and gateway · 内核与网关](../deploy/linux.md) | [Checks · 本地测试](../AGENTS.md#verify-the-change) |
 
-## Android 0.2.3 and Mac TUN · 本次更新
+## Android 0.2.5 · 应用分流与自动直连
 
 [Verify the packaged JNI library · 核对包内原生库](../Android/README.md#check-the-package--核对安装包) · [Mac packet latency](benchmarks.md#packet-worker-comparison-for-android-023) · [Mac 转发延迟](benchmarks.zh-CN.md#android-023-的转发器对照)
 
 | Question · 问题 | English | 简体中文 |
 | --- | --- | --- |
-| What changed on the phone? · 转发与熄屏采样 | [Build 5](../Android/README.md#changes-in-build-5) | [构建 5](../Android/README.md#构建-5-的变化) |
-| How much CPU and memory did it use? · CPU 与内存占用 | [Android measurements](benchmarks.md#android-023-on-a-local-vpn) | [Android 实测](benchmarks.zh-CN.md#android-023-本地-vpn-实测) |
+| How do I select apps and check automatic routes? · 应用分流和国内直连 | [Build 7](../Android/README.md#changes-in-build-7) | [构建 7](../Android/README.md#构建-7-的变化) |
+| Why did a pinned connection go direct? · 固定节点后仍然直连 | [Check the route](guide.md#check-a-phone-connection) | [核对实际线路](guide.zh-CN.md#核对手机上的实际线路) |
+| What changed in the relay and screen-off sampling? · 转发与熄屏采样 | [Build 5](../Android/README.md#changes-in-build-5) | [构建 5](../Android/README.md#构建-5-的变化) |
+| How did build 5 perform? · 构建 5 的 CPU 与内存占用 | [Android measurements](benchmarks.md#android-023-on-a-local-vpn) | [Android 实测](benchmarks.zh-CN.md#android-023-本地-vpn-实测) |
 | Why is an upload still connected? · 上传后连接仍在 | [TCP close behavior](guide.md#when-a-tcp-transfer-ends) | [半关闭与超时](guide.zh-CN.md#tcp-传输何时结束) |
 | How do I check a cancellation? · 取消下载后如何验证 | [Packet tests](benchmarks.md#tun-packet-worker) | [数据包测试](benchmarks.zh-CN.md#tun-数据包转发) |
 

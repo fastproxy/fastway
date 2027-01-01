@@ -1,4 +1,5 @@
 use super::{Engine, command};
+use crate::config::{Input, Network};
 use axum::{Router, routing::get};
 use serde_json::{Value, json};
 use std::{
@@ -10,7 +11,11 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
-use tokio::net::TcpListener;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, UdpSocket, UnixStream},
+    time::{Duration, timeout},
+};
 
 const LOCAL: &str = r#"
 proxies:
@@ -68,6 +73,22 @@ impl App {
     async fn start(&mut self) {
         self.engine = Some(Engine::start(&self.root).await.unwrap());
     }
+
+    fn with_geoip() -> Self {
+        let app = Self::new();
+        app.install_geoip();
+        app
+    }
+
+    fn install_geoip(&self) {
+        let assets = self.root.join("assets");
+        fs::create_dir_all(&assets).unwrap();
+        fs::write(
+            assets.join("geoip.yaml"),
+            "CN: [127.0.0.1/32, '2001:db8::/64']",
+        )
+        .unwrap();
+    }
 }
 
 impl Drop for App {
@@ -94,6 +115,260 @@ async fn subscription(bodies: &'static [&'static str]) -> (String, Arc<AtomicUsi
     );
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     (url, calls)
+}
+
+async fn domestic_subscription() -> App {
+    let mut app = App::with_geoip();
+    let (address, _) = subscription(&[FIRST]).await;
+    app.ok(json!({"op":"add","address":address,"minutes":30}))
+        .await;
+    app.start().await;
+    app
+}
+
+#[tokio::test]
+async fn domestic_direct_matches_only_china_ips_and_wechat_suffixes_without_dns() {
+    let app = domestic_subscription().await;
+    let profile = app.engine.as_ref().unwrap().state.profile();
+    for network in [Network::Tcp, Network::Udp] {
+        for (host, expected) in [
+            ("127.0.0.1", "DIRECT"),
+            ("2001:db8::1", "DIRECT"),
+            ("img.wechat.com", "DIRECT"),
+            ("servicewechat.com", "DIRECT"),
+            ("a.weixinbridge.com", "DIRECT"),
+            ("weixinsxy.com", "DIRECT"),
+            ("mmbiz.qpic.cn", "DIRECT"),
+            ("szfile.weixin.qq.com", "DIRECT"),
+            ("notwechat.com", "AUTO"),
+            ("wechat.com.example", "AUTO"),
+            ("unrelated.example", "AUTO"),
+            ("192.0.2.1", "AUTO"),
+            ("10.0.2.2", "AUTO"),
+        ] {
+            let input = Input {
+                host,
+                port: 443,
+                ip: host.parse().ok(),
+                network,
+                resolved: None,
+                executable: None,
+            };
+            let rule = profile
+                .rules
+                .iter()
+                .find(|rule| rule.evaluate(&input, &profile.sets).unwrap())
+                .unwrap();
+            assert_eq!(rule.target, expected, "{host}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn domestic_direct_delivers_tcp_and_udp_to_the_literal_ip() {
+    let app = domestic_subscription().await;
+    let engine = app.engine.as_ref().unwrap();
+    let local = "127.0.0.1:5000".parse().unwrap();
+    let tcp = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let udp = UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+    let (mut client, stream) = UnixStream::pair().unwrap();
+    let (mut sender, datagrams) = UnixStream::pair().unwrap();
+    client.write_all(b"image").await.unwrap();
+    sender.write_all(b"\0\x05image").await.unwrap();
+    timeout(Duration::from_secs(3), async {
+        tokio::select! {
+            result = engine.tcp(local, tcp.local_addr().unwrap(), None, stream) => panic!("TCP stopped: {result:?}"),
+            result = engine.udp(local, udp.local_addr().unwrap(), None, datagrams) => panic!("UDP stopped: {result:?}"),
+            () = async {
+                let mut bytes = [0; 5];
+                tcp.accept().await.unwrap().0.read_exact(&mut bytes).await.unwrap();
+                assert_eq!(&bytes, b"image");
+                let mut packet = [0; 16];
+                let n = udp.recv(&mut packet).await.unwrap();
+                assert_eq!(&packet[..n], b"image");
+            } => {}
+        }
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn unrelated_names_and_global_mode_still_reach_the_subscription_proxy() {
+    let mut app = App::with_geoip();
+    let proxy = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = proxy.local_addr().unwrap().port();
+    let source = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = format!("http://{}/nodes", source.local_addr().unwrap());
+    let router = Router::new().route(
+        "/nodes",
+        get(move || async move {
+            format!("proxies: [{{name: shared, type: http, server: 127.0.0.1, port: {port}}}]")
+        }),
+    );
+    tokio::spawn(async move { axum::serve(source, router).await.unwrap() });
+    app.ok(json!({"op":"add","address":address,"minutes":30}))
+        .await;
+    app.start().await;
+    let engine = app.engine.as_ref().unwrap();
+    let local = "127.0.0.1:5000".parse().unwrap();
+    let direct = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let remote = direct.local_addr().unwrap();
+    for (mode, domain) in [("rule", Some("unrelated.example")), ("global", None)] {
+        app.ok(json!({"op":"mode","mode":mode})).await;
+        let (_client, stream) = UnixStream::pair().unwrap();
+        let host = domain.unwrap_or("127.0.0.1");
+        let prefix = format!("CONNECT {host}:{} ", remote.port());
+        timeout(Duration::from_secs(3), async {
+            tokio::select! {
+                result = engine.tcp(local, remote, domain.map(str::to_owned), stream) => panic!("TCP stopped: {result:?}"),
+                _ = direct.accept() => panic!("unexpected direct connection"),
+                () = async {
+                    let mut request = vec![0; prefix.len()];
+                    proxy.accept().await.unwrap().0.read_exact(&mut request).await.unwrap();
+                    assert_eq!(request, prefix.as_bytes());
+                } => {}
+            }
+        }).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn domestic_direct_upgrade_preserves_pins_yaml_and_cached_subscriptions() {
+    let mut app = App::with_geoip();
+    let (address, calls) = subscription(&[FIRST]).await;
+    app.ok(json!({"op":"add","address":address,"minutes":30}))
+        .await;
+    assert_eq!(
+        app.status().await["subscriptions"][0]["domesticDirect"],
+        true
+    );
+    app.start().await;
+    app.ok(json!({"op":"select","group":"AUTO","name":"shared","remember":true}))
+        .await;
+    app.engine = None;
+    let path = app.root.join("state/profile.json");
+    let original: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(original.get("domesticDirect").is_none());
+    let pinned = app.status().await;
+    let identity = &pinned["groups"][0]["fixedIdentity"];
+    assert!(identity.is_string());
+    assert_eq!(pinned["groups"][1]["name"], "域名策略 · OpenAI / Codex");
+    let rules = pinned["rules"].as_array().unwrap();
+    assert_eq!(rules[rules.len() - 2], "GEOIP,CN,DIRECT,no-resolve");
+    assert_eq!(rules.last().unwrap(), "MATCH,AUTO");
+    for flag in [None, Some(false), Some(true)] {
+        let mut legacy = original.clone();
+        if let Some(value) = flag {
+            legacy["domesticDirect"] = value.into();
+        }
+        let previous = legacy.to_string();
+        fs::write(&path, &previous).unwrap();
+        let offline = app.status().await;
+        assert_eq!(offline["subscriptions"][0]["domesticDirect"], true);
+        assert_eq!(offline["rules"], pinned["rules"]);
+        assert_eq!(offline["groups"][0]["fixedIdentity"], *identity);
+        app.start().await;
+        let live = app.status().await;
+        assert_eq!(live["subscriptions"], offline["subscriptions"]);
+        assert_eq!(live["rules"], pinned["rules"]);
+        assert_eq!(live["remembered"], json!(["AUTO"]));
+        assert_eq!(live["groups"][0]["fixedIdentity"], *identity);
+        app.engine = None;
+        assert_eq!(fs::read_to_string(&path).unwrap(), previous);
+    }
+    assert!(
+        app.run(json!({"op":"domesticDirect","enabled":false}), "")
+            .await["error"]
+            .is_string()
+    );
+    app.ok(json!({"op":"clearPins"})).await;
+    let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(saved.get("domesticDirect").is_none());
+    assert_eq!(saved["yaml"], original["yaml"]);
+    app.ok(json!({"op":"policy","policy":"adaptive"})).await;
+    let (other, others) = subscription(&[SECOND]).await;
+    app.ok(json!({"op":"add","address":other,"minutes":15}))
+        .await;
+    let updated = app.status().await;
+    assert_eq!(updated["subscriptions"][0]["domesticDirect"], true);
+    assert_eq!(updated["subscriptions"][1]["domesticDirect"], true);
+    assert_eq!(updated["groups"][0]["kind"], "adaptive");
+    assert_eq!(updated["rules"], pinned["rules"]);
+    app.ok(json!({"op":"remove","provider":updated["subscriptions"][1]["name"]}))
+        .await;
+    assert_eq!(
+        app.status().await["subscriptions"][0]["domesticDirect"],
+        true
+    );
+    let report = app
+        .run(json!({"op":"import"}), original["yaml"].as_str().unwrap())
+        .await;
+    assert_eq!(report["providers"], 1);
+    let imported = app.status().await;
+    assert_eq!(imported["subscriptions"][0]["domesticDirect"], true);
+    assert_eq!(imported["rules"], pinned["rules"]);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(others.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn missing_or_invalid_geoip_rejects_subscription_edits_before_fetch_or_save() {
+    let app = App::with_geoip();
+    let (address, calls) = subscription(&[FIRST]).await;
+    app.ok(json!({"op":"add","address":address,"minutes":30}))
+        .await;
+    let (other, others) = subscription(&[SECOND]).await;
+    let path = app.root.join("state/profile.json");
+    let previous = fs::read(&path).unwrap();
+    let geoip = app.root.join("assets/geoip.yaml");
+    fs::remove_file(&geoip).unwrap();
+    for data in [None, Some("CN: [invalid]")] {
+        if let Some(data) = data {
+            fs::write(&geoip, data).unwrap();
+        }
+        let reply = app
+            .run(json!({"op":"add","address":other,"minutes":15}), "")
+            .await;
+        assert!(reply["error"].is_string());
+        assert_eq!(fs::read(&path).unwrap(), previous);
+    }
+    app.install_geoip();
+    assert_eq!(app.status().await["providers"][0]["nodes"], 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(others.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn domestic_direct_cannot_override_explicit_rules_manual_groups_or_custom_data() {
+    let app = App::with_geoip();
+    let (address, calls) = subscription(&[FIRST]).await;
+    for custom in [
+        json!({"rules":["MATCH,AUTO"]}),
+        json!({"rules":["DOMAIN-SUFFIX,wechat.com,REJECT","MATCH,AUTO"]}),
+        json!({"proxy-groups":[{"name":"AUTO","type":"select","use":["p"]}]}),
+        json!({"proxy-groups":[{"name":"AUTO","type":"adaptive","use":["p"],"disable-udp":true}]}),
+        json!({"x-fastway-geoip":"custom.dat"}),
+        json!({"x-fastway-optimized":false}),
+    ] {
+        let mut profile = json!({
+            "x-fastway-optimized":true,
+            "proxy-providers":{"p":{"type":"http","url":address}}
+        });
+        profile
+            .as_object_mut()
+            .unwrap()
+            .extend(custom.as_object().unwrap().clone());
+        let report = app.run(json!({"op":"import"}), &profile.to_string()).await;
+        assert_eq!(report["providers"], 1, "{report}");
+        let before = app.status().await;
+        assert!(before["subscriptions"][0]["domesticDirect"].is_null());
+        let rules = before["rules"].as_array().unwrap();
+        assert!(!rules.contains(&json!("GEOIP,CN,DIRECT,no-resolve")));
+        assert!(!rules.contains(&json!("DOMAIN-SUFFIX,wechat.com,DIRECT")));
+        if let Some(explicit) = custom["rules"][0].as_str() {
+            assert!(rules.contains(&json!(explicit)));
+        }
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -181,7 +456,7 @@ async fn invalid_import_leaves_previous_profile_and_route_usable() {
 
 #[tokio::test]
 async fn fresh_add_edit_policy_and_remove_use_the_shared_subscription_model() {
-    let app = App::new();
+    let app = App::with_geoip();
     let (bad, _) = subscription(&["invalid"]).await;
     let (address, calls) = subscription(&[FIRST]).await;
     for rejected in [bad.as_str(), "http://example.invalid/private-url"] {
@@ -235,7 +510,7 @@ async fn fresh_add_edit_policy_and_remove_use_the_shared_subscription_model() {
 
 #[tokio::test]
 async fn remembered_endpoint_survives_collision_and_rejects_changed_refresh_live_or_offline() {
-    let mut app = App::new();
+    let mut app = App::with_geoip();
     let (address, calls) = subscription(&[FIRST, SECOND]).await;
     let (other, others) = subscription(&[SECOND]).await;
     app.ok(json!({"op":"add","address":address,"minutes":60}))
@@ -355,7 +630,7 @@ async fn remote_rule_updates_are_explicit_and_preserve_the_last_valid_revision()
 #[tokio::test]
 async fn redirects_reject_cleartext_hostnames_and_do_not_forward_the_subscription_secret() {
     use axum::{http::HeaderMap, response::Redirect};
-    let app = App::new();
+    let app = App::with_geoip();
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
     let target = format!("http://localhost:{}/nodes", address.port());
@@ -546,7 +821,7 @@ async fn paired_engine_rejects_mismatched_identity_and_invalid_ports() {
 
 #[tokio::test]
 async fn replacement_commits_new_provider_and_releases_pins_together() {
-    let mut app = App::new();
+    let mut app = App::with_geoip();
     let (original, _) = subscription(&[FIRST]).await;
     let (replacement, _) = subscription(&[SECOND]).await;
     let (bad, _) = subscription(&["invalid"]).await;

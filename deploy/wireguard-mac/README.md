@@ -2,7 +2,7 @@
 
 Use this procedure for one local H2 node. Fastway runs WireGuard in userspace behind its existing proxy and TUN. The device uses the selected physical uplink and its own WireGuard keys. Keep the original H2 pairing in place.
 
-When checking Mac TUN throughput, hold the WireGuard peer and MTU constant. The [local packet benchmark](../../docs/benchmarks.md#packet-worker-comparison-for-android-023) measures the shared TCP worker without the WireGuard hop.
+For a Mac TUN comparison, keep the WireGuard peer, MTU and destination rule fixed. Check that the selected path actually reaches the peer. The [packet benchmark](../../docs/benchmarks.md#packet-worker-comparison-for-android-023) covers the local worker alone. Android subscription rules do not configure this Mac profile.
 
 | Profile | UDP 51821 | Next step |
 | --- | --- | --- |

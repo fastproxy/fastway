@@ -403,7 +403,7 @@ final class SettingsPage extends Page {
             add(form, label("更换地址成功后，会清除所有策略组的固定记录。", 13), 6);
         }
         if (existing == null && !host.status().optBoolean("configured")) {
-            add(form, label("新配置会直连 .cn 和部分常用域名。测速优选最多向三个节点发送目标地址，可改为自适应。定时检测会访问 cp.cloudflare.com、chatgpt.com 和 openai.com。要关闭检测，请导入仅含手动 select 组的配置。", 13), 8);
+            add(form, label("规则模式会直连国内 IP、.cn 域名、部分微信域名和其他常用域名。测速优选最多向三个节点发送目标地址，可改为自适应。定时检测会访问 cp.cloudflare.com、chatgpt.com 和 openai.com。要关闭检测，请导入仅含手动 select 组的配置。", 13), 8);
         }
 
         SubscriptionForm fields = new SubscriptionForm(existing, address, minutes);

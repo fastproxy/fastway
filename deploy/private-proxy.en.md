@@ -27,6 +27,8 @@ Preview the intended flags with `fastway-server plan --unified --workers 2 --jso
 
 ## Pair an Android phone
 
+Check **设置 → 应用分流** before connecting. Choose a test app by its package name and verify that the saved mode includes it. Pairing does not import the [automatic rules for standard subscriptions](../Android/README.md#changes-in-build-7).
+
 After pairing, request a known public IPv4 web resource with the screen on and again with it off. Check delivery at the receiver. When live rates pause, the notification can show the 80/443 restriction. Wake the phone and check the total bytes before changing the listener.
 
 Start with a new listener and the [phone pairing screen](../Android/README.md#private-gateway). The phone generates its own key. In step 2 below, use the exported `client.csr` in place of the desktop request. Never provision the phone with another client's key.

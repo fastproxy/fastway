@@ -47,6 +47,7 @@ final class OverviewPage extends Page {
             host.chooseRoute(host.privateMode() ? Route.PROFILE : Route.PRIVATE));
     private final Button[] modeButtons = new Button[Mode.values().length];
     private final TextView source = title("", 18), status = label("", 13);
+    private final TextView domestic = label("国内 IP 和部分微信域名通过本机网络直连", 13);
     private final TextView headline = title("", 54), detail = label("", 14), warning = label("", 14);
     private final SpeedField field = new SpeedField(host);
     private final TextView privateResult = label("", 14);
@@ -94,6 +95,8 @@ final class OverviewPage extends Page {
             controls.addView(item, flexible());
         }
         add(dashboard, controls, 16);
+        domestic.setGravity(Gravity.CENTER);
+        add(dashboard, domestic, 8);
         headline.setMaxLines(1);
         headline.setAutoSizeTextTypeUniformWithConfiguration(20, 56, 2, TypedValue.COMPLEX_UNIT_SP);
         headline.setMinimumHeight(dp(75));
@@ -136,6 +139,9 @@ final class OverviewPage extends Page {
         updateConnection(snapshot);
         String mode = text(snapshot, "mode");
         controls.setVisibility(privateRoute ? GONE : VISIBLE);
+        JSONObject subscription = array(snapshot, "subscriptions").optJSONObject(0);
+        domestic.setVisibility(!privateRoute && mode.equals(Mode.RULE.value) && subscription != null
+                && subscription.optBoolean("domesticDirect") ? VISIBLE : GONE);
         for (Mode item : Mode.values()) {
             Button button = modeButtons[item.ordinal()];
             boolean selected = mode.equals(item.value);

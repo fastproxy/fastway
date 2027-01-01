@@ -7,7 +7,7 @@
     <string name="pick">选择 %1$s</string>
     <string name="replace">更换 %1$s</string>
     <string name="live_speed">↓ 下载 %1$s　 ↑ 上传 %2$s</string>
-    <string name="apps_selected">已选 %1$d 项 · %2$s</string>
+    <string name="apps_selected">已选 %1$d 项</string>
     <string name="app_coverage">"系统 VPN  ·  %1$s"</string>
     <string name="up_rate">"↓ 下载     ↑ 上传 %1$s"</string>
     <string name="transport_selection">"新连接   ·   %1$s"</string>

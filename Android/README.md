@@ -1,4 +1,4 @@
-# Fastway for Android 0.2.3
+# Fastway for Android 0.2.5
 
 [简体中文](#安卓客户端) · [English](#android-client) · [Build](#build) · [Verify](#verify)
 
@@ -12,13 +12,31 @@
 
 支持 Android 13 及以上的 ARM64 手机。原生 Android 界面通过 JNI 在应用内运行 [Fastway Rust Core](../Core/src/mobile.rs)，使用系统 VPN 接收数据包。**只用订阅时，无需服务器、证书或电脑端代理。**
 
+### 构建 7 的变化
+
+**应用分流** 支持按应用名称或包名连续搜索。断开 VPN，打开 **设置 → 应用分流 → 选择应用**。先选 **仅选中** 或 **排除选中**，根据图标和包名勾选应用，再点 **保存**。清除搜索会保留勾选，**取消** 放弃这次修改。**全部应用** 只预览可启动的应用，实际接管范围包括没有启动图标的应用，Fastway 自身除外。
+
+如果无法保存，先清空搜索。**仅选中** 和 **排除选中** 都需要至少勾选一项。已卸载或不可用的应用仍在列表中时，先移除这些项。图标相似时请核对包名。
+
+**国内 IP 和部分微信域名** 已纳入标准订阅的 **规则** 模式。通过 **添加订阅** 创建的标准配置会自动使用这些规则。升级后即使 0.2.4 的开关原来为关闭，也会生效。概览页会显示直连提示。使用这些规则无需在应用分流里排除微信。
+
+同一配置下的所有订阅和 VPN 接管的所有应用共用以下规则。命中的 TCP 和 UDP 连接通过本机网络直连，目的服务可看到本机网络的出口地址。
+
+- **仅有 IP 地址的连接**。内置 GeoIP 库将目标 IPv4 或 IPv6 归为中国大陆时直连。`GEOIP,CN,DIRECT,no-resolve` 不会为其他域名额外查询 DNS。地址归属取决于随包数据。
+- **微信相关域名**。`wechat.com`、`servicewechat.com`、`weixinbridge.com`、`weixinsxy.com` 及其子域名直连。原有的 `.cn` 和 `qq.com` 规则已覆盖 `qpic.cn` 和 `weixin.qq.com`。
+
+其他目标仍按原规则和已记住的节点转发。要让新连接统一使用代理，可切到 **全局**。需要自行指定哪些目标直连时，导入含明确规则的本地配置。已有明确规则、手动选择组和私人网关不受此次更新影响。
+
+重新导入相同的标准订阅 YAML 也会启用这些规则。更换自动策略或重新固定节点不会取消直连。**全局** 只影响已接管的新连接，排除的应用和订阅刷新仍走本机网络。
+
+覆盖安装前核对包名 `org.fastway.android`、版本 `0.2.5`、构建号 `7` 和签名。卸载会清除本机密钥。
+
 ### 构建 5 的变化
 
 [模拟器实测](../docs/benchmarks.zh-CN.md#android-023-本地-vpn-实测)中，保持 128 条连接时，原生堆新增分配中位数从 20.03 降至 12.21 MiB。每个转发方向的复制缓冲区从 64 降至 32 KiB。持续积压时，扩大的 TCP 窗口仍可能增加内存用量。
 
 - **TCP 转发** 调整了与 macOS TUN 共用的本地 TCP 窗口，减少大文件传输中等待确认的次数。接收端仍可缩小窗口或暂停接收。Android 还缩小了每条 TCP 连接预留的转发缓冲区。
 - **熄屏** VPN 继续转发和累计用量，通知改为显示应用接管范围或私人网关的端口限制。亮屏后恢复速率采样。采样间隔超过 2.5 秒时，图表从新样本开始，熄屏期间的流量不会计入瞬时峰值。
-- **升级前** 核对包名 `org.fastway.android`、版本 `0.2.3`、构建号 `5` 及签名来源。卸载会清除本机密钥。
 
 ### 构建 4 的变化
 
@@ -55,13 +73,31 @@
 
 Fastway runs on ARM64 phones with Android 13 or later. Its native Android Views call the same [Rust core](../Core/src/mobile.rs) as the desktop client through JNI. Android's VPN service supplies the packets. A subscription works without a private gateway, desktop app or device certificate. The UI is in Simplified Chinese.
 
+### Changes in build 7
+
+**App routing** lets you search continuously by app name or package name. Disconnect, then go to **设置 → 应用分流 → 选择应用**. Choose **仅选中** (include) or **排除选中** (exclude), check the icons and package names, select the apps, and tap **保存**. Clearing the search keeps selections. **取消** discards the draft. **全部应用** previews launchable apps. Its actual coverage includes apps without launcher icons and excludes Fastway itself.
+
+If **保存** is unavailable, clear the search. Include and exclude modes both require at least one selection. Remove unavailable entries from the selection and check the package name if two icons look alike.
+
+**Rule mode** now routes mainland China IP addresses and selected WeChat domains directly in standard profiles created with **添加订阅**. This also applies on upgrade, including profiles where the 0.2.4 switch was off. The overview displays the direct routing policy. You can leave WeChat in the VPN.
+
+The following rules apply to all subscriptions in the profile and all apps using the VPN. Matching TCP and UDP connections use the device network directly. Destinations can see that network's public IP address.
+
+- **Connections without a hostname** go direct if the bundled GeoIP database classifies the IPv4 or IPv6 address as mainland China. The rule `GEOIP,CN,DIRECT,no-resolve` does not trigger DNS lookups for other hosts. Classification depends on the bundled data.
+- **WeChat domains** include `wechat.com`, `servicewechat.com`, `weixinbridge.com`, `weixinsxy.com`, and their subdomains. Existing `.cn` and `qq.com` rules already cover `qpic.cn` and `weixin.qq.com`.
+
+Other destinations keep their previous rules and saved node selections. Choose **全局** (global) to proxy new connections, or import a local profile with explicit rules to control which destinations go direct. Existing explicit rules, manual selection groups and private gateways keep their behavior.
+
+Reimporting the same standard subscription YAML also enables these routes. Switching automatic policies or pinning a different node leaves them in place. Global mode applies to new connections inside the VPN. Excluded apps and subscription refreshes still use the device network.
+
+Before upgrading, check the application ID `org.fastway.android`, version `0.2.5`, version code `7`, and signer. Uninstalling removes the device key.
+
 ### Changes in build 5
 
 With 128 connections open, median extra native heap allocation fell from 20.03 to 12.21 MiB in the [emulator comparison](../docs/benchmarks.md#android-023-on-a-local-vpn). Each copy buffer shrank from 64 to 32 KiB per direction. A sustained backlog can still increase memory use with the larger TCP window.
 
 - **TCP relay.** The local TCP stack shared with macOS TUN can send more data before it waits for an acknowledgment. Receivers can still reduce their window or pause delivery. Android also reserves less memory for the two copy buffers on each TCP connection.
 - **Screen off.** The VPN continues to forward traffic and count bytes. The notification shows the app routing scope or the private gateway’s port restrictions. Rate sampling resumes when the screen turns on. After a gap over 2.5 seconds, the chart starts with fresh samples so traffic during sleep does not inflate the peak rate.
-- **Upgrades.** Check the application ID `org.fastway.android`, version `0.2.3`, version code `5` and signer. Uninstalling removes the device key.
 
 ### Changes in build 4
 
@@ -176,14 +212,15 @@ source .build/verify-python/bin/activate
 python3 -m pip install 'h2==4.3.0'
 (cd Server && cargo build --release --locked)
 apk=Android/app/build/outputs/apk/debug/app-debug.apk
+python3 -B Tests/Android/app_routing.py --serial emulator-5554 --apk "$apk"
 python3 -B Tests/Android/subscription.py --serial emulator-5554 --apk "$apk"
 python3 -B Tests/Android/import_profile.py --serial emulator-5554 --apk "$apk"
 python3 -B Tests/Android/private.py --serial emulator-5554 --apk "$apk"
 ```
 
-The subscription test checks the receiving node before cancelling a download. The simulated peer must observe closure within three seconds. The test turns the screen off, sends traffic through the saved node, wakes the emulator and checks that the notification shows live rates again. It also covers quota, rejected refresh, SOCKS5 UDP and interface cleanup.
+The app picker test types a search in stages, checks selection across filters and empty results, and verifies saving and cancelling. The subscription test checks the automatic direct routing notice and verifies that a lookalike WeChat domain still reaches the selected node. The simulated peer must see a cancelled connection close within three seconds. The test checks the saved node with the screen off and live notification rates after wake. It also covers quota, rejected refresh, SOCKS5 UDP, and interface cleanup.
 
-订阅测试先核对收到请求的节点，再取消下载。模拟对端应在三秒内观察到连接结束。测试还会让模拟器熄屏，确认流量仍经过已记住的节点，再亮屏检查通知恢复实时速率。
+应用分流测试会分段输入关键词，检查筛选、无结果、清除搜索和保存后的勾选状态，以及取消修改的行为。订阅测试核对自动直连提示，确认相似域名仍走已选节点。取消下载后，模拟对端应在三秒内观察到连接结束。测试还会确认熄屏时仍经过已记住的节点、亮屏后通知恢复实时速率。
 
 The import test covers offline preview, rejected edits, health probes and identically named nodes from two providers. The private checks issue a temporary certificate from the emulator's CSR and verify HTTP/2 and manual HTTP/1.1 payloads over mutual TLS. Discard the AVD after testing.
 

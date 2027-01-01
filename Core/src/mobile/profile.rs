@@ -27,7 +27,15 @@ const HTTPS_REQUIRED: &str = "订阅和测速地址必须使用 HTTPS，仅本�
 type Pins = BTreeMap<String, SavedSelection>;
 const MAX_PINS_BYTES: usize = 64 * 1024;
 // A JSON escape can expand a single byte to six. Include the field names.
-const MAX_DOCUMENT: usize = MAX_PROFILE * 6 + MAX_PINS_BYTES + 32;
+const MAX_DOCUMENT: usize = MAX_PROFILE * 6 + MAX_PINS_BYTES + 64;
+
+const DOMESTIC_RULES: &[&str] = &[
+    "DOMAIN-SUFFIX,wechat.com,DIRECT",
+    "DOMAIN-SUFFIX,servicewechat.com,DIRECT",
+    "DOMAIN-SUFFIX,weixinbridge.com,DIRECT",
+    "DOMAIN-SUFFIX,weixinsxy.com,DIRECT",
+    "GEOIP,CN,DIRECT,no-resolve",
+];
 
 #[derive(Deserialize)]
 pub(super) struct Document {
@@ -56,8 +64,31 @@ pub(super) fn delete(root: &Path) -> Result<(), String> {
     }
 }
 
+fn uses_domestic_direct(raw: &Profile) -> bool {
+    raw.x_fastway_optimized
+        && raw.rules.is_empty()
+        && raw.rule_providers.is_empty()
+        && raw.x_fastway_geoip.is_none()
+        && raw.x_fastway_geosite.is_none()
+        && subscription::auto_policy(raw).is_some()
+        && raw.proxy_groups.first().is_none_or(|auto| {
+            auto.empty_fallback.is_none()
+                && auto.url.is_none()
+                && auto.interval.is_none()
+                && auto.expected_status.is_none()
+                && auto.tolerance.is_none()
+                && !auto.disable_udp
+        })
+}
+
 fn compile(data: &[u8]) -> Result<CompiledProfile, String> {
-    let profile = CompiledProfile::parse(data).map_err(|e| import::explain(&e))?;
+    let raw = parse_yaml(data).map_err(|e| import::explain(&e))?;
+    let rules = if uses_domestic_direct(&raw) {
+        DOMESTIC_RULES
+    } else {
+        &[]
+    };
+    let profile = CompiledProfile::compile(raw, rules).map_err(|e| import::explain(&e))?;
     let local = &profile.profile;
     if local.x_fastway_standby.is_some()
         || local.proxies.iter().any(|node| node.uses_local_identity())
@@ -131,6 +162,7 @@ impl Document {
     pub(super) fn subscriptions(&self) -> Result<Value> {
         let raw: Profile = parse_yaml(self.yaml.as_bytes())?;
         let last = raw.proxy_providers.len() == 1 && subscription::simple_auto(&raw);
+        let domestic_direct = uses_domestic_direct(&raw).then_some(true);
         Ok(subscription::subscriptions(&raw)
             .into_iter()
             .map(|s| {
@@ -141,6 +173,7 @@ impl Document {
                     "canRemove": last || s.can_remove,
                     "addGroup": s.add_group,
                     "autoPolicy": s.auto_policy,
+                    "domesticDirect": domestic_direct,
                 })
             })
             .collect())
