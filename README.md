@@ -4,7 +4,9 @@
 
 English · [简体中文](README.zh-CN.md) · [User guide](docs/guide.md) · [Private gateway](deploy/private-proxy.en.md) · [Benchmarks](docs/benchmarks.md)
 
-Fastway runs the same Rust forwarding core on Android, macOS and Linux. On Android, the VPN service runs on your phone. You can use a subscription without a Mac, a separate proxy process or a server of your own.
+Fastway routes traffic through subscription nodes or a gateway you operate. The Android VPN and Mac clients share a Rust core that also runs on Linux. Choose which apps enter the tunnel, then decide which nodes may see each destination.
+
+**Android 0.2.2 (build 4)** adds an adaptive launcher icon and updates the TCP relay shared with macOS TUN. An app can finish uploading and still receive a reply. When the app resets a download, the relay releases the connection without waiting for the server to respond. [See the Android changes](Android/README.md#android-client) and [how the idle timer works](docs/guide.md#when-a-tcp-transfer-ends).
 
 | Device | Start here | Traffic entry point |
 | --- | --- | --- |
@@ -15,7 +17,7 @@ Fastway runs the same Rust forwarding core on Android, macOS and Linux. On Andro
 
 ## Start on Android
 
-1. Install a signed ARM64 build on a test phone. [Build instructions](Android/README.md#build) cover the debug APK and the unsigned release output.
+1. Use an ARM64 phone running Android 13 or later. Verify the APK signer before installing. [Build instructions](Android/README.md#build) cover the debug APK and the unsigned release output.
 2. Tap **添加订阅** and save a trusted HTTPS URL. Fastway fetches nodes immediately. For a local YAML or JSON file, tap **导入配置** and review the preview before replacing the profile.
 3. In **设置 → 应用分流**, choose which apps enter the VPN. Tap **连接** and approve the system prompt. Check the selected node under **节点** and inspect a new connection under **流量**.
 
@@ -98,6 +100,8 @@ The server can serve different client capabilities. The following transport and 
 - For a single paired H2 node, [compare transports](docs/guide.md#compare-private-transports) or [pair native WireGuard](deploy/wireguard-mac/README.md). The dedicated [`fwp-wg` and `fwp-h3` profiles](deploy/privacy.en.md) use separate listeners and stop on private path failure. Keep the `fwp-wg` backend off the public network.
 
 ## Performance under load
+
+The new relay releases stalled TCP connections after a reset and preserves buffered uploads on normal close. In [20 local packet tests](docs/benchmarks.md#packet-worker-comparison-for-android-022), TCP echo p50 rose from 27.33 to 29.33 µs. This measures the Mac test worker and peer together.
 
 The results below cover local proxy and paired gateway workloads. They do not measure Android or company VPN throughput. Check which peers received a destination along with the time and failure count.
 

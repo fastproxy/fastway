@@ -1,6 +1,6 @@
 [package]
 name = "fastway-android"
-version = "0.2.0"
+version = "0.2.2"
 license-file = "../../LICENSE"
 edition = "2024"
 rust-version = "1.96"
@@ -23,7 +23,7 @@ x509-parser = { version = "0.18", default-features = false }
 tempfile = "3"
 
 [dev-dependencies]
-etherparse = "0.20"
+etherparse = "0.21"
 rcgen = { version = "0.14", default-features = false, features = ["x509-parser"] }
 time = "0.3"
 

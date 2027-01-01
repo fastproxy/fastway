@@ -1,4 +1,4 @@
-# Fastway for Android
+# Fastway for Android 0.2.2
 
 [简体中文](#安卓客户端) · [English](#android-client) · [Build](#build) · [Verify](#verify)
 
@@ -11,6 +11,12 @@
 ## 安卓客户端
 
 支持 Android 13 及以上的 ARM64 手机。原生 Android 界面通过 JNI 在应用内运行 [Fastway Rust Core](../Core/src/mobile.rs)，使用系统 VPN 接收数据包。**只用订阅时，无需服务器、证书或电脑端代理。**
+
+### 构建 4 的变化
+
+- **启动图标** 随启动器的圆形或其他遮罩裁切，提供日间、夜间背景和单色图层。图标外观取决于系统主题和启动器设置。
+- **下载取消** 应用重置 TCP 连接时，转发器会释放正在等待上游的任务。正常上传结束后仍能接收回复。只有半关闭的 TCP 连接连续 60 秒没有数据，才会触发[空闲清理](../docs/guide.zh-CN.md#tcp-传输何时结束)。
+- **升级前** 核对包名 `org.fastway.android`、版本 `0.2.2`、构建号 `4` 及签名来源。签名不同时，先确认是否需要保留现有配对。卸载会清除本机密钥。
 
 ### 从订阅开始
 
@@ -41,6 +47,12 @@
 ## Android client
 
 Fastway runs on ARM64 phones with Android 13 or later. Its native Android Views call the same [Rust core](../Core/src/mobile.rs) as the desktop client through JNI. Android's VPN service supplies the packets. A subscription works without a private gateway, desktop app or device certificate. The UI is in Simplified Chinese.
+
+### Changes in build 4
+
+- **Launcher icon.** Android applies the launcher's mask to an adaptive icon. The app provides light and dark background resources and a monochrome layer for themed icons.
+- **Download cancellation.** A TCP reset releases a relay waiting on a silent server. Finishing an upload still allows a reply. The [60-second idle rule](../docs/guide.md#when-a-tcp-transfer-ends) applies only after one direction closes.
+- **Upgrades.** Check the application ID `org.fastway.android`, version `0.2.2`, version code `4` and signer. If the signing identity changes, plan for a new pairing before uninstalling. Uninstalling removes the device key.
 
 ### Connect a subscription
 
@@ -111,6 +123,22 @@ python3 -B Tests/Android/check_apk.py "$out/debug/app-debug.apk" "$out/release/a
 
 ## Verify
 
+### Verify the artifact · 核对产物
+
+Set `apk` to the file you intend to install. For a signed test build, inspect the version, architecture and certificate fingerprint locally. Compare the fingerprint with a trusted build from the same signer. Keep local paths and certificate details out of public logs.
+
+设置 `apk` 为准备安装的文件。以下示例检查已签名的调试包。请在本地核对版本、架构及签名指纹。校验和只能帮助确认文件内容，测试签名不能作为正式发布凭据。
+
+```sh
+apk=Android/app/build/outputs/apk/debug/app-debug.apk
+tools="$ANDROID_HOME/build-tools/36.0.0"
+"$tools/aapt2" dump badging "$apk" | grep -E '^(package:|native-code:)'
+"$tools/apksigner" verify --print-certs "$apk"
+python3 -B Tests/Android/check_apk.py "$apk"
+```
+
+### Verify forwarding · 核对实际转发
+
 先在主机运行格式、静态检查与单元测试。模拟器脚本会更改 VPN 授权、操作系统对话框并卸载测试应用。请使用一次性空白模拟器，不要连接个人设备。CI 的编译与对齐检查不包含这些交互测试。
 
 Run host tests on macOS. The packet tests use a simulated TUN and loopback peers.
@@ -138,6 +166,10 @@ python3 -B Tests/Android/import_profile.py --serial emulator-5554 --apk "$apk"
 python3 -B Tests/Android/private.py --serial emulator-5554 --apk "$apk"
 ```
 
-The subscription checks cover quota, actual domain and IP recipients, saved selection, rejected refresh, SOCKS5 UDP and interface cleanup. The import test covers offline preview, rejected edits, health probes and identically named nodes from two providers. The private checks issue a temporary certificate from the emulator's CSR and verify HTTP/2 and manual HTTP/1.1 payloads over mutual TLS. Discard the AVD after testing.
+The subscription test checks the receiving node before cancelling a download. The simulated peer must observe closure within the test's three-second deadline. The test also covers quota, saved selection, rejected refresh, SOCKS5 UDP and interface cleanup.
+
+订阅测试先核对收到请求的节点，再取消下载。模拟对端应在用例规定的三秒内观察到连接结束。遇到失败时，先区分目标选错、下载未开始和连接未释放。
+
+The import test covers offline preview, rejected edits, health probes and identically named nodes from two providers. The private checks issue a temporary certificate from the emulator's CSR and verify HTTP/2 and manual HTTP/1.1 payloads over mutual TLS. Discard the AVD after testing.
 
 The icons, colors and chart layout follow [FastwayKit at 81ec879](https://github.com/fastproxy/fastway/tree/81ec87953ee2a22e4d64d9d35552ffe20bb16fe87/Client/Packages/FastwayKit/Sources).

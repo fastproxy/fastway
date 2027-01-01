@@ -15,6 +15,17 @@ Follow the [Android build and verification guide](Android/README.md#build). Test
 
 Keep Android profile mode separate from private pairing. Test actual TCP and UDP recipients. The paired Android gateway currently allows public IPv4 TCP on 80 and 443 only. Verify blocked traffic while the interface survives a worker failure. Revoking the VPN or killing the process can restore direct access.
 
+## Shared TCP relay
+
+The Android VPN and macOS TUN both enter [the packet worker](Tunnel/src/lib.rs). Run the [TCP regression tests](docs/benchmarks.md#tun-packet-worker) after changing `ipstack`, packet handling or cancellation. Check the [Android JNI dependencies](Android/native/Cargo.toml) and [Tunnel lockfile](Tunnel/Cargo.lock) together.
+
+- Respect the TCP receive window and resume after it opens.
+- Distinguish a reset from an orderly close. Release a stalled relay on reset and drain buffered data on a normal close.
+- Start the 60-second idle timer only after one direction closes. Count successful byte transfers in either direction as progress.
+- Verify proxy-side cleanup separately from VPN recovery. Only run the [Android cancellation fixture](Tests/Android/subscription.py) on a disposable emulator.
+
+For an Android version change, compare `versionName` and `versionCode` in [Gradle](Android/app/build.gradle) with the packaged manifest. Keep the JNI crate version in sync with `versionName`. Inspect normal, round and monochrome icon resources when changing the launcher.
+
 ## Company VPN changes
 
 | Responsibility | Implementation | Verify |

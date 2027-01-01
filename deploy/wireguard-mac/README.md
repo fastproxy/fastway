@@ -20,6 +20,10 @@ Use a test address outside your [company VPN list](../../docs/guide.md#company-v
 
 Check a new connection after switching transports. Confirm the actual peer and reply before comparing byte counts. Aggregate totals can include concurrent company VPN traffic.
 
+## Check whether a transfer ended
+
+A TCP application can finish sending and still receive its reply through Mac TUN. The [half-close timer](../../docs/guide.md#when-a-tcp-transfer-ends) tracks one TCP flow. It does not measure WireGuard peer activity. For a stopped download, try a fresh request through the selected path and verify the receiver before changing keys or ports.
+
 ## Deployment assumptions
 
 The scripts target a Debian host with systemd, WireGuard tools, iproute2, iptables and an IPv4 uplink named `eth0`. The existing, enabled `fwpi.service` owns IPv4 forwarding and a final FORWARD drop. This installer requires that service to be running. It never restarts it or toggles forwarding. A stop or restart of the Pi gateway also stops or restarts the Mac service to preserve firewall ordering. If your host uses a different firewall or has no such service, review and adapt the unit and hooks before installation.

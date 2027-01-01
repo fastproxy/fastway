@@ -116,6 +116,14 @@ python3 -B scripts/verify-private.py "$ip" --tun
 python3 -B scripts/verify-private.py "$ip" --port 7890
 ```
 
+## Diagnose a cancelled download
+
+Check the individual connection before restarting the gateway. Under Android VPN or macOS TUN, a reset from the app can release a relay even when the upstream is silent. A normal end of sending leaves room for the response. The client releases a half-closed flow after 60 seconds without data.
+
+1. Confirm which node handled the request. Avoid sending internal destinations to a public test service.
+2. Check whether another request through the same gateway succeeds. A shared H2 connection may outlive one stream.
+3. Reproduce the behavior with the [local packet tests](../docs/benchmarks.md#tun-packet-worker). The client timer does not change gateway authorization or listener configuration.
+
 ## Combine paired gateways
 
 1. Verify each generated profile on its own. Retain its primary IPv4 address, port and local identity directory.

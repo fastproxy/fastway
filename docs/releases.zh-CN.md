@@ -2,7 +2,7 @@
 
 ## 1. 概述
 
-各平台的客户端通过 Git tag 独立发布。每次发布生成一个 GitHub Release，并附带包含全部平台的 `latest.json`。应用读取该文件判断是否有新版本。
+先区分本地 APK、CI 检查产物与正式发布。macOS SwiftUI 客户端通过 Git 标签生成 GitHub Release 和 `latest.json`，再由应用读取清单判断是否有更新。
 
 目前只有 macOS SwiftUI 客户端接入这套发布流程。推送 Android 代码会触发构建检查，不会自动发布 APK，也不会更新手机上的应用。
 
@@ -12,6 +12,13 @@
 | Android ARM64 APK | [Gradle 配置](../Android/app/build.gradle) 中的 `versionName` 和 `versionCode` | [核对 APK 内容和对齐](../Android/README.md#build)，再使用独立保管的发布密钥签名 |
 
 调试包使用调试签名，发布构建默认生成未签名 APK。两者均不应作为已签名的正式更新上传。私钥、口令、设备标识和本地 SDK 配置不进入仓库。后续若接入 Android 自动发布，还需按第 7 节接入发布清单。
+
+### Android 0.2.2 核对清单
+
+1. 对照 [Gradle](../Android/app/build.gradle) 与 [JNI 清单](../Android/native/Cargo.toml)。两处版本均为 `0.2.2`，Android 构建号为 `4`。
+2. [检查最终 APK](../Android/README.md#verify)。包名应为 `org.fastway.android`，原生库架构为 `arm64-v8a`。签名完成后重新核验文件摘要和签名，区分调试证书与正式证书。
+3. 在测试设备分别检查默认、圆形与主题图标。确认新包能用同一签名升级，再检查已有订阅、已记住节点和私人配对。
+4. 用一次性模拟器核对[下载取消与连接释放](benchmarks.zh-CN.md#tun-数据包转发)。记录实测范围，未执行的设备步骤单独列出。
 
 ## 2. 组成
 

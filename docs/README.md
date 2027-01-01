@@ -11,6 +11,16 @@
 | macOS SwiftUI | [Preview](../README.md#swiftui-client-preview) · [发布与升级](releases.zh-CN.md) | [运行模式](macos-client-run-mode.zh-CN.md) · [授权](macos-client-tun-authorization.zh-CN.md) |
 | Linux | [Core and gateway · 内核与网关](../deploy/linux.md) | [Checks · 本地测试](../AGENTS.md#verify-the-change) |
 
+## Android 0.2.2 and Mac TUN · 本次更新
+
+| Question · 问题 | English | 简体中文 |
+| --- | --- | --- |
+| What changed on the phone? · 图标与安装 | [Build 4](../Android/README.md#changes-in-build-4) | [构建 4](../Android/README.md#构建-4-的变化) |
+| Why is an upload still connected? · 上传后连接仍在 | [TCP close behavior](guide.md#when-a-tcp-transfer-ends) | [半关闭与超时](guide.zh-CN.md#tcp-传输何时结束) |
+| How do I check a cancellation? · 取消下载后如何验证 | [Packet tests](benchmarks.md#tun-packet-worker) | [数据包测试](benchmarks.zh-CN.md#tun-数据包转发) |
+
+The APK version applies to the Android app and its JNI crate. Mac releases use [separate versioning](releases.zh-CN.md). 手机构建号不对应桌面应用版本。
+
 ## Choose the endpoint · 先区分接入方式
 
 | Endpoint · 目的地 | Credentials · 身份来源 | Setup · 操作 |

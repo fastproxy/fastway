@@ -27,6 +27,20 @@ Fastway applies your saved company targets to traffic that reaches the running c
 3. [Start TUN or the system proxy](#connect-and-disconnect). Sign in to the VPN separately.
 4. Check a fresh connection before [changing group policies](#how-fastway-chooses-a-route).
 
+## When a TCP transfer ends
+
+These cases apply to the Android VPN and macOS TUN packet worker. A TCP connection has two directions. When one peer finishes sending, the other can still send data. This is a half-close.
+
+| What you observe | What the relay does |
+| --- | --- |
+| The app finishes an upload and waits for a reply | Keeps the receive direction open. An orderly close lets buffered upload data drain. |
+| The receiver pauses and later accepts more bytes | Respects the advertised receive window and resumes when space is available. |
+| One direction has closed and data still arrives | Restarts the 60-second idle timer on each transfer. |
+| A half-closed connection has no data for 60 seconds | Releases that connection. This timer does not limit a fully open connection or the VPN session. |
+| The app resets a connection while the upstream is silent | Stops the waiting relay. No retry or change of node is needed. |
+
+If the entire VPN drops, check the [Android recovery setting](../Android/README.md#profiles-and-traffic-scope) or [Mac TUN events](#tun-recovery). For one stalled transfer, check the app and the receiving peer before restarting the VPN. The [packet tests](benchmarks.md#tun-packet-worker) reproduce the difference without changing system routes.
+
 ## Check the route before adding traffic
 
 | Question | Where to look | What to do |

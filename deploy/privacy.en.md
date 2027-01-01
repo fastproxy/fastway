@@ -169,6 +169,10 @@ Fastway hides per-connection details for the whole profile, including direct con
 
 The fixed manual group does not schedule periodic probes. A manual latency test on the nodes page uses the gateway to reach the group's configured URL, which defaults to `https://cp.cloudflare.com/generate_204`. Skip the manual test to avoid the request.
 
+## Check what actually stopped
+
+A finished download, a closed TCP stream and a revoked identity are different events. In a Mac TUN session, [one direction can stay open](../docs/guide.md#when-a-tcp-transfer-ends) for the reply. When testing revocation, check an active flow and a fresh request at the gateway. An empty local connection list cannot establish that revocation worked. Keep the device identity and destination names out of test reports.
+
 ## 5. Verify and revoke
 
 Verify a fresh connection through the intended listener. For `fwp-wg`, check the backend locally and confirm that the selected DNS policy matches the client. For `fwp-h3`, check UDP reachability and the gateway resolver. Record the outcome without recording hostnames, keys or request contents.

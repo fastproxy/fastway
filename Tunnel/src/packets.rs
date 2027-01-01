@@ -133,7 +133,7 @@ impl<D, R: UdpRelay> Device<D, R> {
     }
 
     fn fail(&self, kind: io::ErrorKind) -> io::Error {
-        // ipstack hides device read errors and can close accept on a failed write.
+        // Preserve the device error even if the stack closes accept first.
         let _ = self.failure.set(kind);
         self.stop.cancel();
         kind.into()

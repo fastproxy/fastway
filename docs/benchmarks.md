@@ -274,7 +274,36 @@ For a separate link comparison, put the client and echo service in separate netw
 
 ## TUN packet worker
 
-On macOS, run `(cd Tunnel && cargo run --release --locked --example measure_packets)`. A Unix datagram pair preserves IP packet boundaries and a local peer checks the original addresses, virtual DNS name and payload. The test discards 64 warm-up replies, then reports the median and 95th percentile in microseconds for 1,024 queries or 1,200-byte echoes per transport. It times the packet worker and test peers together, without administrator access, a system tunnel or an upstream proxy.
+Run the [TCP regression tests](../Tunnel/src/tests.rs) first. They use synthetic packets and check the bytes that reach each peer. A timing benchmark cannot establish whether the last upload bytes arrived.
+
+| Test | Expected result |
+| --- | --- |
+| `half_closed_tcp_expires_only_after_a_minute_without_data` | Progress resets the timer in either direction. The test advances a simulated clock. |
+| `graceful_tcp_close_drains_a_backpressured_upload` | A slow upstream receives the buffered upload after a normal close. |
+| `tcp_resumes_at_the_receive_window_edge_and_releases_a_reset_flow` | The sender respects the window, resumes and drops the relay after reset. |
+
+```sh
+(cd Tunnel && cargo test --locked --lib && cargo run --release --locked --example measure_packets)
+```
+
+The release benchmark uses a Unix datagram pair and checks addresses, virtual DNS names and payloads. It discards 64 warm-up replies before timing 1,024 queries or 1,200-byte echoes per transport. Record the median and p95 in microseconds. This covers the local worker and test peer together. It does not measure Android hardware, an upstream proxy or the time to release a cancelled request.
+
+For Android cancellation, use the [disposable emulator procedure](../Android/README.md#verify). The subscription fixture confirms the chosen proxy started the transfer and observes closure within three seconds after the test app closes its socket. Three seconds is a test deadline. The [half-close timer](guide.md#when-a-tcp-transfer-ends) serves a different purpose.
+
+### Packet worker comparison for Android 0.2.2
+
+These measurements use the macOS test peer. The baseline is commit `04513bf`. The table identifies both revisions by the first 12 characters of `git rev-parse HEAD:Tunnel` in their respective checkouts. We alternated the order of the two release binaries for 20 rounds. Each row covers 20,480 timed replies with zero errors. Each percentile column shows the median of the 20 per-round percentiles.
+
+| Workload | Tunnel tree | p50 (µs) | p50 range (µs) | p95 (µs) |
+| --- | --- | ---: | ---: | ---: |
+| TCP | `67c826ef2ad8` | 27.33 | 23.46–28.46 | 34.33 |
+| TCP | `673482927860` | 29.33 | 29.08–30.38 | 38.17 |
+| UDP | `67c826ef2ad8` | 22.88 | 18.17–23.50 | 29.87 |
+| UDP | `673482927860` | 23.56 | 18.17–23.92 | 29.88 |
+| DNS | `67c826ef2ad8` | 12.27 | 7.13–19.42 | 14.35 |
+| DNS | `673482927860` | 12.40 | 7.21–19.67 | 14.71 |
+
+TCP p50 increased by about 2 µs (7.3%) on this workload. The comparison includes both the relay changes and updated dependencies. It cannot attribute the difference to a single change or predict phone throughput.
 
 ## Optional live HTTPS measurements
 

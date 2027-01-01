@@ -52,7 +52,12 @@ class Fixture(BaseHTTPRequestHandler):
         self.server.calls.append((self.server.node, self.path))
         self.send_response_only(200)
         self.end_headers()
-        if self.rfile.readline(32) == b"fixture\n":
+        payload = self.rfile.readline(32)
+        if payload == b"cancel\n":
+            self.wfile.write(b"started\n")
+            if not self.rfile.read(1):
+                self.server.released.set()
+        elif payload == b"fixture\n":
             self.wfile.write(f"{self.server.node} {self.path}\n".encode())
 
 
@@ -81,9 +86,11 @@ class Datagram(BaseRequestHandler):
 
 def exercise(device, stack):
     calls = []
+    released = threading.Event()
     nodes = []
     for name in ("Alpha", "Bravo"):
-        peer = serve(stack, ThreadingHTTPServer, Fixture, subscription=False, node=name, calls=calls)
+        peer = serve(stack, ThreadingHTTPServer, Fixture, subscription=False,
+                     node=name, calls=calls, released=released)
         nodes.append(dict(name=name, type="http", server=LOCAL, port=device.reverse(stack, peer)))
     source = serve(stack, ThreadingHTTPServer, Fixture, subscription=True, nodes=nodes, bad_refresh=threading.Event())
     port = device.reverse(stack, source)
@@ -114,6 +121,13 @@ def exercise(device, stack):
         print(f"{target} via {node}", flush=True)
 
     tcp("Alpha", DOMAIN)
+    expected.append(("Alpha", f"{IP}:443"))
+    reply = device.shell(f"(echo cancel; sleep .5) | timeout 5 nc -q 1 -w 3 {IP} 443")
+    if reply != "started" or calls != expected:
+        raise AssertionError("The selected node did not start the download")
+    if not released.wait(3):
+        raise AssertionError("The proxy connection stayed open after the app closed its socket")
+    print("Cancelled download released the proxy connection", flush=True)
     tcp("Alpha", IP)
     device.tap("Bravo")
     device.tap("选择并记住")

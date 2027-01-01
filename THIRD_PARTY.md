@@ -17,6 +17,12 @@ The [Android build](Android/build-native.sh) links Core with the mobile feature 
 
 The Gradle wrapper pins its distribution checksum in [gradle-wrapper.properties](Android/gradle/wrapper/gradle-wrapper.properties). Keep the wrapper notices with its scripts. Verify the APK contents separately from the Gradle download.
 
+## Shared packet dependencies
+
+The Android JNI library links the [Tunnel crate](Tunnel/Cargo.toml). Android and macOS TUN now use `ipstack` 1.1.1 for TCP and `etherparse` 0.21.2 for packet processing. Check both [Android](Android/native/Cargo.lock) and [Tunnel](Tunnel/Cargo.lock) when reproducing a build. The Android app version and these dependency versions advance independently.
+
+Verify that the generated APK notices match the locked runtime graph. Keep the license files alongside the rule data when packaging. The [adaptive launcher icon](Android/app/src/main/res/mipmap-anydpi/ic_launcher.xml) uses a local vector foreground and two color resources.
+
 ## External OpenConnect executable
 
 The macOS [company VPN feature](docs/guide.md#company-vpn) launches a separately installed [OpenConnect](https://www.infradead.org/openconnect/) process. The app and installer do not ship that executable. The macOS CI job installs it for the loopback tests. The executable's own dependencies are outside the Cargo inventory below.
@@ -27,8 +33,8 @@ For a test report, record the OpenConnect version and the number of executed cas
 
 | Component | Where it is used | License and source |
 | --- | --- | --- |
-| `ipstack` 1.0.1 | Userspace TCP for the macOS TUN worker | [Apache-2.0](https://crates.io/crates/ipstack/1.0.1) |
-| `etherparse` 0.20.4 | TUN UDP packet parsing and replies | [MIT or Apache-2.0](https://crates.io/crates/etherparse/0.20.4) |
+| `ipstack` 1.1.1 | Userspace TCP for the Android and macOS TUN worker | [Apache-2.0](https://crates.io/crates/ipstack/1.1.1) |
+| `etherparse` 0.21.2 | TUN UDP packet parsing and replies | [MIT or Apache-2.0](https://crates.io/crates/etherparse/0.21.2) |
 | `hickory-proto` 0.26.4 | TUN virtual DNS messages | [MIT or Apache-2.0](https://crates.io/crates/hickory-proto/0.26.4) |
 | `shadowsocks-crypto` 0.8.0 | Shared client and gateway stream implementation | [MIT](https://crates.io/crates/shadowsocks-crypto/0.8.0) |
 | `maxminddb` 0.35.0 | Optional local Country.mmdb reader | [ISC](https://crates.io/crates/maxminddb/0.35.0). Supply your own database under its applicable terms. |

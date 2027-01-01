@@ -194,6 +194,241 @@ async fn virtual_dns_routes_both_transports_and_shutdown_closes_flows() {
     .expect("bounded packet worker lifetime");
 }
 
+fn segment(bytes: &[u8]) -> (etherparse::TcpHeader, &[u8]) {
+    let packet = PacketHeaders::from_ip_slice(bytes).unwrap();
+    let Some(TransportHeader::Tcp(tcp)) = packet.transport else {
+        panic!("expected TCP");
+    };
+    (tcp, packet.payload.slice())
+}
+
+#[derive(Clone)]
+struct SlowRelay(tokio::sync::mpsc::UnboundedSender<DuplexStream>);
+
+impl TcpRelay for SlowRelay {
+    async fn relay(
+        self,
+        _: Header,
+        mut stream: impl AsyncRead + AsyncWrite + Unpin + Send,
+    ) -> io::Result<()> {
+        let (mut upstream, peer) = tokio::io::duplex(1);
+        self.0.send(peer).unwrap();
+        copy_bidirectional(&mut stream, &mut upstream).await?;
+        Ok(())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn half_closed_tcp_expires_only_after_a_minute_without_data() {
+    for client_fin in [true, false] {
+        let (device, mut peer) = tokio::io::duplex(65536);
+        let mut tcp = TcpConfig::default();
+        tcp.timeout = Duration::from_secs(600);
+        let mut config = IpStackConfig::default();
+        config.with_tcp_config(tcp);
+        let mut stack = IpStack::new(config, device);
+        let frame = |seq| PacketBuilder::ipv4(LOCAL, [192, 0, 2, 1], 64).tcp(45555, 443, seq, 2048);
+        let mut syn = Vec::new();
+        frame(42).syn().write(&mut syn, &[]).unwrap();
+        peer.write_all(&syn).await.unwrap();
+        let stream = stack.accept().await.unwrap();
+        let (syn_ack, _) = segment(&packet(&mut peer).await);
+        let mut ack = syn_ack.sequence_number.wrapping_add(1);
+        let mut request = Vec::new();
+        frame(43).ack(ack).write(&mut request, b"a").unwrap();
+        peer.write_all(&request).await.unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut task = tokio::spawn(forward(stream, SlowRelay(tx), Default::default()));
+        let mut upstream = rx.recv().await.unwrap();
+        assert_eq!(upstream.read_u8().await.unwrap(), b'a');
+        tokio::time::sleep(Duration::from_secs(75)).await;
+        if client_fin {
+            let mut fin = Vec::new();
+            frame(44).ack(ack).fin().write(&mut fin, &[]).unwrap();
+            peer.write_all(&fin).await.unwrap();
+            assert_eq!(upstream.read(&mut [0]).await.unwrap(), 0);
+            while segment(&packet(&mut peer).await).0.acknowledgment_number != 45 {}
+            for i in 0..3 {
+                tokio::time::sleep(Duration::from_secs(50)).await;
+                upstream.write_u8(i).await.unwrap();
+                assert_eq!(segment(&packet(&mut peer).await).1, &[i]);
+                ack = ack.wrapping_add(1);
+                let mut response = Vec::new();
+                frame(45).ack(ack).write(&mut response, &[]).unwrap();
+                peer.write_all(&response).await.unwrap();
+            }
+        } else {
+            upstream.shutdown().await.unwrap();
+            while !segment(&packet(&mut peer).await).0.fin {}
+            ack = ack.wrapping_add(1);
+            let mut response = Vec::new();
+            frame(44).ack(ack).write(&mut response, &[]).unwrap();
+            peer.write_all(&response).await.unwrap();
+            for i in 0..3 {
+                tokio::time::sleep(Duration::from_secs(50)).await;
+                let mut data = Vec::new();
+                frame(44 + u32::from(i))
+                    .ack(ack)
+                    .write(&mut data, &[i])
+                    .unwrap();
+                peer.write_all(&data).await.unwrap();
+                assert_eq!(upstream.read_u8().await.unwrap(), i);
+            }
+        }
+        assert!(timeout(Duration::from_secs(59), &mut task).await.is_err());
+        timeout(Duration::from_secs(2), task)
+            .await
+            .expect("idle relay must release its slot")
+            .unwrap()
+            .unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn graceful_tcp_close_drains_a_backpressured_upload() {
+    timeout(Duration::from_secs(4), async {
+        let (device, mut peer) = tokio::io::duplex(65536);
+        let mut stack = IpStack::new(IpStackConfig::default(), device);
+        let frame = |seq| PacketBuilder::ipv4(LOCAL, [192, 0, 2, 1], 64).tcp(45555, 443, seq, 2048);
+        let mut syn = Vec::new();
+        frame(42).syn().write(&mut syn, &[]).unwrap();
+        peer.write_all(&syn).await.unwrap();
+        let stream = stack.accept().await.unwrap();
+        let IpStackStream::Tcp(tcp) = &stream else {
+            panic!("expected TCP");
+        };
+        let packets = tcp.stream_sender();
+        let (syn_ack, _) = segment(&packet(&mut peer).await);
+        let mut ack = syn_ack.sequence_number.wrapping_add(1);
+        let mut request = Vec::new();
+        frame(43).ack(ack).fin().write(&mut request, b"ab").unwrap();
+        peer.write_all(&request).await.unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let relay = forward(stream, SlowRelay(tx), Default::default());
+        let client = async {
+            let mut upstream = rx.recv().await.unwrap();
+            while segment(&packet(&mut peer).await).0.acknowledgment_number != 46 {}
+            upstream.write_all(b"z").await.unwrap();
+            upstream.shutdown().await.unwrap();
+            let mut response = Vec::new();
+            loop {
+                let reply = packet(&mut peer).await;
+                let (tcp, payload) = segment(&reply);
+                response.extend_from_slice(payload);
+                ack = ack.wrapping_add(payload.len() as u32 + u32::from(tcp.fin));
+                let mut response_ack = Vec::new();
+                frame(46).ack(ack).write(&mut response_ack, &[]).unwrap();
+                peer.write_all(&response_ack).await.unwrap();
+                if tcp.fin {
+                    break;
+                }
+            }
+            assert_eq!(response, b"z");
+            packets.closed().await;
+            tokio::task::yield_now().await;
+            let mut upload = Vec::new();
+            upstream.read_to_end(&mut upload).await.unwrap();
+            assert_eq!(upload, b"ab");
+        };
+        let (result, ()) = tokio::join!(biased; relay, client);
+        result.unwrap();
+    })
+    .await
+    .expect("a normal close should finish both directions");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn tcp_resumes_at_the_receive_window_edge_and_releases_a_reset_flow() {
+    #[derive(Clone)]
+    struct TrackedRelay(Engine, CancellationToken);
+
+    impl TcpRelay for TrackedRelay {
+        async fn relay(
+            self,
+            header: Header,
+            stream: impl AsyncRead + AsyncWrite + Unpin + Send,
+        ) -> io::Result<()> {
+            let _guard = self.1.drop_guard();
+            self.0.relay(header, stream).await
+        }
+    }
+
+    timeout(Duration::from_secs(4), async {
+        let stub = Stub::new(12356, std::process::id() as i32);
+        let (device, mut peer) = tokio::io::duplex(65536);
+        let stop = CancellationToken::new();
+        let released = CancellationToken::new();
+        let relay = TrackedRelay(stub.engine, released.clone());
+        let worker = tokio::spawn(run_packets_with(device, relay, stop.clone()));
+        let frame = |seq, window| {
+            PacketBuilder::ipv4(LOCAL, [192, 0, 2, 1], 64).tcp(45555, 443, seq, window)
+        };
+        let mut syn = Vec::new();
+        frame(42, 2048).syn().write(&mut syn, &[]).unwrap();
+        peer.write_all(&syn).await.unwrap();
+        let (syn_ack, _) = segment(&packet(&mut peer).await);
+        assert!(syn_ack.syn && syn_ack.ack);
+        let mut ack = syn_ack.sequence_number.wrapping_add(1);
+        let mut request = Vec::new();
+        frame(43, 2048)
+            .ack(ack)
+            .psh()
+            .write(&mut request, b"a")
+            .unwrap();
+        peer.write_all(&request).await.unwrap();
+        let (mut core, _) = stub.accept().await;
+        assert_eq!(core.read_u8().await.unwrap(), b'a');
+
+        let response = [[1; 2048], [2; 2048]].concat();
+        core.write_all(&response).await.unwrap();
+        let mut received = 0;
+        for edge in [2048, 4096] {
+            while received < edge {
+                let reply = packet(&mut peer).await;
+                let (tcp, payload) = segment(&reply);
+                if payload.is_empty() {
+                    continue;
+                }
+                assert_eq!(tcp.sequence_number, ack);
+                let end = received + payload.len();
+                assert!(end <= edge, "received {end} bytes, window ends at {edge}");
+                assert_eq!(payload, &response[received..end]);
+                received = end;
+                ack = ack.wrapping_add(payload.len() as u32);
+            }
+            if edge == 2048 {
+                let pause_marker = b'p';
+                let mut pause = Vec::new();
+                frame(44, 0)
+                    .ack(ack)
+                    .psh()
+                    .write(&mut pause, &[pause_marker])
+                    .unwrap();
+                peer.write_all(&pause).await.unwrap();
+                assert_eq!(core.read_u8().await.unwrap(), pause_marker);
+                let mut resume = Vec::new();
+                frame(45, 2048).ack(ack).write(&mut resume, &[]).unwrap();
+                peer.write_all(&resume).await.unwrap();
+            }
+        }
+        let mut reset = Vec::new();
+        frame(45, 2048)
+            .ack(ack)
+            .rst()
+            .write(&mut reset, &[])
+            .unwrap();
+        peer.write_all(&reset).await.unwrap();
+        assert_eq!(core.read(&mut [0]).await.unwrap(), 0);
+        timeout(Duration::from_secs(1), released.cancelled())
+            .await
+            .expect("reset must release the relay while the upstream writer stays open");
+        stop.cancel();
+        worker.await.unwrap().unwrap();
+    })
+    .await
+    .expect("TCP must resume after a window update and close on reset");
+}
+
 #[tokio::test]
 async fn rejects_wrong_engine_uid_or_pid_before_sending_header() {
     let pid = std::process::id() as i32;

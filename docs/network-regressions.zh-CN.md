@@ -1,6 +1,6 @@
 # Fastway 0.3.4（构建 35）网络回归验证
 
-本轮用[构建 34](private-udp-verification.zh-CN.md)作基线，比较 SSR 下载、私人 HTTP/1.1 建连和公共 UDP 收发。Android 版增加了系统 VPN 收包和应用内转发环节。复测手机时请[单独记录实际接收端和应用范围](benchmarks.zh-CN.md#先核对-android-路径再比较速度)，保留下表原有的平台划分。
+本轮以[构建 34](private-udp-verification.zh-CN.md)为对照，分别测量 SSR 下载、私人 HTTP/1.1 建连与公共 UDP 收发。复测下载时，只有接收内容完整的请求才能参与吞吐比较。取消下载后是否释放连接需要[单独验证](benchmarks.zh-CN.md#tun-数据包转发)。历史统计保留下方原始的平台和样本划分。
 
 [SSR 下载](#公共-ssr-下载) · [HTTP/1.1 建连](#私人-http11-建连) · [UDP 互通](#公共-udp-的首次收发) · [同机样本](network-regressions.csv)
 

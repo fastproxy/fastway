@@ -80,6 +80,12 @@ The macOS app keeps company settings beside the proxy profile. Copying a YAML fi
 
 macOS 客户端单独保存公司目标。只把 YAML 复制到 Linux 不会启用公司目标保护，也不会发起登录。请勿将 `company-vpn.json` 或客户端身份文件传到 VPS。接入公司网络请按 [Mac 端步骤](../docs/guide.zh-CN.md#公司-vpn)操作。
 
+## Check which process owns the connection · 判断连接归属
+
+The standalone Linux proxy accepts local HTTP and SOCKS requests. The 60-second half-close rule belongs to the [Android VPN and Mac TUN worker](../docs/guide.md#when-a-tcp-transfer-ends). When a phone uses a Linux gateway, check the phone's flow and the gateway's session separately. A shared gateway session can continue carrying other streams.
+
+独立 Linux 代理接收本地 HTTP 与 SOCKS 请求。[半关闭后的 60 秒计时](../docs/guide.zh-CN.md#tcp-传输何时结束)由 Android VPN 和 Mac TUN 的转发器执行。手机通过 Linux 网关访问时，分别检查手机上的流和网关会话。其他请求仍可复用网关会话。
+
 ## Local control
 
 The proxy listens on loopback. Use `--control-socket` in a directory accessible only to your account. The core sets the socket permissions to `0600`. The example network monitor uses `$XDG_RUNTIME_DIR/fastway/control.sock`. The [control API](../Core/src/control.rs) exposes additional compatibility routes on this socket.

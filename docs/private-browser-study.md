@@ -30,6 +30,10 @@ The timing tables use the browser and network stack named in each trial. Android
 3. If you turn on adaptive routing, record the selected path again for every new connection. A different endpoint changes the test conditions. Report failures alongside timings.
 4. Review [observable metadata](#what-remains-visible-after-encryption) before sharing results. Retain aggregate counts and timing ranges. Remove hostnames, device identifiers and raw traces.
 
+## Count completed work
+
+When repeating this study, separate cancelled requests from completed responses. Record the size received at the browser before calculating a completion time. A browser can cancel one stream while the authenticated H2 session remains available to others. For cancellation and half-close behavior, run the [packet worker checks](benchmarks.md#tun-packet-worker) separately. The historical page timings below do not measure release of a stalled relay.
+
 ## Where reuse saves time
 
 The [connection benchmark](../Tests/Integration/measure_private.py) alternated transports using one Fastway 0.2.14 release build at `74f6989`. Each of 3 simulated round-trip times (RTTs) had 3 independent runs of 21 requests per transport. All 378 requests passed destination and response checks. H1 opened 21 gateway connections per run. H2 opened 1.

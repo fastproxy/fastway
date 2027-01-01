@@ -1,4 +1,6 @@
 <resources>
+    <color name="fw_launcher_top">#202127</color>
+    <color name="fw_launcher_bottom">#07080A</color>
     <color name="fw_accent">#C42307</color>
     <color name="fw_accent_fill">#E02B0C</color>
     <color name="fw_text_primary">#07080A</color>

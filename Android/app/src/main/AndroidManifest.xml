@@ -12,7 +12,8 @@
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
     </queries>
-    <application android:label="Fastway" android:icon="@drawable/fastway"
+    <application android:label="Fastway" android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:theme="@style/AppTheme" android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules" android:enableOnBackInvokedCallback="true"
         android:usesCleartextTraffic="false">

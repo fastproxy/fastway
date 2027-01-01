@@ -1,6 +1,6 @@
 # macOS 客户端界面走查记录
 
-本记录只覆盖 2026-12-29 和 2026-12-31 对 `Client/` 的桌面走查。已修订的组件见[视觉规范](macos-client-design.zh-CN.md)。手机的应用筛选、VPN 授权和通知栏操作需在[独立 Android 测试环境](../Android/README.md#verify)复核，不能将桌面走查结果视为手机验收结果。
+本页保留 2026-12-29 与 2026-12-31 的 SwiftUI 走查结果及当时未验证的项目。当前组件规则见[视觉规范](macos-client-design.zh-CN.md)。Android 0.2.2 新增的启动器遮罩、夜间背景与单色图层应在[手机构建](../Android/README.md#构建-4-的变化)上分别检查，未计入这两次桌面走查。
 
 ## 1. 范围与方法
 

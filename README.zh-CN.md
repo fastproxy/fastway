@@ -4,7 +4,9 @@
 
 [English](README.md) · 简体中文 · [使用指南](docs/guide.zh-CN.md) · [私人代理](deploy/private-proxy.md) · [性能实测](docs/benchmarks.zh-CN.md)
 
-Fastway 的 Android、macOS 客户端与 Linux 独立代理共用 Rust 转发内核。Android 版在手机上直接运行 VPN 服务，有订阅就能连接，无需电脑转发或自建服务器。
+Fastway 可以把流量交给订阅节点或自建网关。Android VPN 和 Mac 客户端共用 Rust 内核，也可以在 Linux 上单独运行内核。先确定哪些应用进入隧道，再决定哪些节点能看到目标地址。
+
+**Android 0.2.2（构建 4）** 使用自适应启动图标，并更新了与 macOS TUN 共用的 TCP 转发逻辑。应用结束上传后仍能接收回复。取消下载并重置连接时，转发器无需等待服务器响应就能释放连接。[查看 Android 更新](Android/README.md#安卓客户端)和[空闲计时规则](docs/guide.zh-CN.md#tcp-传输何时结束)。
 
 | 设备 | 使用入口 | 流量接入方式 |
 | --- | --- | --- |
@@ -15,7 +17,7 @@ Fastway 的 Android、macOS 客户端与 Linux 独立代理共用 Rust 转发内
 
 ## 在 Android 上开始使用
 
-1. 在测试手机安装已签名的 ARM64 构建。[构建说明](Android/README.md#build)列出了调试 APK 和未签名发布包的区别。
+1. 准备运行 Android 13 或更新版本的 ARM64 手机，安装前核对 APK 签名。[构建说明](Android/README.md#build)列出了调试 APK 和未签名发布包的区别。
 2. 点 **添加订阅**，保存可信的 HTTPS 地址，Fastway 会立即获取节点。已有本地 YAML 或 JSON 时，选 **导入配置**，预览后再确认替换。
 3. 在 **设置 → 应用分流** 中选择纳入 VPN 的应用。点 **连接** 并同意系统请求。到 **节点** 核对线路，再到 **流量** 查看一条新连接。
 
@@ -98,6 +100,8 @@ Fastway 自动识别 Clash、Surge、Shadowrocket、Stash、Quantumult X、v2ray
 - 单台配对的 H2 网关可[对比传输方式](docs/guide.zh-CN.md#对比私人协议)或[配对原生 WireGuard](deploy/wireguard-mac/README.md)。独立的 [`fwp-wg` 和 `fwp-h3` 配置](deploy/privacy.md)使用专用监听器，私人路径失败时停止转发。请勿把 `fwp-wg` 后端暴露到公网。
 
 ## 性能实测
+
+新版转发器在 TCP 重置时释放阻塞的连接，正常结束时保留缓冲中的上传数据。[20 轮本地数据包对照](docs/benchmarks.zh-CN.md#android-022-的转发器对照)中，TCP 回显 p50 从 27.33 微秒升至 29.33 微秒。这是 Mac 上转发器与测试对端的合计耗时。
 
 以下测试覆盖本地代理与配对网关，未测量 Android 或公司 VPN 吞吐。比较耗时时，请同时查看失败次数和收到目标地址的节点。
 

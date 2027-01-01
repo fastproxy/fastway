@@ -45,6 +45,10 @@ Run management commands directly on Linux. From Windows, Linux or macOS, use the
 - Run `sudo fastway-server config validate --json` for installed credentials and `sudo fastway-server verify --json` for the live binary, arguments, workers and sockets. Check public reachability and paired traffic separately when requested.
 - Use `workers list --json`, `protocols list --installed --json` and `logs --lines 30 --json` for detail. Summarize relevant errors. Keep private keys, tokens and raw traffic out of reports.
 
+## Distinguish client cancellation from a service outage
+
+If one download stops, first check whether a new request through the same paired endpoint succeeds. A reset can end one relay while the shared connection remains active. An orderly close can leave the other direction open. Check [client TCP behavior](../../../docs/guide.md#when-a-tcp-transfer-ends) and worker status before considering service changes. Report aggregate counts without real destination names or logs.
+
 ## Make the requested change
 
 - For a new host, verify the Linux binary and run `sudo ./fastway-server preflight` with the planned flags. Generate the client key on the device. Send only its CSR. Use `identity issue` on the VPS, then `sudo ./fastway-server install --credentials-dir pair/server` with the same flags. Installation starts and enables one unit. Return only public client files and the `profile IP --installed` YAML.

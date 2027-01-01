@@ -1,6 +1,6 @@
 # macOS 客户端视觉规范
 
-本文规定 `Client/` 中 SwiftUI 预览版的品牌资产、语义颜色、组件状态和动效。[Android 客户端](../Android/README.md#安卓客户端)沿用相近的图标与图表风格，实际尺寸、深色资源和系统栏适配由 [Android 资源目录](../Android/app/src/main/res/) 管理。Mac 窗口尺寸和快捷键只适用于下文的桌面组件。
+本文规定 `Client/` 的 SwiftUI 视觉规范。Mac 图标使用下表中的独立资产。Android 0.2.2 使用[自适应启动图标](../Android/app/src/main/res/mipmap-anydpi/ic_launcher.xml)，由启动器裁切形状。[矢量前景](../Android/app/src/main/res/drawable/ic_launcher_foreground.xml)也用于单色图层。手机的日间和夜间背景色由资源目录分别提供。评审时应按平台检查遮罩、留白和主题对比度。
 
 ## 1. 品牌资产
 

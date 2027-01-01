@@ -5,16 +5,22 @@ pub use packets::UdpFlow;
 #[path = "../../Shared/tun_flow.rs"]
 pub mod wire;
 
-use ipstack::{IpStack, IpStackConfig, IpStackStream, TcpConfig, TcpOptions};
+use ipstack::{IpStack, IpStackConfig, IpStackStream, IpStackTcpStream, TcpConfig, TcpOptions};
 use std::{
     io,
     num::NonZeroU16,
-    sync::{Arc, Mutex, OnceLock},
+    pin::Pin,
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Context, Poll},
     time::Duration,
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, copy_bidirectional},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, copy_bidirectional},
     net::UnixStream,
+    sync::Notify,
     task::JoinSet,
     time::timeout,
 };
@@ -23,6 +29,7 @@ use wire::{HANDSHAKE, Header, MAGIC};
 
 pub const MTU: u16 = 1500;
 pub const DNS_ADDRESS: &str = "198.18.0.1";
+const HALF_CLOSED_IDLE: Duration = Duration::from_secs(60);
 const UDP_IDLE: Duration = Duration::from_secs(60);
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -70,8 +77,6 @@ impl Engine {
 }
 
 pub fn packet_runtime() -> io::Result<tokio::runtime::Runtime> {
-    // ipstack drains TCP streams with block_in_place on drop. Even with a
-    // single worker, the scheduler needs to be able to hand off pending I/O.
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -234,11 +239,101 @@ async fn forward(
                 udp: false,
                 domain,
             };
-            relay.relay(header, tcp).await?;
+            let packets = tcp.stream_sender();
+            let draining = AtomicBool::new(false);
+            let progress = Notify::new();
+            let stream = RelayStream {
+                tcp,
+                draining: &draining,
+                half_closed: false,
+                progress: &progress,
+            };
+            let idle = async {
+                progress.notified().await;
+                while timeout(HALF_CLOSED_IDLE, progress.notified()).await.is_ok() {}
+            };
+            let transfer = async {
+                tokio::select! {
+                    biased;
+                    result = relay.relay(header, stream) => result,
+                    _ = idle => Ok(()),
+                }
+            };
+            tokio::pin!(transfer);
+            tokio::select! {
+                biased;
+                result = &mut transfer => result?,
+                // A reset must release a relay waiting on a silent upstream.
+                // A normal close can still have uploads buffered for that upstream.
+                _ = packets.closed() => {
+                    if draining.load(Ordering::Relaxed) {
+                        transfer.await?;
+                    }
+                }
+            }
         }
         _ => {}
     }
     Ok(())
+}
+
+struct RelayStream<'a> {
+    tcp: IpStackTcpStream,
+    draining: &'a AtomicBool,
+    half_closed: bool,
+    progress: &'a Notify,
+}
+
+impl RelayStream<'_> {
+    fn half_close(&mut self) {
+        if !self.half_closed {
+            self.half_closed = true;
+            self.progress.notify_one();
+        }
+    }
+}
+
+impl AsyncRead for RelayStream<'_> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let remaining = buf.remaining();
+        std::task::ready!(Pin::new(&mut self.tcp).poll_read(cx, buf))?;
+        if buf.remaining() < remaining {
+            if self.half_closed {
+                self.progress.notify_one();
+            }
+        } else if remaining > 0 {
+            self.half_close();
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for RelayStream<'_> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let n = std::task::ready!(Pin::new(&mut self.tcp).poll_write(cx, buf))?;
+        if n > 0 && self.half_closed {
+            self.progress.notify_one();
+        }
+        Poll::Ready(Ok(n))
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.tcp).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.half_close();
+        self.draining.store(true, Ordering::Relaxed);
+        Pin::new(&mut self.tcp).poll_shutdown(cx)
+    }
 }
 
 async fn serve_tcp_dns(
