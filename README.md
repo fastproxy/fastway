@@ -6,7 +6,7 @@ English · [简体中文](README.zh-CN.md) · [User guide](docs/guide.md) · [Pr
 
 Fastway routes traffic through subscription nodes or a gateway you operate. The Android VPN and Mac clients share a Rust core that also runs on Linux. Choose which apps enter the tunnel, then decide which nodes may see each destination.
 
-**Android 0.2.2 (build 4)** adds an adaptive launcher icon and updates the TCP relay shared with macOS TUN. An app can finish uploading and still receive a reply. When the app resets a download, the relay releases the connection without waiting for the server to respond. [See the Android changes](Android/README.md#android-client) and [how the idle timer works](docs/guide.md#when-a-tcp-transfer-ends).
+**Android 0.2.3 (build 5)** pauses live speed updates while the screen is off. The VPN keeps forwarding traffic and counting bytes. The TCP relay shared with macOS TUN can send more data between acknowledgments when the receiver allows it. [See what changed](Android/README.md#changes-in-build-5).
 
 | Device | Start here | Traffic entry point |
 | --- | --- | --- |
@@ -101,7 +101,9 @@ The server can serve different client capabilities. The following transport and 
 
 ## Performance under load
 
-The new relay releases stalled TCP connections after a reset and preserves buffered uploads on normal close. In [20 local packet tests](docs/benchmarks.md#packet-worker-comparison-for-android-022), TCP echo p50 rose from 27.33 to 29.33 µs. This measures the Mac test worker and peer together.
+**Android bulk transfers.** In [nine rounds on an Android 16 emulator](docs/benchmarks.md#android-023-on-a-local-vpn), median throughput through a local HTTP CONNECT node rose from 788 to 2,078 Mbps for a 128 MiB download and from 882 to 2,412 Mbps for a 64 MiB upload between 0.2.2 and 0.2.3. Each version completed 2,682 timed requests without errors. Sequential 4 KiB downloads showed no clear gain. With the sender capped at 40 Mbps and the screen off, both versions delivered about 39.5 Mbps.
+
+**Mac TUN latency.** The same TCP change had little effect on short echoes. Across [120 paired rounds](docs/benchmarks.md#packet-worker-comparison-for-android-023), the median TCP p50 was 29.50 µs before and 29.54 µs after. These local tests measure different workloads. Neither predicts Internet speed or phone battery life.
 
 The results below cover local proxy and paired gateway workloads. They do not measure Android or company VPN throughput. Check which peers received a destination along with the time and failure count.
 

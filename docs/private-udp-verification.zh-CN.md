@@ -1,6 +1,6 @@
 # Fastway 0.3.3（构建 34）私人网关 UDP 和 SSR 验证
 
-本页保留构建 34 的桌面私人 UDP 与公共 SSR 结果。Android 0.2.2 更新了 TCP 转发，手机私人模式仍只接受到公网 IPv4 的 TCP 80 和 443。若要测试应用 UDP，请先核对[配置模式的出口能力](../Android/README.md#导入配置与流量范围)。不要把 TCP 半关闭计时用作数据报超时标准。
+本页保留构建 34 的桌面私人 UDP 与公共 SSR 结果。Android 0.2.3 调整了本地 TCP 窗口，手机私人模式仍只接受到公网 IPv4 的 TCP 80 和 443。若要测试应用 UDP，请先核对[配置模式的出口能力](../Android/README.md#导入配置与流量范围)。不要把 TCP 半关闭计时用作数据报超时标准。
 
 [私人网关](#私人网关) · [公共 SSR](#公共-ssr) · [逐轮数据](private-udp-benchmarks.csv) · [构建 35 回归](network-regressions.zh-CN.md)
 

@@ -35,7 +35,9 @@ jobs:
         run: |
           (cd Android && ./gradlew --no-daemon :app:lintDebug :app:assembleRelease)
           "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 Android/app/build/outputs/apk/release/app-release-unsigned.apk
-          python3 -B Tests/Android/check_apk.py Android/app/build/outputs/apk/release/app-release-unsigned.apk
+          python3 -B Tests/Android/check_apk.py \
+            --jni "$CARGO_TARGET_DIR/aarch64-linux-android/release/libfastway_android.so" \
+            Android/app/build/outputs/apk/release/app-release-unsigned.apk
 
   macos:
     runs-on: macos-26

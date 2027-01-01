@@ -172,6 +172,8 @@ impl PacketSession {
         }
         let mut tcp = TcpConfig::default();
         tcp.timeout = Duration::from_secs(600);
+        tcp.max_unacked_bytes = 64 * 1024;
+        tcp.read_buffer_size = 64 * 1024;
         tcp.options = Some(vec![TcpOptions::MaximumSegmentSize(MTU - 60)]);
         let mut config = IpStackConfig::default();
         config.mtu(MTU)?.with_tcp_config(tcp);
@@ -318,6 +320,8 @@ impl AsyncWrite for RelayStream<'_> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
+        // ipstack copies the input before trimming it to one TCP segment.
+        let buf = &buf[..buf.len().min(usize::from(MTU))];
         let n = std::task::ready!(Pin::new(&mut self.tcp).poll_write(cx, buf))?;
         if n > 0 && self.half_closed {
             self.progress.notify_one();

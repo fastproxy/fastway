@@ -11,6 +11,10 @@ Both use Rust. Build from the repository root and enter each crate for Cargo com
 
 ## Use Linux with an Android device · 配合 Android 手机
 
+Android 0.2.3 changes the local TCP window on the client. Reproduce a slow transfer with the same gateway and receiver before tuning Linux.
+
+Android 0.2.3 在客户端调整了本地 TCP 窗口。排查大文件速度时，先固定网关与接收端，对照手机版本，再决定是否调整 Linux。
+
 For a subscription on Android, the phone runs its own core. No Linux client or desktop proxy is required. To operate a gateway, [pair the Android device](private-proxy.en.md#pair-an-android-phone) using its CSR. To build an APK on Linux, follow the [Gradle and NDK steps](../Android/README.md#build). Linux GNU and musl binaries cannot replace the Android JNI library.
 
 手机使用订阅时，内核随 APK 运行。自建网关请用手机导出的证书请求[配对设备](private-proxy.md#配对-android-手机)。在 Linux 上构建 APK 要用 Android NDK，不能把 Linux 的 ARM64 可执行文件直接装入手机。

@@ -6,7 +6,7 @@
 
 Fastway 可以把流量交给订阅节点或自建网关。Android VPN 和 Mac 客户端共用 Rust 内核，也可以在 Linux 上单独运行内核。先确定哪些应用进入隧道，再决定哪些节点能看到目标地址。
 
-**Android 0.2.2（构建 4）** 使用自适应启动图标，并更新了与 macOS TUN 共用的 TCP 转发逻辑。应用结束上传后仍能接收回复。取消下载并重置连接时，转发器无需等待服务器响应就能释放连接。[查看 Android 更新](Android/README.md#安卓客户端)和[空闲计时规则](docs/guide.zh-CN.md#tcp-传输何时结束)。
+**Android 0.2.3（构建 5）** 熄屏时暂停刷新实时速率，VPN 继续转发和累计用量。与 macOS TUN 共用的 TCP 转发器在接收端允许时，可以发送更多数据再等待确认。[查看本次更新](Android/README.md#构建-5-的变化)。
 
 | 设备 | 使用入口 | 流量接入方式 |
 | --- | --- | --- |
@@ -101,7 +101,9 @@ Fastway 自动识别 Clash、Surge、Shadowrocket、Stash、Quantumult X、v2ray
 
 ## 性能实测
 
-新版转发器在 TCP 重置时释放阻塞的连接，正常结束时保留缓冲中的上传数据。[20 轮本地数据包对照](docs/benchmarks.zh-CN.md#android-022-的转发器对照)中，TCP 回显 p50 从 27.33 微秒升至 29.33 微秒。这是 Mac 上转发器与测试对端的合计耗时。
+**Android 大文件传输**　在 [Android 16 模拟器的九轮对照](docs/benchmarks.zh-CN.md#android-023-本地-vpn-实测)中，流量经过本地 HTTP CONNECT 节点。从 0.2.2 到 0.2.3，单连接下载 128 MiB 的吞吐量中位数从 788 升至 2,078 Mbps，上传 64 MiB 从 882 升至 2,412 Mbps。每版完成 2,682 次计时请求，均无错误。串行下载 4 KiB 的小文件没有明显改善。熄屏并将发送端限速至 40 Mbps 后，两版均约为 39.5 Mbps。
+
+**Mac TUN 延迟**　同一项 TCP 调整对短包回显影响很小。[120 组对照](docs/benchmarks.zh-CN.md#android-023-的转发器对照)中，各轮 TCP p50 的中位数从 29.50 变为 29.54 微秒。以上两项本地测试的负载不同，都不能用来推算公网速度或手机续航。
 
 以下测试覆盖本地代理与配对网关，未测量 Android 或公司 VPN 吞吐。比较耗时时，请同时查看失败次数和收到目标地址的节点。
 

@@ -27,6 +27,8 @@ Preview the intended flags with `fastway-server plan --unified --workers 2 --jso
 
 ## Pair an Android phone
 
+After pairing, request a known public IPv4 web resource with the screen on and again with it off. Check delivery at the receiver. When live rates pause, the notification can show the 80/443 restriction. Wake the phone and check the total bytes before changing the listener.
+
 Start with a new listener and the [phone pairing screen](../Android/README.md#private-gateway). The phone generates its own key. In step 2 below, use the exported `client.csr` in place of the desktop request. Never provision the phone with another client's key.
 
 After issuance, return only `pair/client/client.crt` and `pair/client/server-ca.crt`. Enter the same IPv4 address and primary port on the phone. Test a public IPv4 web destination over TCP 443. The phone's private mode blocks LAN, IPv6, application UDP and other TCP ports. Selecting a QUIC transport does not change that policy. The multi-gateway profile and standby instructions below apply to desktop clients.

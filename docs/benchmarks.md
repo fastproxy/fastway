@@ -15,7 +15,7 @@ Build both revisions in release mode with their own lockfiles. Record the source
 
 ## Verify Android paths before comparing speeds
 
-Run the [Android checks](../Android/README.md#verify) with synthetic data. Keep three results separate.
+Run the [Android checks](../Android/README.md#check-the-package--核对安装包) with synthetic data. Keep three results separate.
 
 | Workload | What to verify |
 | --- | --- |
@@ -24,6 +24,29 @@ Run the [Android checks](../Android/README.md#verify) with synthetic data. Keep 
 | Interrupted service | Record the app selection, whether the VPN interface remained open and which retry restored forwarding. Test a new request after recovery. |
 
 The first two manual speed tests contact an external service. Leave them off during loopback tests. Record Android API level, ABI, build variant, trial count, failures, median and range. Keep device serials and real subscription names private. The desktop figures below do not establish a phone speedup.
+
+### Android 0.2.3 on a local VPN
+
+To reproduce the comparison, record the APK hash and signer type separately. Verify each APK against its own [JNI build output](../Android/README.md#check-the-package--核对安装包). Keep the peer window, app selection and screen state fixed within each pair. Capture bytes at the peer even when live sampling pauses.
+
+Two ARM64 release APKs ran on the same Android 16 emulator (API 36, four virtual CPUs). The client connected through the system VPN to a pinned HTTP CONNECT peer on the emulator. The peer accepted only the synthetic target. Each request checked the payload, receipt and end of stream. The first 12 digits of each APK's SHA-256 were `fab15c2c23c8` for 0.2.2 and `dd41808ade23` for 0.2.3.
+
+We alternated installation order across three pairs and ran three rounds per install after warmup. Each version completed 2,682 timed requests with zero errors. Throughput is the median and range of the nine batch rates, including connection setup. CPU time is the median sum of Fastway thread runtimes from `schedstat` per batch.
+
+| Workload | 0.2.2 Mbps | 0.2.3 Mbps | CPU ms, old → new |
+| --- | ---: | ---: | ---: |
+| Download 128 MiB | 788.4 (777.8–792.4) | 2,078.1 (2,041.0–2,154.5) | 623 → 419 |
+| Download 4 × 32 MiB in parallel | 1,364.7 (1,319.5–1,394.0) | 1,882.3 (1,814.0–1,914.7) | 691 → 529 |
+| Upload 64 MiB | 882.0 (864.1–894.9) | 2,412.2 (2,355.7–2,463.4) | 525 → 302 |
+| Upload 4 × 16 MiB in parallel | 1,874.4 (1,823.4–1,910.0) | 2,167.3 (2,022.1–2,215.9) | 380 → 329 |
+| 128 sequential 4 KiB downloads | 20.7 (20.6–21.2) | 20.1 (19.0–21.5) | 51 → 51 |
+| Four clients, 40 downloads of 32 KiB each | 368.8 (340.4–381.4) | 422.0 (409.1–430.8) | 66 → 58 |
+
+The larger local TCP window helped bulk transfers. The 4 KiB requests showed no clear gain. In six runs holding 128 connections open, extra native heap allocation fell from 20.03 MiB (19.71–20.29) to 12.21 MiB (11.84–12.41). A fully backlogged flow can buffer more data than before.
+
+We repeated the comparison with the screen off and the sender limited to 40 Mbps in total. The sender waited 40 ms per request before pacing the data. Each version completed 294 timed requests in six rounds with zero errors. Both versions reached about 39.5 Mbps on a 16 MiB download. CPU time was similar at this rate, with medians of 268.7 ms (255.8–272.2) and 264.4 ms (257.5–269.2). With four clients each downloading 128 KiB twelve times at up to 10 Mbps, the CPU medians were 174.7 ms (164.4–183.2) and 175.0 ms (169.3–189.7).
+
+During three idle 24-second intervals with the screen off, Fastway's main thread ran 24, 25 and 24 times in 0.2.2 and zero times in all three intervals in 0.2.3. These are scheduler counts. Phone battery life and Internet speed require separate measurements on the device and network in use.
 
 ## Verify company routing before measuring latency
 
@@ -288,7 +311,20 @@ Run the [TCP regression tests](../Tunnel/src/tests.rs) first. They use synthetic
 
 The release benchmark uses a Unix datagram pair and checks addresses, virtual DNS names and payloads. It discards 64 warm-up replies before timing 1,024 queries or 1,200-byte echoes per transport. Record the median and p95 in microseconds. This covers the local worker and test peer together. It does not measure Android hardware, an upstream proxy or the time to release a cancelled request.
 
-For Android cancellation, use the [disposable emulator procedure](../Android/README.md#verify). The subscription fixture confirms the chosen proxy started the transfer and observes closure within three seconds after the test app closes its socket. Three seconds is a test deadline. The [half-close timer](guide.md#when-a-tcp-transfer-ends) serves a different purpose.
+For Android cancellation, use the [disposable emulator procedure](../Android/README.md#check-the-package--核对安装包). The subscription fixture confirms the chosen proxy started the transfer and observes closure within three seconds after the test app closes its socket. Three seconds is a test deadline. The [half-close timer](guide.md#when-a-tcp-transfer-ends) serves a different purpose.
+
+### Packet worker comparison for Android 0.2.3
+
+The shared TCP window changed in the [Android 0.2.3 comparison](#android-023-on-a-local-vpn). We built the two Tunnel trees in separate Cargo target directories and timed the macOS worker as above. The first 20 pairs showed a variable UDP median. We retained those runs and added 100 pairs with balanced, randomized order. Each row covers 122,880 verified replies with zero errors. The p50 and p95 columns show medians across 120 rounds.
+
+| Workload | Tunnel tree | p50 (µs) | p50 range (µs) | p95 (µs) |
+| --- | --- | ---: | ---: | ---: |
+| TCP | `673482927860` | 29.50 | 19.50–29.75 | 37.73 |
+| TCP | `43e7be5d89f2` | 29.54 | 18.62–30.50 | 38.33 |
+| UDP | `673482927860` | 23.06 | 14.75–23.88 | 30.27 |
+| UDP | `43e7be5d89f2` | 23.50 | 18.21–24.33 | 30.19 |
+| DNS | `673482927860` | 12.71 | 7.29–17.29 | 15.21 |
+| DNS | `43e7be5d89f2` | 12.71 | 7.42–19.58 | 15.25 |
 
 ### Packet worker comparison for Android 0.2.2
 

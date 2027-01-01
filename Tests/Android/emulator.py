@@ -97,9 +97,20 @@ class Emulator:
         raise AssertionError(f"Timed out waiting for {label}")
 
     def tap(self, label, **options):
-        node = self.find(label, **options)
-        x, y, right, bottom = map(int, re.findall(r"-?\d+", node.get("bounds")))
-        self.shell(f"input tap {(x + right) // 2} {(y + bottom) // 2}")
+        for _ in range(10):
+            node = self.find(label, **options)
+            x, y, right, bottom = map(int, re.findall(r"-?\d+", node.get("bounds")))
+            if right > x and bottom > y:
+                self.shell(f"input tap {(x + right) // 2} {(y + bottom) // 2}")
+                return
+            # Android 13 can report empty bounds for a visible Save button.
+            if node.get("package") not in (PACKAGE, DOCUMENTS) or node.get("focusable") != "true":
+                break
+            if node.get("focused") == "true":
+                self.shell("input keyevent KEYCODE_ENTER")
+                return
+            self.shell("input keyevent KEYCODE_TAB")
+        raise AssertionError(f"No usable bounds or keyboard focus for {label}")
 
     def connect_first_time(self):
         self.tap("连接")

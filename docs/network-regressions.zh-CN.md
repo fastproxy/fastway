@@ -2,6 +2,8 @@
 
 本轮以[构建 34](private-udp-verification.zh-CN.md)为对照，分别测量 SSR 下载、私人 HTTP/1.1 建连与公共 UDP 收发。复测下载时，只有接收内容完整的请求才能参与吞吐比较。取消下载后是否释放连接需要[单独验证](benchmarks.zh-CN.md#tun-数据包转发)。历史统计保留下方原始的平台和样本划分。
 
+对照近期 TCP 窗口改动时，用[本地转发器测试](benchmarks.zh-CN.md#android-023-的转发器对照)观察短包延迟，再保留原 SSR 负载复测下载。下表中的历史数据未随手机版本更新。
+
 [SSR 下载](#公共-ssr-下载) · [HTTP/1.1 建连](#私人-http11-建连) · [UDP 互通](#公共-udp-的首次收发) · [同机样本](network-regressions.csv)
 
 [当前配置指南](guide.zh-CN.md) · [全部实测报告](README.md)

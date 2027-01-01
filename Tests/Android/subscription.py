@@ -17,8 +17,9 @@ import socket
 from socketserver import BaseRequestHandler, StreamRequestHandler, ThreadingTCPServer, UDPServer
 import struct
 import threading
+import time
 
-from emulator import DOMAIN, LOCAL, Emulator, serve
+from emulator import DOMAIN, LOCAL, PACKAGE, Emulator, serve
 
 HOST = "10.0.2.2"  # Android Emulator alias for the host's loopback interface.
 IP = "192.0.2.1"
@@ -84,6 +85,19 @@ class Datagram(BaseRequestHandler):
             sock.sendto(header + b"UDP received\n", self.client_address)
 
 
+def wait_for_notification(device, text):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        line = device.shell(f"""
+            key=$(cmd notification list | grep -F '|{PACKAGE}|1|' | head -1)
+            if [ -n "$key" ]; then cmd notification get "$key" | grep 'android.text=' || true; fi
+        """)
+        if text in line:
+            return
+        time.sleep(0.25)
+    raise AssertionError(f"VPN notification did not show {text}")
+
+
 def exercise(device, stack):
     calls = []
     released = threading.Event()
@@ -136,7 +150,16 @@ def exercise(device, stack):
     device.disconnect()
     device.tap("连接")
     device.find("断开")
+    wait_for_notification(device, "↓ 下载")
+    try:
+        device.shell("input keyevent KEYCODE_SLEEP")
+        wait_for_notification(device, "配置与订阅")
+        tcp("Bravo", IP)
+    finally:
+        device.shell("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard")
+    wait_for_notification(device, "↓ 下载")
     tcp("Bravo", IP)
+    print("VPN kept the selected route with the screen off and resumed live rates", flush=True)
 
     source.nodes = []
     device.tap("设置")

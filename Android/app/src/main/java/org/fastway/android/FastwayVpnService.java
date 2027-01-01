@@ -19,6 +19,7 @@ import android.net.VpnService;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.os.PowerManager;
 import android.os.SystemClock;
 
 import java.io.IOException;
@@ -51,6 +52,7 @@ public final class FastwayVpnService extends VpnService {
     static final TrafficHistory HISTORY = new TrafficHistory();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final long[] totals = new long[2];
+    private boolean sampling;
     private String lastNotification;
     private volatile Session session;
     private int lastStartId;
@@ -73,16 +75,18 @@ public final class FastwayVpnService extends VpnService {
     private void publish(State next) {
         if (state == next) return;
         since = next == State.ACTIVE ? SystemClock.elapsedRealtime() : 0;
-        main.removeCallbacks(meter);
         HISTORY.clear();
         state = next;
-        if (next == State.ACTIVE) main.post(meter);
+        updateMeter();
         sendBroadcast(new Intent(CHANGED).setPackage(getPackageName()));
     }
 
-    private final BroadcastReceiver settings = new BroadcastReceiver() {
+    private final BroadcastReceiver changes = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
-            if (session != null && state == State.RECOVERING && !GeneralSettings.recovery(context)) {
+            if (!GeneralSettings.CHANGED.equals(intent.getAction())) {
+                updateMeter();
+                if (sampling) return;
+            } else if (session != null && state == State.RECOVERING && !GeneralSettings.recovery(context)) {
                 session.stopRecovery();
             }
             if (state == State.ACTIVE) updateNotification(activeMessage());
@@ -104,7 +108,10 @@ public final class FastwayVpnService extends VpnService {
 
     @Override public void onCreate() {
         super.onCreate();
-        registerReceiver(settings, new IntentFilter(GeneralSettings.CHANGED), RECEIVER_NOT_EXPORTED);
+        IntentFilter filter = new IntentFilter(GeneralSettings.CHANGED);
+        filter.addAction(Intent.ACTION_SCREEN_ON);
+        filter.addAction(Intent.ACTION_SCREEN_OFF);
+        registerReceiver(changes, filter, RECEIVER_NOT_EXPORTED);
         NetworkRequest internet = new NetworkRequest.Builder()
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build();
@@ -119,6 +126,8 @@ public final class FastwayVpnService extends VpnService {
                 route = START_PRIVATE.equals(action) ? Route.PRIVATE : Route.PROFILE;
                 failure = "请检查系统 VPN 授权后重试。";
                 try {
+                    getSystemService(NotificationManager.class).createNotificationChannel(
+                            new NotificationChannel(CHANNEL, "VPN 连接", NotificationManager.IMPORTANCE_LOW));
                     startForeground(FOREGROUND, notification("正在启动 VPN"));
                     generation++;
                     publish(State.STARTING);
@@ -165,7 +174,7 @@ public final class FastwayVpnService extends VpnService {
 
     @Override public void onDestroy() {
         main.removeCallbacks(meter);
-        unregisterReceiver(settings);
+        unregisterReceiver(changes);
         getSystemService(ConnectivityManager.class).unregisterNetworkCallback(uplink);
         if (session != null) {
             session.cancel();
@@ -175,9 +184,17 @@ public final class FastwayVpnService extends VpnService {
         super.onDestroy();
     }
 
+    private void updateMeter() {
+        boolean enabled = state == State.ACTIVE && getSystemService(PowerManager.class).isInteractive();
+        if (sampling == enabled) return;
+        sampling = enabled;
+        if (sampling) main.post(meter);
+        else main.removeCallbacks(meter);
+    }
+
     private final Runnable meter = new Runnable() {
         @Override public void run() {
-            if (state != State.ACTIVE || session == null) return;
+            if (!sampling || session == null) return;
             if (Native.traffic(session.id, totals)) {
                 HISTORY.sample(SystemClock.elapsedRealtime(), totals[0], totals[1]);
                 if (GeneralSettings.speed(FastwayVpnService.this)) updateNotification(activeMessage());
@@ -187,7 +204,7 @@ public final class FastwayVpnService extends VpnService {
     };
 
     private String activeMessage() {
-        if (GeneralSettings.speed(this) && HISTORY.hasSamples()) {
+        if (sampling && GeneralSettings.speed(this) && HISTORY.hasSamples()) {
             return getString(R.string.live_speed, HISTORY.downloadRate(), HISTORY.uploadRate());
         }
         return route == Route.PRIVATE ? "私人网关 · 仅 TCP 80 和 443" : "配置与订阅 · " + AppRouting.summary(this);
@@ -207,8 +224,6 @@ public final class FastwayVpnService extends VpnService {
     }
 
     private Notification notification(String message) {
-        getSystemService(NotificationManager.class).createNotificationChannel(
-                new NotificationChannel(CHANNEL, "VPN 连接", NotificationManager.IMPORTANCE_LOW));
         PendingIntent stop = PendingIntent.getService(this, 0,
                 new Intent(this, FastwayVpnService.class).setAction(STOP), PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, CHANNEL)

@@ -1,4 +1,4 @@
-# Fastway for Android 0.2.2
+# Fastway for Android 0.2.3
 
 [简体中文](#安卓客户端) · [English](#android-client) · [Build](#build) · [Verify](#verify)
 
@@ -12,11 +12,18 @@
 
 支持 Android 13 及以上的 ARM64 手机。原生 Android 界面通过 JNI 在应用内运行 [Fastway Rust Core](../Core/src/mobile.rs)，使用系统 VPN 接收数据包。**只用订阅时，无需服务器、证书或电脑端代理。**
 
+### 构建 5 的变化
+
+[模拟器实测](../docs/benchmarks.zh-CN.md#android-023-本地-vpn-实测)中，保持 128 条连接时，原生堆新增分配中位数从 20.03 降至 12.21 MiB。每个转发方向的复制缓冲区从 64 降至 32 KiB。持续积压时，扩大的 TCP 窗口仍可能增加内存用量。
+
+- **TCP 转发** 调整了与 macOS TUN 共用的本地 TCP 窗口，减少大文件传输中等待确认的次数。接收端仍可缩小窗口或暂停接收。Android 还缩小了每条 TCP 连接预留的转发缓冲区。
+- **熄屏** VPN 继续转发和累计用量，通知改为显示应用接管范围或私人网关的端口限制。亮屏后恢复速率采样。采样间隔超过 2.5 秒时，图表从新样本开始，熄屏期间的流量不会计入瞬时峰值。
+- **升级前** 核对包名 `org.fastway.android`、版本 `0.2.3`、构建号 `5` 及签名来源。卸载会清除本机密钥。
+
 ### 构建 4 的变化
 
 - **启动图标** 随启动器的圆形或其他遮罩裁切，提供日间、夜间背景和单色图层。图标外观取决于系统主题和启动器设置。
 - **下载取消** 应用重置 TCP 连接时，转发器会释放正在等待上游的任务。正常上传结束后仍能接收回复。只有半关闭的 TCP 连接连续 60 秒没有数据，才会触发[空闲清理](../docs/guide.zh-CN.md#tcp-传输何时结束)。
-- **升级前** 核对包名 `org.fastway.android`、版本 `0.2.2`、构建号 `4` 及签名来源。签名不同时，先确认是否需要保留现有配对。卸载会清除本机密钥。
 
 ### 从订阅开始
 
@@ -48,11 +55,18 @@
 
 Fastway runs on ARM64 phones with Android 13 or later. Its native Android Views call the same [Rust core](../Core/src/mobile.rs) as the desktop client through JNI. Android's VPN service supplies the packets. A subscription works without a private gateway, desktop app or device certificate. The UI is in Simplified Chinese.
 
+### Changes in build 5
+
+With 128 connections open, median extra native heap allocation fell from 20.03 to 12.21 MiB in the [emulator comparison](../docs/benchmarks.md#android-023-on-a-local-vpn). Each copy buffer shrank from 64 to 32 KiB per direction. A sustained backlog can still increase memory use with the larger TCP window.
+
+- **TCP relay.** The local TCP stack shared with macOS TUN can send more data before it waits for an acknowledgment. Receivers can still reduce their window or pause delivery. Android also reserves less memory for the two copy buffers on each TCP connection.
+- **Screen off.** The VPN continues to forward traffic and count bytes. The notification shows the app routing scope or the private gateway’s port restrictions. Rate sampling resumes when the screen turns on. After a gap over 2.5 seconds, the chart starts with fresh samples so traffic during sleep does not inflate the peak rate.
+- **Upgrades.** Check the application ID `org.fastway.android`, version `0.2.3`, version code `5` and signer. Uninstalling removes the device key.
+
 ### Changes in build 4
 
 - **Launcher icon.** Android applies the launcher's mask to an adaptive icon. The app provides light and dark background resources and a monochrome layer for themed icons.
 - **Download cancellation.** A TCP reset releases a relay waiting on a silent server. Finishing an upload still allows a reply. The [60-second idle rule](../docs/guide.md#when-a-tcp-transfer-ends) applies only after one direction closes.
-- **Upgrades.** Check the application ID `org.fastway.android`, version `0.2.2`, version code `4` and signer. If the signing identity changes, plan for a new pairing before uninstalling. Uninstalling removes the device key.
 
 ### Connect a subscription
 
@@ -108,15 +122,16 @@ Open `Android` in Android Studio to work on the app. Gradle runs [build-native.s
 
 ### Check the package · 核对安装包
 
-Gradle builds both variants with a release Rust library. The native build remaps local paths in Rust diagnostics. Stripping symbols alone can leave source paths in the binary. Rebuild older local APKs before sharing. Keep signing keys and credentials outside the checkout.
+Gradle builds both variants with a release Rust library. Use `--jni` to compare the library in each APK with the current build. The native build remaps local paths in Rust diagnostics. Stripping symbols alone can leave source paths in the binary. Rebuild older local APKs before sharing. Keep signing keys and credentials outside the checkout.
 
-调试和发布 APK 都使用发布版 Rust 库。构建脚本会改写编译路径，避免错误消息包含本机目录。请重新构建旧 APK。下面的检查覆盖包内文件路径和常见签名文件，不验证发布者身份。正式发布还需单独保管签名密钥、签名并验证签名证书。
+调试和发布 APK 都使用发布版 Rust 库。`--jni` 会逐字节比对包内原生库和本次构建产物。构建脚本会改写编译路径，避免错误消息包含本机目录。请重新构建旧 APK。下面的检查还覆盖包内文件路径和常见签名文件，不验证发布者身份。正式发布还需单独保管签名密钥、签名并验证签名证书。
 
 ```sh
 (cd Android && ./gradlew :app:assembleDebug :app:assembleRelease)
 out=Android/app/build/outputs/apk
 tools="$ANDROID_HOME/build-tools/36.0.0"
-python3 -B Tests/Android/check_apk.py "$out/debug/app-debug.apk" "$out/release/app-release-unsigned.apk"
+jni=Android/app/build/generated/fastway/jniLibs/arm64-v8a/libfastway_android.so
+python3 -B Tests/Android/check_apk.py --jni "$jni" "$out/debug/app-debug.apk" "$out/release/app-release-unsigned.apk"
 "$tools/zipalign" -c -P 16 4 "$out/release/app-release-unsigned.apk"
 "$tools/apksigner" verify "$out/debug/app-debug.apk"
 ```
@@ -166,9 +181,9 @@ python3 -B Tests/Android/import_profile.py --serial emulator-5554 --apk "$apk"
 python3 -B Tests/Android/private.py --serial emulator-5554 --apk "$apk"
 ```
 
-The subscription test checks the receiving node before cancelling a download. The simulated peer must observe closure within the test's three-second deadline. The test also covers quota, saved selection, rejected refresh, SOCKS5 UDP and interface cleanup.
+The subscription test checks the receiving node before cancelling a download. The simulated peer must observe closure within three seconds. The test turns the screen off, sends traffic through the saved node, wakes the emulator and checks that the notification shows live rates again. It also covers quota, rejected refresh, SOCKS5 UDP and interface cleanup.
 
-订阅测试先核对收到请求的节点，再取消下载。模拟对端应在用例规定的三秒内观察到连接结束。遇到失败时，先区分目标选错、下载未开始和连接未释放。
+订阅测试先核对收到请求的节点，再取消下载。模拟对端应在三秒内观察到连接结束。测试还会让模拟器熄屏，确认流量仍经过已记住的节点，再亮屏检查通知恢复实时速率。
 
 The import test covers offline preview, rejected edits, health probes and identically named nodes from two providers. The private checks issue a temporary certificate from the emulator's CSR and verify HTTP/2 and manual HTTP/1.1 payloads over mutual TLS. Discard the AVD after testing.
 

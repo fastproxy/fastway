@@ -23,6 +23,8 @@ The study ranks paths by the time to complete the same work. Privacy and bandwid
 
 The timing tables use the browser and network stack named in each trial. Android uses a VPN service and an in-process packet relay. To repeat the workload, record the app selection, the actual protocol and whether the browser reused a session. In [phone gateway mode](../Android/README.md#private-gateway), a QUIC transport to the gateway does not carry browser UDP. Confirm whether the browser fell back to TCP before comparing page times.
 
+For repeat runs, separate connection setup, small resources and bulk transfers. The [Android local test](benchmarks.md#android-023-on-a-local-vpn) found a bulk gain with little change for sequential 4 KiB downloads. Keep that workload separate from browser page timing.
+
 ## Repeat the comparison with current profiles
 
 1. Start with a single paired H2 node and a fixed target set. Record which endpoint received each connection.

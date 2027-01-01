@@ -43,7 +43,7 @@ impl Engine {
             &self.state,
             Source { local, remote },
             destination(remote, domain)?,
-            64 * 1024,
+            32 * 1024,
             on_dial,
         )
         .await

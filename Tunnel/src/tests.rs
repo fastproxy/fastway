@@ -353,7 +353,7 @@ async fn tcp_resumes_at_the_receive_window_edge_and_releases_a_reset_flow() {
         }
     }
 
-    timeout(Duration::from_secs(4), async {
+    async fn check_window(window: u16) {
         let stub = Stub::new(12356, std::process::id() as i32);
         let (device, mut peer) = tokio::io::duplex(65536);
         let stop = CancellationToken::new();
@@ -364,13 +364,14 @@ async fn tcp_resumes_at_the_receive_window_edge_and_releases_a_reset_flow() {
             PacketBuilder::ipv4(LOCAL, [192, 0, 2, 1], 64).tcp(45555, 443, seq, window)
         };
         let mut syn = Vec::new();
-        frame(42, 2048).syn().write(&mut syn, &[]).unwrap();
+        frame(42, window).syn().write(&mut syn, &[]).unwrap();
         peer.write_all(&syn).await.unwrap();
         let (syn_ack, _) = segment(&packet(&mut peer).await);
         assert!(syn_ack.syn && syn_ack.ack);
+        assert!(syn_ack.window_size >= window);
         let mut ack = syn_ack.sequence_number.wrapping_add(1);
         let mut request = Vec::new();
-        frame(43, 2048)
+        frame(43, window)
             .ack(ack)
             .psh()
             .write(&mut request, b"a")
@@ -379,10 +380,11 @@ async fn tcp_resumes_at_the_receive_window_edge_and_releases_a_reset_flow() {
         let (mut core, _) = stub.accept().await;
         assert_eq!(core.read_u8().await.unwrap(), b'a');
 
-        let response = [[1; 2048], [2; 2048]].concat();
+        let first = usize::from(window);
+        let response = [vec![1; first], vec![2; 2048]].concat();
         core.write_all(&response).await.unwrap();
         let mut received = 0;
-        for edge in [2048, 4096] {
+        for edge in [first, response.len()] {
             while received < edge {
                 let reply = packet(&mut peer).await;
                 let (tcp, payload) = segment(&reply);
@@ -390,13 +392,19 @@ async fn tcp_resumes_at_the_receive_window_edge_and_releases_a_reset_flow() {
                     continue;
                 }
                 assert_eq!(tcp.sequence_number, ack);
+                if received >= first {
+                    assert_eq!(
+                        tcp.acknowledgment_number, 46,
+                        "data preceded window reopening"
+                    );
+                }
                 let end = received + payload.len();
                 assert!(end <= edge, "received {end} bytes, window ends at {edge}");
                 assert_eq!(payload, &response[received..end]);
                 received = end;
                 ack = ack.wrapping_add(payload.len() as u32);
             }
-            if edge == 2048 {
+            if edge == first {
                 let pause_marker = b'p';
                 let mut pause = Vec::new();
                 frame(44, 0)
@@ -406,13 +414,23 @@ async fn tcp_resumes_at_the_receive_window_edge_and_releases_a_reset_flow() {
                     .unwrap();
                 peer.write_all(&pause).await.unwrap();
                 assert_eq!(core.read_u8().await.unwrap(), pause_marker);
+                let reply = packet(&mut peer).await;
+                let (tcp, payload) = segment(&reply);
+                assert!(payload.is_empty(), "data exceeded the peer window");
+                assert_eq!(tcp.acknowledgment_number, 45);
                 let mut resume = Vec::new();
-                frame(45, 2048).ack(ack).write(&mut resume, &[]).unwrap();
+                let resume_marker = b'r';
+                frame(45, 2048)
+                    .ack(ack)
+                    .psh()
+                    .write(&mut resume, &[resume_marker])
+                    .unwrap();
                 peer.write_all(&resume).await.unwrap();
+                assert_eq!(core.read_u8().await.unwrap(), resume_marker);
             }
         }
         let mut reset = Vec::new();
-        frame(45, 2048)
+        frame(46, 2048)
             .ack(ack)
             .rst()
             .write(&mut reset, &[])
@@ -424,9 +442,13 @@ async fn tcp_resumes_at_the_receive_window_edge_and_releases_a_reset_flow() {
             .expect("reset must release the relay while the upstream writer stays open");
         stop.cancel();
         worker.await.unwrap().unwrap();
-    })
-    .await
-    .expect("TCP must resume after a window update and close on reset");
+    }
+
+    for window in [2048, 48 * 1024] {
+        timeout(Duration::from_secs(4), check_window(window))
+            .await
+            .unwrap_or_else(|_| panic!("TCP stalled with a {window}-byte window"));
+    }
 }
 
 #[tokio::test]

@@ -2,6 +2,8 @@ plugins {
     id 'com.android.application' version '8.10.1'
 }
 
+def fastwayOutput = layout.buildDirectory.dir('generated/fastway').get()
+
 android {
     namespace 'org.fastway.android'
     compileSdk 36
@@ -11,22 +13,26 @@ android {
         applicationId 'org.fastway.android'
         minSdk 33
         targetSdk 36
-        versionCode 4
-        versionName '0.2.2'
+        versionCode 5
+        versionName '0.2.3'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+    // Cargo strips the release library. Preserve its bytes for the APK check.
+    packaging.jniLibs.keepDebugSymbols.add('**/libfastway_android.so')
     sourceSets.main {
-        jniLibs.srcDir layout.buildDirectory.dir('generated/fastway/jniLibs')
-        assets.srcDir layout.buildDirectory.dir('generated/fastway/assets')
+        jniLibs.srcDir fastwayOutput.dir('jniLibs')
+        assets.srcDir fastwayOutput.dir('assets')
     }
 }
 
 def buildNative = tasks.register('buildNative', Exec) {
+    outputs.dir fastwayOutput
+    outputs.upToDateWhen { false }
     workingDir rootDir
-    commandLine 'bash', 'build-native.sh', layout.buildDirectory.dir('generated/fastway').get().asFile
+    commandLine 'bash', 'build-native.sh', fastwayOutput.asFile
 }
 
 tasks.named('preBuild').configure { dependsOn buildNative }

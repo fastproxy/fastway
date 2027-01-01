@@ -17,6 +17,8 @@ When a user reports a failed route, distinguish a protected company destination 
 
 For Android, follow the [phone procedure](../../../deploy/private-proxy.en.md#pair-an-android-phone). Use the CSR exported by the phone. Return only the public client certificate and server CA. Keep existing device identities intact. Verify the primary address and port with a public IPv4 web target. Opening gateway UDP ports will not enable Android private-mode app UDP.
 
+When the Android notification switches from rates to the gateway port limit, check the screen state before restarting the service. Verify delivery with a controlled web request and compare byte counts on wake. Keep device names and destination logs out of the report.
+
 ## Choose the task
 
 - For a plan, preview the flags locally. Show the listener groups and expected process count. A preview cannot establish host readiness.

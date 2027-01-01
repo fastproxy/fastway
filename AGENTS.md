@@ -13,9 +13,13 @@ Fastway includes native Android and macOS clients, a shared Rust forwarding core
 
 Follow the [Android build and verification guide](Android/README.md#build). Test the normal Core feature set and `--features mobile`. Keep debug signing local. Verify that the unsigned release passes the APK content and alignment checks. Use a fresh disposable emulator for the interactive tests. Never authorize a personal phone or uninstall its app during routine checks.
 
+Compare both APKs with the release library from the same build using `check_apk.py --jni`. Verify the signer independently. On the emulator, check the selected receiver with the screen off, then wake the device and check the live notification with speed display enabled. Test cumulative bytes independently of the chart reset after a gap longer than 2.5 seconds.
+
 Keep Android profile mode separate from private pairing. Test actual TCP and UDP recipients. The paired Android gateway currently allows public IPv4 TCP on 80 and 443 only. Verify blocked traffic while the interface survives a worker failure. Revoking the VPN or killing the process can restore direct access.
 
 ## Shared TCP relay
+
+Exercise both 2 KiB and 48 KiB peer windows. The packet worker caps unacknowledged data at 64 KiB and configures a 64 KiB read buffer. Keep each write into ipstack within one MTU. The [mobile relay](Core/src/mobile/flow.rs) separately requests 32 KiB per copy direction. Compare bulk throughput, small requests and idle allocations [under the same conditions](docs/benchmarks.md#android-023-on-a-local-vpn).
 
 The Android VPN and macOS TUN both enter [the packet worker](Tunnel/src/lib.rs). Run the [TCP regression tests](docs/benchmarks.md#tun-packet-worker) after changing `ipstack`, packet handling or cancellation. Check the [Android JNI dependencies](Android/native/Cargo.toml) and [Tunnel lockfile](Tunnel/Cargo.lock) together.
 

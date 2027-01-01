@@ -29,6 +29,10 @@ Fastway applies your saved company targets to traffic that reaches the running c
 
 ## When a TCP transfer ends
 
+**If the Android notification stops showing a rate**, wake the phone and check whether the VPN is still active. With speed display enabled, sampling resumes on wake. A gap longer than 2.5 seconds resets the chart history. Check the byte totals and the receiving node to verify a transfer across that gap.
+
+**If a large transfer pauses**, the receiver may have closed its TCP window. Android VPN and Mac TUN allow up to 64 KiB of unacknowledged data, subject to the receiver’s window. A zero window pauses sending until the peer allows more data. [Compare bulk and rate-limited transfers](benchmarks.md#android-023-on-a-local-vpn) before changing nodes.
+
 These cases apply to the Android VPN and macOS TUN packet worker. A TCP connection has two directions. When one peer finishes sending, the other can still send data. This is a half-close.
 
 | What you observe | What the relay does |

@@ -2,6 +2,8 @@
 
 [简体中文](privacy.md) · [Client guide](../docs/guide.md) · [Measurements](../docs/benchmarks.md#paired-privacy-modes)
 
+For a phone that shows a port restriction in its notification, use the [Android gateway checks](private-proxy.en.md#pair-an-android-phone). That message can appear when the screen turns off. It does not identify a change of transport.
+
 Choose one mode for one paired device. Build the client and server from the same revision. Generate fresh keys and issuers for each additional listener. For several gateways in an adaptive group, use [paired H2 paths](private-proxy.en.md#combine-paired-gateways) instead.
 
 **Before opening ports**, distinguish the public listener from the WireGuard backend. Keep backend UDP 51821 private. These profiles have no automatic fallback to a subscription or to direct access. Explicit direct rules still apply. Check them before connecting.

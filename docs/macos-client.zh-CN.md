@@ -2,6 +2,8 @@
 
 `Client/` 是 SwiftUI 预览版，阶段 1 至 3 已实现。真实系统代理、TUN、系统触发的快捷指令、控制中心和专注模式仍需验证。两个 Mac 客户端共享本机配置。Android 使用独立的应用目录和设备身份。两端的隧道数据包处理共用 [Tunnel](../Tunnel/src/lib.rs)，可用[本地回归用例](benchmarks.zh-CN.md#tun-数据包转发)核对收发逻辑。界面和权限要按平台单独验证。
 
+核对 TUN 性能时，先确认实际使用的转发器版本。[共用数据包转发器的回环结果](benchmarks.zh-CN.md#android-023-的转发器对照)包含测试对端耗时，界面刷新和系统授权耗时需在客户端单独测量。
+
 ## 1. 概述
 
 仓库已有一个 AppKit 客户端（`Sources/Fastway/`），最低支持 macOS 13。新客户端以 SwiftUI 重新实现界面层，继续使用现有的会话层 `FastwayCore` 和三个 Rust 组件。
