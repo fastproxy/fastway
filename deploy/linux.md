@@ -1,6 +1,6 @@
 # Run Fastway on Linux · Linux 部署
 
-[English README](../README.md) · [中文首页](../README.zh-CN.md) · [CI](../.github/workflows/verify.yml)
+[English README](../README.md) · [中文首页](../README.zh-CN.md) · [Local tests · 本地验证](../AGENTS.md#verify-the-change)
 
 | Binary | Run it where | 用途 |
 | --- | --- | --- |
@@ -10,6 +10,10 @@
 Both use Rust. Build from the repository root and enter each crate for Cargo commands. The Pi migration procedure applies only to an existing monitor deployment. 新安装无需运行迁移脚本。
 
 ## Use Linux with an Android device · 配合 Android 手机
+
+[Dual-stack deployment](private-proxy.en.md#dual-stack) separates the listener from the gateway’s outbound routes. Check both public exit addresses before changing an allowlist.
+
+[双栈配置](private-proxy.md#双栈配置)将入口监听和出口选路分开。启用 IPv6 出口前，请核对依赖固定出口地址的服务。
 
 If a request never reaches Linux, check [Android app selection and routing](../docs/guide.md#check-a-phone-connection) before changing server settings. A standard subscription can select DIRECT even with a saved node. A paired phone uses its own gateway policy.
 
@@ -43,9 +47,9 @@ Point one test application at `127.0.0.1:7890` for these examples. Stop the core
 
 ### Cross-compile · 交叉编译
 
-To cross-compile, use Zig 0.15.2 and cargo-zigbuild 0.24.1 as in CI. The GNU target uses glibc. The musl target produces a static executable.
+To cross-compile, use Zig 0.15.2 and cargo-zigbuild 0.24.1. The GNU target uses glibc. The musl target produces a static executable.
 
-交叉编译使用 CI 固定的 Zig 0.15.2 和 cargo-zigbuild 0.24.1。GNU 版本使用 glibc，musl 版本静态链接。
+本地交叉编译使用 Zig 0.15.2 和 cargo-zigbuild 0.24.1。GNU 版本使用 glibc，musl 版本静态链接。
 
 ```sh
 (

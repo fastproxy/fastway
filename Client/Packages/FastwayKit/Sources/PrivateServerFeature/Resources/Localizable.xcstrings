@@ -1,6 +1,22 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Adaptive routing chooses a path for each new connection. Check the current, large transfer and excluded nodes.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自适应策略为每条新连接选择线路。可在节点页查看主线、大流量线路和暂时排除的节点。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自適應策略為每條新連線選擇路線。可在節點頁查看主線、大流量路線和暫時排除的節點。"
+          }
+        }
+      }
+    },
     "Apply": {
       "localizations": {
         "zh-Hans": {
@@ -13,6 +29,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "套用"
+          }
+        }
+      }
+    },
+    "Choose a gateway or test latency on Nodes.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在节点页选择网关或测试延迟。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請在節點頁選擇閘道或測試延遲。"
           }
         }
       }
@@ -77,6 +109,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "設定指南"
+          }
+        }
+      }
+    },
+    "Connection details are hidden. If the private connection fails, it won’t switch routes. Explicit direct rules still apply in Rule mode.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已隐藏连接明细。私人连接失败时不会切换其他线路。规则模式下，显式直连规则仍然生效。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已隱藏連線明細。私人連線失敗時不會切換其他路線。規則模式下，明確指定的直連規則仍然生效。"
+          }
+        }
+      }
+    },
+    "Direct mode bypasses the privacy gateway. Choose Rule or Global mode on Overview.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直连模式下，流量不会经过隐私网关。请在概览中切回规则或全局代理。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直連模式下，流量不會經過隱私閘道。請在概覽中切回規則或全域代理。"
           }
         }
       }
@@ -157,6 +221,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "首位元組 ms"
+          }
+        }
+      }
+    },
+    "Global mode bypasses direct rules.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全局模式会跳过直连规则。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全域模式會略過直連規則。"
           }
         }
       }
@@ -433,6 +513,22 @@
         }
       }
     },
+    "Private gateways are managed by the group": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "私人线路由策略组管理"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "私人路線由策略組管理"
+          }
+        }
+      }
+    },
     "Protocol": {
       "localizations": {
         "zh-Hans": {
@@ -593,6 +689,22 @@
         }
       }
     },
+    "Show Nodes": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看节点"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看節點"
+          }
+        }
+      }
+    },
     "Show Test History": {
       "localizations": {
         "zh-Hans": {
@@ -717,6 +829,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "全部測試"
+          }
+        }
+      }
+    },
+    "Test H2 + WireGuard": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对比 H2 与 WireGuard"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "比較 H2 與 WireGuard"
           }
         }
       }

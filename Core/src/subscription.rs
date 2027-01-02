@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use serde_yaml::{Mapping, Value};
 use url::Url;
 
-use crate::config::{CompiledProfile, MAX_PROFILE, Profile, checked_url, parse_yaml};
+use crate::config::{CompiledProfile, Profile, checked_url, parse_yaml, read_regular_profile};
 
 mod formats;
 
@@ -29,15 +29,9 @@ pub fn edit(path: &Path, edit: Edit, selected: Option<&str>) -> Result<()> {
     let data = if fresh {
         NEW_PROFILE.as_bytes().to_vec()
     } else {
-        let metadata = std::fs::metadata(path)?;
-        ensure!(metadata.is_file(), "expected a regular configuration file");
-        ensure!(
-            metadata.len() <= MAX_PROFILE as u64,
-            "configuration is too large"
-        );
-        std::fs::read(path)?
+        read_regular_profile(path)?
     };
-    let profile: Profile = parse_yaml(&data)?;
+    let profile = Profile::parse(&data)?;
     let result = edited(
         &data,
         &profile,
@@ -338,11 +332,7 @@ pub fn settings(path: &Path) -> Result<()> {
         serde_json::to_writer(output, &[] as &[Settings<'_>])?;
         return Ok(());
     }
-    ensure!(
-        std::fs::metadata(path)?.len() <= MAX_PROFILE as u64,
-        "configuration is too large"
-    );
-    let profile: Profile = parse_yaml(&std::fs::read(path)?)?;
+    let profile = Profile::parse(&read_regular_profile(path)?)?;
     serde_json::to_writer(output, &subscriptions(&profile))?;
     Ok(())
 }

@@ -11,6 +11,13 @@ public final class ConnectionAutomation {
 
     public init(session: SessionStore) { self.session = session }
 
+    public func start(arguments: [String]) async {
+        await session.start()
+        guard arguments.dropFirst().elementsEqual(["--connect"]), session.phase == .disconnected,
+              session.notice == nil, session.hasProfile, session.canToggleConnection else { return }
+        _ = await session.connect()?.value
+    }
+
     public func currentSession() async -> SessionStore {
         await session.start()
         await session.settled()

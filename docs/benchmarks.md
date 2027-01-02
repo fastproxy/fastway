@@ -69,6 +69,14 @@ We repeated the comparison with the screen off and the sender limited to 40 Mbps
 
 During three idle 24-second intervals with the screen off, Fastway's main thread ran 24, 25 and 24 times in 0.2.2 and zero times in all three intervals in 0.2.3. These are scheduler counts. Phone battery life and Internet speed require separate measurements on the device and network in use.
 
+## Dual stack checks
+
+Use the release core and server with the [local test environment](../AGENTS.md#verify-the-change). The [fixture](../Tests/Integration/test_private_dual_stack.py) terminates connections on loopback. Check certificate rejection, alternate address selection and which peer receives the destination. Record the entry and destination families separately. Keep IPs and certificate paths out of reports.
+
+```sh
+python3 -B -m unittest discover -s Tests/Integration -p 'test_private_dual_stack.py' -v
+```
+
 ## Verify company routing before measuring latency
 
 The [company VPN suite](../Tests/Integration/test_company_vpn.py) checks paths and session behavior. Its elapsed test time includes certificate setup and simulated faults. Keep it out of throughput comparisons.
@@ -199,6 +207,20 @@ swiftc -swift-version 6 -package-name Fastway -O -parse-as-library Sources/Fastw
     Tests/Integration/SnapshotBenchmark.swift -o "$samples/decode"
 "$samples/decode" "$samples"
 ```
+
+### Startup, control requests and socket memory
+
+Run [measure_control.py](../Tests/Integration/measure_control.py) from the repository root with two release executables. It starts fresh processes, alternates their order and emits one JSON line per build, workload and round. Keep the same rule data, hardware and file-descriptor limit. Exclude round zero. Reject missing samples, nonzero exits or errors. Compare medians and ranges across the remaining rounds.
+
+```sh
+python3 -B Tests/Integration/measure_control.py "$OLD_CORE" "$NEW_CORE" --rounds 9
+python3 -B Tests/Integration/measure_control.py "$OLD_CORE" "$NEW_CORE" \
+    --workload json yaml --rounds 2 --stress 90
+```
+
+JSON and YAML describe the same 200 nodes, six groups and 20,001 rules. Startup ends at the ready message. First status includes decoding the first full reply. Each timed control request stops after receiving the body, before validation. The script discards two warm-ups and records the median of nine reads of each endpoint. Extra stress reads run after timing.
+
+The TCP case checks 128 simultaneous connections and verifies the receiver's tag on every stream. The UDP case holds 192 associations, checks four exchanges per association against the loopback receiver and waits for the flows to disappear after close. RSS comes from `ps` in KiB at specific points. It includes shared pages and allocator retention and does not measure peak memory or prove the absence of leaks.
 
 ## Local relay throughput
 

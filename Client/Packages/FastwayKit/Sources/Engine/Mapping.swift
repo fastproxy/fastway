@@ -56,6 +56,16 @@ extension FastwayCore.RoutingMode {
     }
 }
 
+extension Subscription {
+    nonisolated init(_ setting: SubscriptionSetting) {
+        self.init(
+            name: setting.name, address: setting.address, refreshMinutes: setting.refreshMinutes,
+            addGroup: setting.addGroup, canRemove: setting.canRemove == true,
+            autoPolicy: setting.autoPolicy.map { $0 == .adaptive ? .adaptive : .urlTest }
+        )
+    }
+}
+
 extension Catalog {
     nonisolated init(_ catalog: SubscriptionCatalog) {
         self.init(
@@ -125,12 +135,18 @@ extension Domain.EngineSnapshot {
             rulesRevision: snapshot.rulesRevision,
             warning: snapshot.warning.map(EngineWarning.init),
             standby: snapshot.standby.map(StandbyStatus.init),
-            quality: snapshot.quality.map {
-                ConnectionQuality(
-                    successes: $0.successes, failures: $0.failures, standbyRecoveries: $0.standbyRecoveries,
-                    medianMilliseconds: $0.medianDialMs.map { Int(clamping: $0) }
-                )
-            }
+            quality: snapshot.quality.map(ConnectionQuality.init)
+        )
+    }
+}
+
+extension ConnectionQuality {
+    nonisolated init(_ value: FastwayCore.EngineSnapshot.Quality) {
+        self.init(
+            successes: value.successes, failures: value.failures, standbyRecoveries: value.standbyRecoveries,
+            medianMilliseconds: value.medianDialMs.map { Int(clamping: $0) }, preconnectHits: value.preconnectHits,
+            tcpFailures: value.tcpFailures, tlsFailures: value.tlsFailures, quicFailures: value.quicFailures,
+            connectFailures: value.connectFailures, backoffWaits: value.backoffWaits
         )
     }
 }

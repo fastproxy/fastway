@@ -19,7 +19,7 @@ Follow the [Android build and verification guide](Android/README.md#build). Test
 
 Compare both APKs with the release library from the same build using `check_apk.py --jni`. Verify the signer independently. On the emulator, check the selected receiver with the screen off, then wake the device and check the live notification with speed display enabled. Test cumulative bytes independently of the chart reset after a gap longer than 2.5 seconds.
 
-Keep Android profile mode separate from private pairing. Test actual TCP and UDP recipients. The paired Android gateway currently allows public IPv4 TCP on 80 and 443 only. Verify blocked traffic while the interface survives a worker failure. Revoking the VPN or killing the process can restore direct access.
+Keep Android profile mode separate from private pairing. Test actual TCP and UDP recipients. The paired Android gateway currently allows TCP on 80 and 443 to public IPv4 and IPv6 destinations only. Verify blocked traffic while the interface survives a worker failure. Revoking the VPN or killing the process can restore direct access.
 
 ## Shared TCP relay
 
@@ -38,7 +38,7 @@ For an Android version change, compare `versionName` and `versionCode` in [Gradl
 
 | Responsibility | Implementation | Verify |
 | --- | --- | --- |
-| Local settings, certificate paths and session UI | [CompanyVPN.swift](Sources/FastwayCore/CompanyVPN.swift), [CompanyVPNPage.swift](Sources/Fastway/CompanyVPNPage.swift) | [Swift tests](Tests/FastwayTests/CompanyVPNTests.swift) |
+| Local settings, certificate paths and session UI | [CompanyVPN.swift](Sources/FastwayCore/CompanyVPN.swift), [CompanyVPNPage.swift](Client/Packages/FastwayKit/Sources/CompanyVPNFeature/CompanyVPNPage.swift) | [Swift tests](Tests/FastwayTests/CompanyVPNTests.swift) |
 | Prefix matching, DNS and flow policy | [Routes](Core/src/company/routes.rs), [DNS](Core/src/company/routes/dns.rs), [routing](Core/src/state/company.rs) | [Policy tests](Core/src/state/company/tests.rs), [TUN cases](Core/src/tun/tests/company.rs) |
 | OpenConnect process, physical egress and gateway login | [Supervisor](Core/src/openconnect.rs), [gateway](Core/src/openconnect/gateway.rs), [bridge](Core/src/openconnect/bridge.rs) | [Loopback integration](Tests/Integration/test_company_vpn.py) |
 
@@ -56,20 +56,20 @@ Use temporary identities and the [OpenConnect loopback procedure](docs/benchmark
 
 | Area | Start here |
 | --- | --- |
-| AppKit windows, menu bar, and settings | `Sources/Fastway/` |
+| SwiftUI windows, menu bar, and settings | `Client/App/`, `Client/Packages/FastwayKit/Sources/MenuBarFeature/`, `Client/Packages/FastwayKit/Sources/SettingsFeature/` |
 | Profiles, the core process, proxy settings, and TUN sessions | `Sources/FastwayCore/` |
 | Recovery after the app exits | `Sources/FastwayRecovery/`, `Tests/Recovery/` |
 | Profile parsing, subscription formats, routing, and probes | `Core/src/config.rs`, `Core/src/subscription.rs`, `Core/src/subscription/formats.rs`, `Core/src/state/` |
 | TCP relay, outbound protocols, and control API | `Core/src/proxy.rs`, `Core/src/outbound.rs`, `Core/src/control.rs` |
 | Application UDP and TUN flows | `Core/src/proxy/udp.rs`, `Core/src/state/datagrams.rs`, `Core/src/tun.rs`, `Shared/tun_flow.rs`, `Tunnel/src/packets.rs` |
 | Local configuration imports, rule data and process matching | `Sources/FastwayCore/ProfileImport.swift`, `Sources/FastwayScript/`, `Core/src/import.rs`, `Core/src/ruledata/`, `Core/src/process/` |
-| Private transport selection and traffic classification | `Core/src/state/private.rs`, `Core/src/state/private/traffic.rs`, `Sources/Fastway/PrivateServerPage.swift` |
-| TUN recovery and local event history | `Sources/Fastway/TunnelRecovery.swift`, `Sources/FastwayCore/TunnelEvents.swift`, `Tests/FastwayTests/TunnelRecoveryTests.swift` |
+| Private transport selection and traffic classification | `Core/src/state/private.rs`, `Core/src/state/private/traffic.rs`, `Client/Packages/FastwayKit/Sources/PrivateServerFeature/PrivateServerPage.swift` |
+| TUN recovery and local event history | `Client/Packages/FastwayKit/Sources/Session/SessionStore.swift`, `Sources/FastwayCore/TunnelEvents.swift`, `Tests/FastwayTests/TunnelRecoveryTests.swift` |
 | Packaging, bundled rule data and notices | `scripts/package-app.sh`, `scripts/package-linux.py`, `scripts/bundle-rules.py`, `scripts/distribution-notices.py` |
 | Privileged macOS helper, routes, and DNS | `Tunnel/src/` |
 | Private gateway, VPS management and device identities | `Server/src/admin.rs`, `Server/src/admin/`, `Server/src/unified.rs`, `scripts/issue-identity.sh`, `deploy/`, [Fastway VPS skill](.agents/skills/fastway-vps/SKILL.md) |
 | Private Hysteria 2 client, listener, and loopback tests | `Core/src/outbound/mtls/hysteria2.rs`, `Server/src/tunnel/hysteria2.rs`, `Tests/Integration/test_private_hysteria2.py` |
-| Private connection quality and handshake pacing | `Core/src/state/quality.rs`, `Core/src/outbound/mtls/pacing.rs`, `Sources/Fastway/OverviewPage.swift` |
+| Private connection quality and handshake pacing | `Core/src/state/quality.rs`, `Core/src/outbound/mtls/pacing.rs`, `Client/Packages/FastwayKit/Sources/OverviewFeature/OverviewPage.swift` |
 
 The Swift packages, Android Gradle project and Rust crates build separately. Run Cargo inside the relevant crate so rustup reads its toolchain file. Keep the Cargo lockfiles for Core, Server, Tunnel and Android/native. Change vendored sources only for a specific compatibility need. Preserve their notices and record local changes.
 
@@ -89,6 +89,15 @@ The Swift packages, Android Gradle project and Rust crates build separately. Run
 
 ## Verify the change
 
+Run checks locally before pushing. For the [dual-stack gateway](deploy/private-proxy.en.md#dual-stack), test the entry and destination families independently. Use [loopback peers](Tests/Integration/test_private_dual_stack.py) to check the authenticated winner, address fallback, certificate rejection and UDP delivery. Verify that no destination is sent to the losing connection.
+
+```sh
+bash Tests/Android/traffic_history.sh
+python3 -B -m unittest discover -s Tests/Integration -p 'test_private_dual_stack.py' -v
+```
+
+Use JDK 17 for the chart test. The integration command needs the release binaries and Python environment described below.
+
 For multiple subscriptions and gateways, build the release binaries below, export `FASTWAY_CORE_EXECUTABLE` and use the activated Python environment. Run the focused checks before the full suite.
 
 ```sh
@@ -99,7 +108,7 @@ python3 -B -m unittest discover -s Tests/Integration -p 'test_private_paths.py' 
 
 An adaptive group must keep subscription and private nodes separate. Check failures without replay, recovery after a successful probe, and provider-specific pins after a name collision. Verify both the rule-selected route and the actual receiver.
 
-Run commands from the repository root. Start with the affected tests. For a full macOS check, use Swift 6, rustup, OpenSSL 3, and a Python build with TLS 1.3 support. Install the HTTP/2 test dependency in a virtual environment to match CI.
+Run commands from the repository root. Start with the affected tests. For a full macOS check, use an Apple silicon Mac running macOS 26 or later, Xcode 27, XcodeGen, rustup, OpenSSL 3, and a Python build with TLS 1.3 support. Install the HTTP/2 test dependency in a local virtual environment.
 
 ```sh
 python3 -m venv .build/verify-python
@@ -118,7 +127,9 @@ done
 SIGNING_IDENTITY=- ./scripts/build-app.sh release
 (cd Server && cargo build --release --locked)
 SIGNING_IDENTITY=- ./scripts/package-app.sh
-export FASTWAY_CORE_EXECUTABLE="$PWD/Core/target/release/fastway-core"
+export FASTWAY_CORE_EXECUTABLE="$PWD/dist/Fastway.app/Contents/MacOS/fastway-core"
+swift test --package-path Client/Packages/FastwayKit
+swift test --package-path Client/Packages/FastwayKit -c release
 swift test
 swift test -c release --scratch-path .build/ReleaseTests
 bash Tests/Recovery/test.sh
@@ -127,7 +138,7 @@ python3 -B -m unittest discover -s Tests/Integration -v
 python3 -B scripts/verify-core.py "$FASTWAY_CORE_EXECUTABLE" --verify-refresh
 ```
 
-CI also expands the installer and runs integration tests with its bundled core. To check packaging changes, follow the macOS steps in [verify.yml](.github/workflows/verify.yml). Keep the bundled rule hashes, dependency notices and license checks intact. See [offline builds](docs/guide.md) for the rule cache settings.
+For packaging changes, expand the installer in a temporary directory and repeat the integration tests with its bundled core. Check bundled rule hashes, notices and licenses. See [offline builds](docs/guide.md#local-installer) for cache settings.
 
 Set `OPENSSL` to the OpenSSL 3 executable when needed. If the TLS 1.3 check fails, switch to a Python build with TLS 1.3 support. The `OPENSSL` variable does not change Python's SSL library.
 
@@ -137,4 +148,4 @@ Check the test output for skips. The live tests in `SessionTests.swift` and `Tun
 
 For a performance change, run the [matching benchmark](docs/benchmarks.md) on release builds with the same workload and network. Record both revisions, successful requests, errors, sample count, median, and spread. Check the actual route and transferred data. Separate local control overhead, loopback forwarding, and real network latency.
 
-Keep [the English README](README.md) and [the Chinese README](README.zh-CN.md) in sync. Update the relevant guides and tests when defaults, supported protocols, traffic destinations, or setup commands change. Match [CI](.github/workflows/verify.yml) and report any checks you could not run.
+Keep [the English README](README.md) and [the Chinese README](README.zh-CN.md) in sync. Update the relevant guides and tests when defaults, supported protocols, traffic destinations, or setup commands change. Report checks you could not run. Branch pushes and pull requests do not run Actions. Only push a `macos-*` tag for an authorized release.

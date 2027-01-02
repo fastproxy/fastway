@@ -193,17 +193,26 @@ impl Drop for Gateway {
     }
 }
 
+fn select_gateways(
+    v4: Option<Gateway>,
+    v6: Option<Gateway>,
+) -> Result<(Gateway, Option<Gateway>), TunnelExit> {
+    let mut available = v4.into_iter().chain(v6);
+    let primary = available.next().ok_or(TunnelExit::GatewayUnavailable)?;
+    let secondary = available.next().filter(|gw| gw.iface == primary.iface);
+    Ok((primary, secondary))
+}
+
 fn install_gateways() -> Result<(Gateway, Option<Gateway>), TunnelExit> {
-    let mut v4 =
-        Gateway::discover("-inet", "0.0.0.0/0").map_err(|_| TunnelExit::GatewayUnavailable)?;
-    let mut v6 = Gateway::discover("-inet6", "::/0")
-        .ok()
-        .filter(|gw| gw.iface == v4.iface);
-    v4.install().map_err(|_| TunnelExit::RouteInstall)?;
-    if let Some(gw) = &mut v6 {
+    let (mut primary, mut secondary) = select_gateways(
+        Gateway::discover("-inet", "0.0.0.0/0").ok(),
+        Gateway::discover("-inet6", "::/0").ok(),
+    )?;
+    primary.install().map_err(|_| TunnelExit::RouteInstall)?;
+    if let Some(gw) = &mut secondary {
         gw.install().map_err(|_| TunnelExit::RouteInstall)?;
     }
-    Ok((v4, v6))
+    Ok((primary, secondary))
 }
 
 fn handle(stream: &mut UnixStream, owner: u32) -> io::Result<()> {
@@ -250,7 +259,7 @@ fn handle(stream: &mut UnixStream, owner: u32) -> io::Result<()> {
             "proxy port does not belong to the session engine",
         ));
     }
-    let (v4, v6) = match install_gateways() {
+    let gateways = match install_gateways() {
         Ok(gateways) => gateways,
         Err(cause) => return report_exit(stream, cause as u8),
     };
@@ -267,8 +276,7 @@ fn handle(stream: &mut UnixStream, owner: u32) -> io::Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .output()?;
-    drop(v6);
-    drop(v4);
+    drop(gateways);
     report_worker(stream, out)
 }
 
@@ -391,6 +399,39 @@ mod tests {
             drop(server);
             assert_eq!(read_reply(client).unwrap(), ExitCode::from(expected));
         }
+    }
+
+    #[test]
+    fn scoped_routes_use_one_uplink_even_on_ipv6_only_networks() {
+        let gateway = |family, iface: &str| {
+            Some(Gateway {
+                family,
+                net: "",
+                iface: iface.into(),
+                addr: String::new(),
+                owned: false,
+            })
+        };
+        let families = |v4, v6| {
+            let (first, second) = select_gateways(v4, v6).unwrap();
+            std::iter::once(first.family)
+                .chain(second.map(|g| g.family))
+                .collect::<Vec<_>>()
+        };
+        assert!(matches!(
+            select_gateways(None, None),
+            Err(TunnelExit::GatewayUnavailable)
+        ));
+        assert_eq!(families(None, gateway("-inet6", "en0")), ["-inet6"]);
+        assert_eq!(families(gateway("-inet", "en0"), None), ["-inet"]);
+        assert_eq!(
+            families(gateway("-inet", "en0"), gateway("-inet6", "en0")),
+            ["-inet", "-inet6"]
+        );
+        assert_eq!(
+            families(gateway("-inet", "en0"), gateway("-inet6", "en1")),
+            ["-inet"]
+        );
     }
 
     #[test]

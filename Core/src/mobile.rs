@@ -39,10 +39,10 @@ enum Session {
 impl Engine {
     pub async fn start(root: &Path) -> Result<Self> {
         let document = Document::load(root)?.ok_or_else(|| anyhow::anyhow!("尚未导入配置。"))?;
-        let subscriptions = document.subscriptions()?;
+        let (profile, subscriptions) = document.prepare().map_err(anyhow::Error::msg)?;
         let state = Arc::new(
             State::with_selections(
-                document.compile().map_err(anyhow::Error::msg)?,
+                profile,
                 root.join("assets"),
                 profile::cache(root)?,
                 0,

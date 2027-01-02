@@ -36,7 +36,7 @@ pub struct Usage {
 pub(super) struct ProviderData {
     pub(super) digest: [u8; 32],
     pub skipped: usize,
-    pub entries: Vec<Arc<Entry>>,
+    pub entries: Arc<[Arc<Entry>]>,
     pub updated_at: SystemTime,
     pub usage: Option<Usage>,
 }
@@ -363,7 +363,7 @@ fn defer_uncached_group_checks(
         .values()
         .map(Arc::as_ref)
         .chain(previous)
-        .flat_map(|data| &data.entries)
+        .flat_map(|data| data.entries.iter())
         .map(|node| node.key.name.as_ref())
         .chain(
             profile
@@ -378,10 +378,9 @@ fn defer_uncached_group_checks(
         .iter()
         .map(|g| g.config.name.clone())
         .collect();
-    let resolved = |name: &String| {
-        crate::config::builtin(name) || groups.contains(name) || nodes.contains(name.as_str())
-    };
-    profile.rule_targets.retain(resolved);
+    let resolved =
+        |name: &str| crate::config::builtin(name) || groups.contains(name) || nodes.contains(name);
+    profile.rule_targets.retain(|name| resolved(name));
     let mut pending_groups = HashSet::new();
     for &idx in &profile.group_order {
         let group = &mut profile.groups[idx];
@@ -389,7 +388,7 @@ fn defer_uncached_group_checks(
         let has_members = !config.providers.is_empty()
             || !config.proxies.is_empty()
             || config.empty_fallback.is_some();
-        config.proxies.retain(resolved);
+        config.proxies.retain(|name| resolved(name));
         config
             .empty_fallback
             .take_if(|name| !resolved(name) || pending_groups.contains(name));
@@ -406,7 +405,7 @@ fn defer_uncached_group_checks(
                 .all(|name| pending_groups.contains(name) && group.includes(name))
         {
             pending_groups.insert(group.config.name.clone());
-            profile.rule_targets.remove(&group.config.name);
+            profile.rule_targets.remove(group.config.name.as_str());
         }
     }
 }
@@ -578,7 +577,7 @@ async fn read_nodes(
         meta.is_file() && meta.len() <= (MAX_PROFILE + 256) as u64,
         "invalid provider file"
     );
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(meta.len() as usize + 1);
     file.take((MAX_PROFILE + 257) as u64)
         .read_to_end(&mut bytes)
         .await?;
@@ -630,7 +629,7 @@ fn compile_nodes(
     let list = NodeList::parse(data)?;
     let known: HashMap<_, _> = previous
         .into_iter()
-        .flat_map(|old| &old.entries)
+        .flat_map(|old| old.entries.iter())
         .map(|entry| (entry.key.name.as_ref(), entry))
         .collect();
     let provider: Arc<str> = name.into();
@@ -658,7 +657,7 @@ fn compile_nodes(
     Ok(ProviderData {
         digest,
         skipped: list.skipped,
-        entries,
+        entries: entries.into(),
         usage,
         updated_at,
     })

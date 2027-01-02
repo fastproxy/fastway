@@ -1,6 +1,8 @@
 use super::Reply;
 use crate::{
-    config::{CompiledProfile, MAX_PROFILE, Profile, checked_url, parse_yaml},
+    config::{
+        CompiledProfile, MAX_PROFILE, Profile, checked_url, open_regular_profile, read_bounded,
+    },
     egress::mobile_source,
     import,
     state::{SavedSelection, StagedCache, State, mobile_catalog},
@@ -81,8 +83,11 @@ fn uses_domestic_direct(raw: &Profile) -> bool {
         })
 }
 
-fn compile(data: &[u8]) -> Result<CompiledProfile, String> {
-    let raw = parse_yaml(data).map_err(|e| import::explain(&e))?;
+fn parse(data: &[u8]) -> Result<Profile, String> {
+    Profile::parse(data).map_err(|e| import::explain(&e))
+}
+
+fn compile(raw: Profile) -> Result<CompiledProfile, String> {
     let rules = if uses_domestic_direct(&raw) {
         DOMESTIC_RULES
     } else {
@@ -119,13 +124,17 @@ impl Document {
         if !path.try_exists()? {
             return Ok(None);
         }
-        let file = fs::File::open(path)?;
-        let metadata = file.metadata()?;
-        ensure!(
-            metadata.is_file() && metadata.len() <= MAX_DOCUMENT as u64,
-            "invalid profile"
-        );
-        let document: Self = serde_json::from_reader(std::io::BufReader::new(file))?;
+        let (file, len) = open_regular_profile(&path)?;
+        ensure!(len <= MAX_DOCUMENT as u64, "invalid profile");
+        let document: Self = if len <= MAX_PROFILE as u64 {
+            serde_json::from_slice(&read_bounded(file, len)?)?
+        } else {
+            use std::io::{BufReader, Read};
+            let mut reader = BufReader::new(file).take((MAX_DOCUMENT + 1) as u64);
+            let document = serde_json::from_reader(&mut reader)?;
+            ensure!(reader.limit() > 0, "invalid profile");
+            document
+        };
         ensure!(
             document.yaml.len() <= MAX_PROFILE && document.pins.len() <= 64,
             "invalid profile"
@@ -133,8 +142,10 @@ impl Document {
         Ok(Some(document))
     }
 
-    pub(super) fn compile(&self) -> Result<CompiledProfile, String> {
-        compile(self.yaml.as_bytes())
+    pub(super) fn prepare(&self) -> Result<(CompiledProfile, Value), String> {
+        let raw = parse(self.yaml.as_bytes())?;
+        let explicit_subscriptions = Self::subscriptions(&raw);
+        Ok((compile(raw)?, explicit_subscriptions))
     }
 
     async fn stage(&self, root: &Path, pins: &Pins) -> Result<StagedCache> {
@@ -159,11 +170,10 @@ impl Document {
         json!(self.pins.keys().collect::<Vec<_>>())
     }
 
-    pub(super) fn subscriptions(&self) -> Result<Value> {
-        let raw: Profile = parse_yaml(self.yaml.as_bytes())?;
-        let last = raw.proxy_providers.len() == 1 && subscription::simple_auto(&raw);
-        let domestic_direct = uses_domestic_direct(&raw).then_some(true);
-        Ok(subscription::subscriptions(&raw)
+    fn subscriptions(raw: &Profile) -> Value {
+        let last = raw.proxy_providers.len() == 1 && subscription::simple_auto(raw);
+        let domestic_direct = uses_domestic_direct(raw).then_some(true);
+        subscription::subscriptions(raw)
             .into_iter()
             .map(|s| {
                 json!({
@@ -176,7 +186,7 @@ impl Document {
                     "domesticDirect": domestic_direct,
                 })
             })
-            .collect())
+            .collect()
     }
 
     pub(super) async fn select(
@@ -235,7 +245,7 @@ impl Document {
 /// replies never carry the subscription path or query.
 pub fn subscription_address(root: &Path, name: &str) -> Result<String> {
     let document = Document::load(root)?.ok_or_else(|| anyhow::anyhow!("missing configuration"))?;
-    let raw: Profile = parse_yaml(document.yaml.as_bytes())?;
+    let raw = Profile::parse(document.yaml.as_bytes())?;
     subscription::subscriptions(&raw)
         .into_iter()
         .find(|source| source.name == name && mobile_source(source.address))
@@ -244,7 +254,7 @@ pub fn subscription_address(root: &Path, name: &str) -> Result<String> {
 }
 
 pub(super) async fn inspect(root: &Path, data: &[u8], save: bool) -> Reply {
-    let profile = compile(data)?;
+    let profile = parse(data).and_then(compile)?;
     let providers = profile.profile.proxy_providers.len();
     let raw = import::document(data).map_err(|e| import::explain(&e))?;
     let mut report = import::Report::default();
@@ -277,14 +287,14 @@ pub(super) async fn status(root: &Path) -> Reply {
             "groups": [], "providers": [], "rules": [], "ruleProviders": []}),
         );
     };
-    let mut profile = document.compile()?;
+    let (mut profile, subscriptions) = document.prepare()?;
     let assets = root.join("assets");
     profile
         .bind_rules(&assets, None)
         .map_err(|e| import::explain(&e))?;
     let mut status = json!({
         "configured": true,
-        "subscriptions": document.subscriptions().map_err(|_| READ_FAILED)?,
+        "subscriptions": subscriptions,
         "remembered": document.remembered(),
         "mode": profile.profile.mode,
         "rules": profile.profile.rules,
@@ -343,7 +353,7 @@ pub(super) async fn refresh(root: &Path, provider: &str) -> Result<(), String> {
         .map_err(|_| READ_FAILED)?
         .ok_or(READ_FAILED)?;
     mobile_catalog(
-        document.compile()?,
+        parse(document.yaml.as_bytes()).and_then(compile)?,
         root.join("assets"),
         cache(root).map_err(|_| WRITE_FAILED)?,
         Some(provider),
@@ -369,7 +379,7 @@ pub(super) async fn edit(
         yaml: subscription::NEW_PROFILE.into(),
         pins: Pins::new(),
     });
-    let raw: Profile = parse_yaml(document.yaml.as_bytes()).map_err(|_| READ_FAILED)?;
+    let raw = Profile::parse(document.yaml.as_bytes()).map_err(|_| READ_FAILED)?;
     if matches!(edit, Edit::Remove(_)) && !document.pins.is_empty() {
         return Err("请先在设置中清除固定记录，再移除订阅。".into());
     }
@@ -389,7 +399,7 @@ pub(super) async fn edit(
         address.as_bytes(),
     )
     .map_err(|_| EDIT_FAILED)?;
-    let profile = document.compile()?;
+    let profile = parse(document.yaml.as_bytes()).and_then(compile)?;
     let changed = profile
         .profile
         .proxy_providers

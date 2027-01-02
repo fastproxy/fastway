@@ -63,6 +63,10 @@ async fn rejects_unapproved_targets_before_a_packet_can_be_sent() {
         "10.0.0.3:443",
         "192.0.2.1:3481",
         "[::1]:443",
+        "[::ffff:127.0.0.1]:443",
+        "[fd00:ec2::254]:3478",
+        "[fe80::1]:3478",
+        "[2606:4700:4700::1111]:53",
         "media.test:80",
     ] {
         assert_eq!(
@@ -70,6 +74,21 @@ async fn rejects_unapproved_targets_before_a_packet_can_be_sent() {
             ErrorKind::PermissionDenied
         );
     }
+}
+
+#[tokio::test]
+async fn ipv6_packets_reach_the_selected_peer() -> io::Result<()> {
+    let peer = UdpSocket::bind("[::1]:0").await?;
+    let socket = connect_peer(peer.local_addr()?).await?;
+    socket.send(b"one").await?;
+    let mut buffer = [0; 8];
+    let (len, addr) = timeout(HEADER, peer.recv_from(&mut buffer)).await??;
+    assert_eq!(&buffer[..len], b"one");
+    assert_eq!(addr, socket.local_addr()?);
+    peer.send_to(b"two", addr).await?;
+    let len = timeout(HEADER, socket.recv(&mut buffer)).await??;
+    assert_eq!(&buffer[..len], b"two");
+    Ok(())
 }
 
 #[tokio::test]

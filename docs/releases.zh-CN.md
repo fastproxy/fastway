@@ -2,9 +2,9 @@
 
 ## 1. 概述
 
-先区分本地 APK、CI 检查产物与正式发布。macOS SwiftUI 客户端通过 Git 标签生成 GitHub Release 和 `latest.json`，再由应用读取清单判断是否有更新。
+普通分支推送和拉取请求不会运行 GitHub Actions。提交前请按[本地检查清单](../AGENTS.md#verify-the-change)验证改动。只有推送 `macos-*` 标签才会启动 macOS 构建、测试和发布，消耗 Actions 运行额度。
 
-目前只有 macOS SwiftUI 客户端接入这套发布流程。推送 Android 代码会触发构建检查，不会自动发布 APK，也不会更新手机上的应用。
+发布流程为 SwiftUI 客户端生成 GitHub Release 和 `latest.json`。Android APK 在本地构建与签名，不会随代码推送或 macOS 标签上传。
 
 | 产物 | 版本来源 | 发布前检查 |
 | --- | --- | --- |
@@ -30,7 +30,7 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| `.github/workflows/macos-client.yml` | 构建、测试和打包 macOS 客户端；收到 `macos-*` tag 时调用发布流程 |
+| `.github/workflows/macos-client.yml` | 仅在收到 `macos-*` 标签时构建、测试、打包并调用发布流程 |
 | `.github/workflows/publish-release.yml` | 各平台共用的发布流程 |
 | `scripts/release-manifest.py` | 校验 tag，更新 `latest.json` |
 | `Client/scripts/package-client.sh` | 生成 macOS 安装包、校验文件和 `release.json` |
@@ -54,7 +54,7 @@
    git push upstream macos-20261231-2
    ```
 
-3. 在 Actions 中等待“Build macOS client”完成，核对 Release 页面的文件。
+3. 在 Actions 中等待“Release macOS client”完成，核对 Release 页面的文件。
 
 须使用轻量 tag。附注 tag 会记录创建者的姓名和邮箱。Release 由 `github-actions` 创建，说明由提交标题生成，不使用 GitHub 的自动说明，该功能会列出 PR 作者的账号。
 
@@ -81,7 +81,7 @@ Actions 的运行记录会公开推送 tag 的 GitHub 账号，无法隐藏。
     "macos": {
       "version": "20261231-2",
       "publishedAt": "2026-12-31T08:00:00Z",
-      "minimumSystemVersion": "27.0",
+      "minimumSystemVersion": "26.0",
       "notes": "https://github.com/fastproxy/fastway/releases/tag/macos-20261231-2",
       "assets": [
         {

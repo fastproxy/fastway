@@ -1,6 +1,6 @@
 use std::{
     net::IpAddr,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, RwLock},
     time::{Duration, Instant, SystemTime},
 };
@@ -11,7 +11,7 @@ use tokio::time::timeout;
 use xray_transport::DnsResolver;
 
 use crate::{
-    config::{CompiledProfile, Input, MAX_PROFILE, Mode, Need, Network},
+    config::{CompiledProfile, Input, Mode, Need, Network},
     outbound::{BoxStream, Connector, Destination, MtlsFailure, PrivatePeers},
     private_transport::{Listener, Transport},
     process::Source,
@@ -45,7 +45,7 @@ use quality::Outcome;
 pub(crate) use standby::{Lease, public_ipv4, public_target};
 use stats::Trace;
 pub use stats::{Dialed, FlowStats, Stats};
-pub use status::{Snapshot, Versions};
+pub use status::Versions;
 
 const ROUTE_ATTEMPTS: usize = 3;
 
@@ -500,15 +500,8 @@ impl State {
             |catalog, selected, global, rule, _| {
                 let trace = self.stats.monitoring().then(|| {
                     let target = selected.name();
-                    let (kind, payload) = rule.map_or(("", ""), |source| {
-                        let (kind, tail) = source.split_once(',').unwrap_or((source, ""));
-                        let tail = tail.strip_suffix(",no-resolve").unwrap_or(tail);
-                        let payload = tail
-                            .strip_suffix(target)
-                            .and_then(|text| text.strip_suffix(','))
-                            .unwrap_or("");
-                        (kind, payload)
-                    });
+                    let (kind, payload) =
+                        rule.map_or(("", ""), |source| crate::config::rule_parts(source, target));
                     Trace {
                         network,
                         traffic: None,
@@ -785,70 +778,58 @@ impl CompiledProfile {
     ) -> Result<(&str, Option<&str>, Option<IpAddr>), DialError> {
         let mut resolved: Option<Vec<IpAddr>> = None;
         let mut executable = None;
-        for (rule, source_rule) in self.rules.iter().zip(&self.profile.rules) {
-            loop {
-                let input = Input {
-                    host: &destination.host,
-                    port: destination.port,
-                    ip: destination.ip,
-                    network,
-                    resolved: resolved.as_deref(),
-                    executable: executable.as_deref(),
-                };
-                match rule.evaluate(&input, &self.sets) {
-                    Ok(true) => {
-                        return Ok((
-                            &rule.target,
-                            Some(source_rule),
-                            resolved.as_ref().map(|ips| ips[0]),
-                        ));
-                    }
-                    Ok(false) => break,
-                    Err(Need::Process) => {
-                        executable = Some(
-                            source
-                                .ok_or(DialError::Denied)?
-                                .executable(network == Network::Udp)
-                                .await
-                                .ok_or(DialError::Denied)?,
-                        );
-                    }
-                    Err(Need::Dns) => {
-                        if self.profile.privacy().is_some() {
-                            return Err(DialError::Denied);
-                        }
-                        let answer = timeout(
-                            Duration::from_secs(2),
-                            resolver.resolve_all(&destination.host, destination.port),
-                        )
-                        .await
-                        .ok()
-                        .and_then(Result::ok)
-                        .ok_or(DialError::Unavailable)?;
-                        let ips = answer.ips().collect::<Vec<IpAddr>>();
-                        if ips.is_empty() {
-                            return Err(DialError::Unavailable);
-                        }
-                        resolved = Some(ips);
-                    }
-                    Err(Need::Unavailable) => return Err(DialError::Denied),
+        let mut scan = self.rules.scan(&destination.host);
+        loop {
+            let input = Input {
+                host: &destination.host,
+                port: destination.port,
+                ip: destination.ip,
+                network,
+                resolved: resolved.as_deref(),
+                executable: executable.as_deref(),
+            };
+            match scan.evaluate(&input, &self.sets) {
+                Ok(winner) => {
+                    let (target, source) = match winner {
+                        Some(index) => (
+                            self.rules.target(index),
+                            Some(self.profile.rules[index].as_str()),
+                        ),
+                        None => (self.default_group(), None),
+                    };
+                    return Ok((target, source, resolved.as_ref().map(|ips| ips[0])));
                 }
+                Err(Need::Process) => {
+                    executable = Some(
+                        source
+                            .ok_or(DialError::Denied)?
+                            .executable(network == Network::Udp)
+                            .await
+                            .ok_or(DialError::Denied)?,
+                    );
+                }
+                Err(Need::Dns) => {
+                    if self.profile.privacy().is_some() {
+                        return Err(DialError::Denied);
+                    }
+                    let answer = timeout(
+                        Duration::from_secs(2),
+                        resolver.resolve_all(&destination.host, destination.port),
+                    )
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .ok_or(DialError::Unavailable)?;
+                    let ips = answer.ips().collect::<Vec<IpAddr>>();
+                    if ips.is_empty() {
+                        return Err(DialError::Unavailable);
+                    }
+                    resolved = Some(ips);
+                }
+                Err(Need::Unavailable) => return Err(DialError::Denied),
             }
         }
-        Ok((
-            self.default_group(),
-            None,
-            resolved.as_ref().map(|ips| ips[0]),
-        ))
     }
-}
-
-pub async fn read_profile(path: &Path) -> Result<CompiledProfile> {
-    ensure!(
-        tokio::fs::metadata(path).await?.len() <= MAX_PROFILE as u64,
-        "configuration is too large"
-    );
-    CompiledProfile::parse(&tokio::fs::read(path).await?)
 }
 
 fn timestamp_at(moment: SystemTime) -> String {

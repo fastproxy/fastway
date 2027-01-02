@@ -68,7 +68,7 @@ final class SettingsPage extends Page {
         super(host);
         LinearLayout content = column();
         int pad = dp(20);
-        content.setPadding(pad, pad, pad, pad);
+        content.setPadding(pad, dp(8), pad, pad);
         root = scroll(content);
         root.setId(android.R.id.list);
 
@@ -124,22 +124,18 @@ final class SettingsPage extends Page {
         int[] modes = {UiModeManager.MODE_NIGHT_AUTO, UiModeManager.MODE_NIGHT_NO, UiModeManager.MODE_NIGHT_YES};
         String[] labels = {"跟随系统", "浅色", "深色"};
         Button[] buttons = new Button[modes.length];
+        LinearLayout choices = segments();
         int current = GeneralSettings.nightMode(host);
         for (int i = 0; i < modes.length; i++) {
             int mode = modes[i];
-            buttons[i] = button(labels[i], current == mode, v -> {
+            buttons[i] = choice(labels[i], false, v -> {
                 if (v.isSelected()) return;
-                for (Button button : buttons) {
-                    boolean chosen = button == v;
-                    button.setSelected(chosen);
-                    button.setBackground(buttonBackground(chosen));
-                    button.setTextColor(host.getColor(chosen ? R.color.fw_text_on_accent : R.color.fw_accent));
-                }
+                for (Button button : buttons) button.setSelected(button == v);
                 GeneralSettings.setNightMode(host, mode);
             });
             buttons[i].setSelected(current == mode);
+            choices.addView(buttons[i], flexible());
         }
-        LinearLayout choices = actions(buttons);
         ((LinearLayout.LayoutParams) buttons[0].getLayoutParams()).weight = 1.5f;
         add(panel, choices, 8);
         return panel;
@@ -230,10 +226,6 @@ final class SettingsPage extends Page {
 
     @Override View view() { return root; }
 
-    private static void display(TextView view, String value) {
-        if (!value.contentEquals(view.getText())) view.setText(value);
-    }
-
     @Override void update(JSONObject status) {
         updateNotificationSettings();
         boolean editable = host.editable();
@@ -241,7 +233,7 @@ final class SettingsPage extends Page {
         boolean unreadable = status.optBoolean("unreadable");
         boolean configured = status.optBoolean("configured") || unreadable;
         boolean privateSession = host.privateMode() && !editable && !host.busy();
-        if (editable || apps.length() == 0) apps.setText(host.appSummary());
+        display(apps, host.appSummary());
         enable(chooseApps, editable);
         profile.setVisibility(privateSession ? View.GONE : View.VISIBLE);
         data.setVisibility(configured && !privateSession ? View.VISIBLE : View.GONE);

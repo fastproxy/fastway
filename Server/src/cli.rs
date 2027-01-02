@@ -1,4 +1,4 @@
-use std::{ffi::OsString, net::SocketAddrV4, path::PathBuf};
+use std::{ffi::OsString, net::SocketAddr, path::PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 
@@ -9,7 +9,7 @@ pub(super) const USAGE: &str = "fastway-server [--check] [--unified [--workers N
 pub(super) const HELP: &str = "
 With no mode flag, serve HTTP/2 and HTTP/1.1 CONNECT over mutual TLS.
 
-  --listen IP:PORT    Bind an IPv4 address and port for the primary listener
+  --listen IP:PORT    Bind IPv4:PORT or [IPv6]:PORT. Use [::]:443 for dual stack
   --credentials-dir D Read server.crt, server.key and client-ca.crt from D
   --unified           Run HTTPS, Hysteria 2 and multi-protocol workers on Linux
   --workers N         Processes per group in unified mode (1 to 8, default 1)
@@ -41,12 +41,28 @@ pub(super) enum Mode {
 }
 
 pub(super) struct Options {
-    pub(super) address: SocketAddrV4,
+    pub(super) address: SocketAddr,
     pub(super) dir: PathBuf,
     pub(super) mode: Mode,
     pub(super) check: bool,
     pub(super) stats: bool,
     pub(super) udp_ports: Option<tunnel::datagram::Ports>,
+}
+
+pub(super) fn listen_address(input: &str) -> Result<SocketAddr, String> {
+    input
+        .parse::<SocketAddr>()
+        .ok()
+        .filter(|address| {
+            address.port() > 0
+                && !input.contains('%')
+                && address.ip().to_canonical() == address.ip()
+                && !address.ip().is_multicast()
+                && !input
+                    .rsplit_once(':')
+                    .is_some_and(|(_, port)| port.starts_with('0'))
+        })
+        .ok_or_else(|| "expected IPv4:PORT or [IPv6]:PORT with a port between 1 and 65535".into())
 }
 
 fn positive(arg: OsString) -> Result<u16> {
@@ -114,13 +130,9 @@ pub(super) fn options(mut args: impl Iterator<Item = OsString>) -> Result<Option
     );
     let listen = listen.context(USAGE)?;
     let listen = listen.to_str().context(USAGE)?;
-    let address: SocketAddrV4 = listen.parse()?;
-    ensure!(address.port() > 0, USAGE);
+    let address = listen_address(listen).map_err(anyhow::Error::msg)?;
     if unified {
-        ensure!(
-            mode == Mode::Primary && listen == address.to_string(),
-            USAGE
-        );
+        ensure!(mode == Mode::Primary, USAGE);
         let workers = workers.unwrap_or(1);
         let multi_port = multi_port.unwrap_or(8443);
         ensure!(workers <= 8 && multi_port != address.port(), USAGE);
@@ -147,6 +159,31 @@ pub(super) fn options(mut args: impl Iterator<Item = OsString>) -> Result<Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_native_ipv6_and_explicit_dual_stack_listeners() {
+        let parse = |address| {
+            options(
+                format!("--listen {address} --unified --credentials-dir credentials")
+                    .split_whitespace()
+                    .map(OsString::from),
+            )
+        };
+        assert_eq!(parse("[::]:443").unwrap().address.to_string(), "[::]:443");
+        assert_eq!(
+            parse("[2001:0DB8::1]:443").unwrap().address.to_string(),
+            "[2001:db8::1]:443"
+        );
+        for address in [
+            "::1:443",
+            "[::1]:0",
+            "[::1]:0443",
+            "[::ffff:127.0.0.1]:443",
+            "[fe80::1%1]:443",
+        ] {
+            assert!(parse(address).is_err(), "{address}");
+        }
+    }
 
     #[test]
     fn unified_listener_defaults_to_one_worker_per_group_and_no_udp_forwarding() {

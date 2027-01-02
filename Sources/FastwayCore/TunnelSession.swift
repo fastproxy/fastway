@@ -2,6 +2,34 @@ import Darwin
 import Foundation
 import SystemConfiguration
 
+public enum PhysicalNetwork {
+    static func primary(read: (String) -> [String: Any]?) -> [String: Any]? {
+        read("State:/Network/Global/IPv4") ?? read("State:/Network/Global/IPv6")
+    }
+
+    static func primary(in store: SCDynamicStore) -> [String: Any]? {
+        primary { SCDynamicStoreCopyValue(store, $0 as CFString) as? [String: Any] }
+    }
+
+    public static func identity() -> [String]? {
+        guard let store = SCDynamicStoreCreate(nil, "Fastway" as CFString, nil, nil) else { return nil }
+        return identity { SCDynamicStoreCopyValue(store, $0 as CFString) as? [String: Any] }
+    }
+
+    static func identity(read: (String) -> [String: Any]?) -> [String]? {
+        var identity: [String] = []
+        for family in ["IPv4", "IPv6"] {
+            guard let state = read("State:/Network/Global/\(family)"),
+                  let name = state["PrimaryInterface"] as? String,
+                  let service = state["PrimaryService"] as? String,
+                  let address = read("State:/Network/Interface/\(name)/\(family)"),
+                  let ips = address["Addresses"] as? [String], !ips.isEmpty else { continue }
+            identity += [family, name, service, state["Router"] as? String ?? ""] + ips.sorted()
+        }
+        return identity.isEmpty ? nil : identity
+    }
+}
+
 struct TunnelNetwork: Equatable, Sendable {
     let interface: String
     let servers: [String]
@@ -64,7 +92,7 @@ final class TunnelSession: TunnelTransport {
 
     init() throws {
         guard let store = SCDynamicStoreCreate(nil, "Fastway" as CFString, nil, nil),
-              let global = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any],
+              let global = PhysicalNetwork.primary(in: store),
               let name = global["PrimaryInterface"] as? String, !name.hasPrefix("utun"), if_nametoindex(name) != 0,
               let service = global["PrimaryService"] as? String else {
             throw FastwayError.tunnelStart("无法确定物理网络接口。")
@@ -130,7 +158,7 @@ final class TunnelSession: TunnelTransport {
             return TunnelIssue(launcherStatus: launcher.terminationStatus)
         }
         guard leaseProcess?.isRunning == true else { return .leaseEnded }
-        let state = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any]
+        let state = PhysicalNetwork.primary(in: store)
         guard state?["PrimaryInterface"] as? String == network.interface else { return .interfaceChanged }
         guard state?["PrimaryService"] as? String == network.service else { return .serviceChanged }
         guard Self.physicalGateways(store, interface: network.interface) == network.gateways else { return .gatewayChanged }

@@ -28,7 +28,7 @@ impl Pair {
                 PrivatePkcs8KeyDer::from(device.signing_key.serialize_der()).into(),
             )?;
         let identity = Identity {
-            client_ca: device.cert.der().clone(),
+            client_cas: vec![device.cert.der().clone()],
             cert: server.cert.der().clone(),
             key: PrivatePkcs8KeyDer::from(server.signing_key.serialize_der()),
         };
@@ -37,7 +37,7 @@ impl Pair {
             Instant::now() + Duration::from_secs(60),
         );
         let backend = UdpSocket::bind((LOCAL, 0)).await?;
-        let listener = Listener::bind(SocketAddrV4::new(LOCAL, 0), identity).await?;
+        let listener = Listener::bind((LOCAL, 0).into(), identity).await?;
         let address = listener.tcp.local_addr()?;
         let worker = tokio::spawn(listener.run(
             backend.local_addr()?.port(),

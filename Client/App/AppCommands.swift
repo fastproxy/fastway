@@ -1,4 +1,5 @@
 import Domain
+import MenuBarFeature
 import Session
 import SwiftUI
 import TrafficFeature
@@ -15,11 +16,11 @@ struct AppCommands: Commands {
         }
         CommandGroup(replacing: .newItem) {
             Button(
-                app.session.onlySubscription == nil ? String(localized: "Add Subscription…") : String(localized: "Edit Subscription…"),
+                app.subscriptionCommand != .edit ? String(localized: "Add Subscription…") : String(localized: "Edit Subscription…"),
                 action: app.addSubscription
             )
                 .keyboardShortcut("n")
-                .disabled(!app.canEditSubscription)
+                .disabled(app.subscriptionCommand == nil)
             Button(String(localized: "Import Configuration…"), action: app.importProfile)
                 .keyboardShortcut("o")
                 .disabled(!app.session.canEditProfile)
@@ -30,11 +31,12 @@ struct AppCommands: Commands {
                 .disabled(!app.canFind)
         }
         CommandGroup(before: .sidebar) {
+            Button(String(localized: "Open Fastway")) { app.showMain() }.keyboardShortcut("0")
             ForEach(MainPage.allCases, id: \.self) { page in
                 Button(page.title) { app.showMain(page) }.keyboardShortcut(page.shortcut)
             }
             Divider()
-            Button(app.trafficDisplay.isPaused ? String(localized: "Resume Traffic Display") : String(localized: "Pause Traffic Display")) {
+            Button(app.trafficDisplay.isPaused(for: app.session) ? String(localized: "Resume Traffic Display") : String(localized: "Pause Traffic Display")) {
                 app.trafficDisplay.togglePause(session: app.session)
             }
             .disabled(app.page != .traffic || !app.session.phase.isOnline)

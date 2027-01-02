@@ -25,6 +25,15 @@ final class Gateway {
         this.ca = ca;
     }
 
+    String endpoints() {
+        String[] hosts = ip.split(",");
+        for (int i = 0; i < hosts.length; i++) {
+            String host = hosts[i];
+            hosts[i] = (host.contains(":") ? "[" + host + "]" : host) + ":" + port;
+        }
+        return String.join("\n", hosts);
+    }
+
     int[] ports() { return new int[]{port, multi, quic, hy2}; }
     int multiPort() { return multi == 0 ? 8443 : multi; }
     int quicPort() { return quic == 0 ? multiPort() : quic; }

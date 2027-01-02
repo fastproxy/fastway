@@ -1,4 +1,4 @@
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::{Ipv4Addr, SocketAddr};
 
 use anyhow::{Result, ensure};
 use clap::Args;
@@ -6,14 +6,15 @@ use clap::Args;
 use clap::FromArgMatches;
 use serde_json::{Value, json};
 
-use super::PROGRAM;
+use super::{GatewayIps, PROGRAM};
+use crate::cli::listen_address;
 use crate::tunnel::datagram::Ports;
 
 const UNIT: &str = include_str!("../../../deploy/fastway-server.service");
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Plan {
-    pub(super) listen: SocketAddrV4,
+    pub(super) listen: SocketAddr,
     pub(super) workers: usize,
     pub(super) multi_port: Option<u16>,
     pub(super) udp_ports: Option<String>,
@@ -21,9 +22,9 @@ pub(super) struct Plan {
 
 #[derive(Args, Debug, Default, PartialEq, Eq)]
 pub(super) struct PlanArgs {
-    /// Bind this IPv4 address and port (default 0.0.0.0:443)
-    #[arg(long, value_name = "IPv4:PORT", value_parser = listen_address)]
-    pub(super) listen: Option<SocketAddrV4>,
+    /// Bind IPv4:PORT or [IPv6]:PORT (default 0.0.0.0:443, dual stack [::]:443)
+    #[arg(long, value_name = "IP:PORT", value_parser = listen_address)]
+    pub(super) listen: Option<SocketAddr>,
     /// Run primary, Hysteria 2 and multi-protocol groups in one service
     #[arg(long, conflicts_with = "https_only")]
     pub(super) unified: bool,
@@ -59,14 +60,6 @@ fn port(input: &str) -> Result<u16, String> {
         .ok_or_else(|| "port must be a decimal number between 1 and 65535".into())
 }
 
-fn listen_address(input: &str) -> Result<SocketAddrV4, String> {
-    input
-        .parse::<SocketAddrV4>()
-        .ok()
-        .filter(|addr| addr.port() > 0 && addr.to_string() == input)
-        .ok_or_else(|| "expected IPv4:PORT with a port between 1 and 65535".into())
-}
-
 fn destinations(input: &str) -> Result<String, String> {
     Ports::parse(input)
         .map(|_| input.to_owned())
@@ -82,7 +75,7 @@ impl PlanArgs {
         let listen = self
             .listen
             .or(current.map(|p| p.listen))
-            .unwrap_or(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 443));
+            .unwrap_or(SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 443));
         let previous_port = current.and_then(|p| p.multi_port);
         let unified = !self.https_only && (self.unified || previous_port.is_some());
         let (workers, multi_port) = if unified {
@@ -191,7 +184,16 @@ impl Plan {
         (plan.unit() == input).then_some(plan)
     }
 
-    pub(super) fn profile(&self, ip: Ipv4Addr) -> String {
+    pub(super) fn profile(&self, ips: GatewayIps) -> String {
+        let yaml_ip = |ip: std::net::IpAddr| match ip {
+            std::net::IpAddr::V4(v4) => v4.to_string(),
+            std::net::IpAddr::V6(v6) => format!("\"{v6}\""),
+        };
+        let ip = yaml_ip(ips.primary);
+        let alternate = ips
+            .alternate
+            .map(|address| format!(", x-fastway-alternate-ip: {}", yaml_ip(address)))
+            .unwrap_or_default();
         let auxiliary = self
             .multi_port
             .map(|p| format!("x-fastway-multi-port: {p}\n"))
@@ -206,7 +208,7 @@ impl Plan {
             "mode: rule
 x-fastway-preconnect: true
 {auxiliary}proxies:
-  - {{name: Private, type: fastway-mtls, server: {ip}, port: {port}, network: h2{forwarding}}}
+  - {{name: Private, type: fastway-mtls, server: {ip}, port: {port}, network: h2{forwarding}{alternate}}}
 proxy-groups:
   - {{name: AUTO, type: select, proxies: [Private]}}
 rules:
@@ -309,7 +311,8 @@ mod tests {
                 "{PROGRAM} --unified --workers 8 --multi-port 65535 --udp-ports 443,3478-3481 --listen 127.0.0.1:444 --credentials-dir /run/fastway-server"
             )
         );
-        let profile = plan.profile(Ipv4Addr::new(192, 0, 2, 1));
+        let profile =
+            plan.profile(GatewayIps::new(Ipv4Addr::new(192, 0, 2, 1).into(), None).unwrap());
         assert!(profile.contains("x-fastway-multi-port: 65535\n"));
         assert!(profile.contains("server: 192.0.2.1, port: 444, network: h2, udp: true"));
         let scaled = build("--workers 2", Some(&plan)).unwrap();
@@ -333,7 +336,29 @@ mod tests {
                 ..plan
             }
         );
-        assert!(!disabled.profile(Ipv4Addr::LOCALHOST).contains("udp: true"));
+        assert!(
+            !disabled
+                .profile(GatewayIps::new(Ipv4Addr::LOCALHOST.into(), None).unwrap())
+                .contains("udp: true")
+        );
+    }
+
+    #[test]
+    fn dual_stack_unit_and_profile_preserve_both_ips() -> Result<()> {
+        let plan = build("--unified --listen [::]:1443", None)?;
+        assert_eq!(Plan::from_unit(&plan.unit()), Some(plan.clone()));
+        assert!(plan.unit().contains("--listen [::]:1443 "));
+        let v4 = "192.0.2.1".parse()?;
+        let v6 = "2001:db8::1".parse()?;
+        let profile = plan.profile(GatewayIps::new(v6, Some(v4))?);
+        assert!(profile.contains("server: \"2001:db8::1\", port: 1443"));
+        assert!(profile.contains("x-fastway-alternate-ip: 192.0.2.1"));
+        let profile = plan.profile(GatewayIps::new(v4, Some(v6))?);
+        assert!(profile.contains("x-fastway-alternate-ip: \"2001:db8::1\""));
+        assert!(GatewayIps::new(v6, Some(v6)).is_err());
+        assert!(GatewayIps::new(v4, Some("192.0.2.2".parse()?)).is_err());
+        assert!(GatewayIps::new(v4, Some("::ffff:192.0.2.2".parse()?)).is_err());
+        Ok(())
     }
 
     #[test]
@@ -371,7 +396,7 @@ mod tests {
             "--udp-ports 1024-5120",
             "--udp-ports 443 --no-udp",
             "--udp-ports 443%t",
-            "--listen [::1]:443",
+            "--listen [::1%2]:443",
         ] {
             assert!(build(flags, None).is_err(), "{flags}");
         }

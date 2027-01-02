@@ -4,7 +4,8 @@ import ControlState
 struct SetConnectionIntent: SetValueIntent {
     static let title: LocalizedStringResource = "Set Connection"
     static let isDiscoverable = false
-    static var supportedModes: IntentModes { .background }
+    static var supportedModes: IntentModes { .foreground(.dynamic) }
+    @available(macOS 27, *)
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
     static var authenticationPolicy: IntentAuthenticationPolicy { .requiresAuthentication }
 

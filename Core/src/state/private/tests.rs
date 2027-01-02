@@ -260,6 +260,29 @@ fn history_is_bounded_oldest_first_and_never_counts_as_passive_traffic() {
 }
 
 #[test]
+fn automatic_choice_skips_ipv4_only_paths_for_ipv6_literals_without_changing_pins() {
+    let v6 = Destination::new("2606:4700:4700::1111", 443).unwrap();
+    let v4 = Destination::new("1.1.1.1", 443).unwrap();
+    let routes = CancellationToken::new();
+    for kind in [Transport::WireGuard, Transport::Socks4a] {
+        let controller = Controller::new(8443, 443, Some(51821));
+        compare(
+            &controller,
+            &[
+                (H2, measured(10.0, 2.0, 150.0, 8.0)),
+                (kind, measured(30.0, 8.0, 90.0, 2.0)),
+            ],
+        );
+        set(&controller, "smart", None);
+        assert_eq!(controller.choice_for(&v6).transport, H2);
+        assert_eq!(controller.datagram_policy(&routes, &v6).0.transport, H2);
+        assert_eq!(controller.choice_for(&v4).transport, kind);
+        set(&controller, "manual", Some(kind));
+        assert_eq!(controller.choice_for(&v6).transport, kind);
+    }
+}
+
+#[test]
 fn private_udp_ports_survive_network_change() {
     let controller = Controller::new(9443, 9444, None);
     controller.network_changed();

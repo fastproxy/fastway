@@ -6,6 +6,7 @@ struct SetRoutingModeIntent: AppIntent {
     static let description = IntentDescription("Changes the routing mode of the current connection.")
     static var parameterSummary: some ParameterSummary { Summary("Set the routing mode to \(\.$mode)") }
     static var supportedModes: IntentModes { .background }
+    @available(macOS 27, *)
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
     static var authenticationPolicy: IntentAuthenticationPolicy { .requiresAuthentication }
 
@@ -24,6 +25,7 @@ struct SelectNodeIntent: AppIntent {
     static let description = IntentDescription("Uses a specific node in a group of the current connection.")
     static var parameterSummary: some ParameterSummary { Summary("Use \(\.$node) in \(\.$group)") }
     static var supportedModes: IntentModes { .background }
+    @available(macOS 27, *)
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
     static var authenticationPolicy: IntentAuthenticationPolicy { .requiresAuthentication }
 
@@ -43,6 +45,7 @@ struct SelectNodeAutomaticallyIntent: AppIntent {
     static let description = IntentDescription("Unpins the node in a group so that Fastway chooses one.")
     static var parameterSummary: some ParameterSummary { Summary("Choose a node automatically in \(\.$group)") }
     static var supportedModes: IntentModes { .background }
+    @available(macOS 27, *)
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
     static var authenticationPolicy: IntentAuthenticationPolicy { .requiresAuthentication }
 
@@ -61,6 +64,7 @@ struct TestLatencyIntent: AppIntent {
     static let description = IntentDescription("Tests a node in a group and returns its latency in milliseconds.")
     static var parameterSummary: some ParameterSummary { Summary("Test the latency of \(\.$node) in \(\.$group)") }
     static var supportedModes: IntentModes { .background }
+    @available(macOS 27, *)
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
     static var authenticationPolicy: IntentAuthenticationPolicy { .requiresAuthentication }
 
@@ -79,6 +83,7 @@ struct RefreshSubscriptionIntent: AppIntent {
     static let title: LocalizedStringResource = "Refresh Subscription"
     static let description = IntentDescription("Downloads the latest nodes from every subscription in the configuration.")
     static var supportedModes: IntentModes { .background }
+    @available(macOS 27, *)
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
     static var authenticationPolicy: IntentAuthenticationPolicy { .requiresAuthentication }
 

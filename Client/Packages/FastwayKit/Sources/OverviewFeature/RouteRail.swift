@@ -25,7 +25,7 @@ struct RouteRail: View {
                 if direct {
                     RailLink(tr("Direct"), state: exitLink, index: 1, count: 2)
                 } else {
-                    RailLink(isStandby ? tr("Proxy") : node?.protocolName ?? tr("Proxy"), state: nodeLink, index: 1)
+                    RailLink(protocolName, state: nodeLink, index: 1)
                     stop(nodeTitle, detail: nodeDetail) { badge("server.rack") }
                         .frame(width: nodeWidth, alignment: .leading)
                     RailLink(tr("Exit"), state: exitLink, index: 2)
@@ -41,14 +41,25 @@ struct RouteRail: View {
     private var node: ProxyNode? { session.catalog.defaultGroup?.currentNode }
     private var isStandby: Bool { session.standby?.state == .active }
 
+    private var protocolName: String {
+        guard !isStandby, let node else { return tr("Proxy") }
+        if node.kind == "fastway-mtls", let status = session.privateServer?.status { return status.routeName }
+        return node.protocolName
+    }
+
     private var macDetail: String {
         isLive ? tr("\(session.traffic.counters.activeConnections) connections") : tr("Not routed")
     }
 
-    private var nodeTitle: String { isStandby ? tr("Standby Route") : node?.label.name ?? tr("Proxy Node") }
+    private var nodeTitle: String {
+        if isStandby { return tr("Standby Route") }
+        if session.catalog.defaultGroup?.hasNoAdaptiveRoute == true { return tr("No Available Route") }
+        return node?.label.name ?? tr("Proxy Node")
+    }
 
     private var nodeDetail: String {
         if isStandby { return tr("\(session.standby?.activeCount ?? 0) connections") }
+        if session.catalog.defaultGroup?.hasNoAdaptiveRoute == true { return tr("Waiting for retest") }
         if session.notice?.failedProxyCheck == true { return tr("Check failed") }
         if session.notice?.isConnectionFailure == true { return tr("Not connected") }
         guard let node else { return "—" }
@@ -81,7 +92,7 @@ struct RouteRail: View {
         HStack(spacing: 10) {
             badge().frame(width: 38, height: 38).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).fontWeight(.medium).help(title)
+                Text(title).fontWeight(.medium).truncationMode(.middle).help(title)
                 Text(detail).font(.callout).foregroundStyle(Theme.Text.secondary).monospacedDigit().help(detail)
             }
             .lineLimit(1)

@@ -4,8 +4,9 @@ use super::{
     providers::Usage,
     timestamp_at,
 };
-use crate::config::Mode;
+use crate::config::{CompiledProfile, Mode};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 /// A missing revision requests a full section. /status always requests both.
 #[derive(Deserialize, Default)]
@@ -38,7 +39,15 @@ pub struct Snapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     unsupported_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    rules: Option<Vec<String>>,
+    rules: Option<RuleSources>,
+}
+
+struct RuleSources(Arc<CompiledProfile>);
+
+impl Serialize for RuleSources {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.profile.rules.serialize(serializer)
+    }
 }
 
 #[derive(Serialize)]
@@ -183,7 +192,7 @@ impl State {
                     + catalog.providers.values().map(|p| p.skipped).sum::<usize>()
             }),
             rules: (versions.rules != Some(catalog.rules_revision))
-                .then(|| catalog.profile.profile.rules.clone()),
+                .then(|| RuleSources(Arc::clone(&catalog.profile))),
         }
     }
 }

@@ -1,6 +1,6 @@
 use std::{
     io::{self, ErrorKind},
-    net::Ipv4Addr,
+    net::{Ipv4Addr, Ipv6Addr},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -32,8 +32,10 @@ pub(super) async fn accept(
                 3 => {
                     let mut host = vec![0; usize::from(stream.read_u8().await?)];
                     stream.read_exact(&mut host).await?;
+                    ensure!(!host.contains(&b':'), "invalid hostname");
                     String::from_utf8(host)?
                 }
+                4 => format!("[{}]", Ipv6Addr::from(stream.read_u128().await?)),
                 _ => bail!("unsupported private address"),
             };
             let port = stream.read_u16().await?;

@@ -8,7 +8,7 @@ mod service;
 use std::{
     ffi::OsString,
     io::{self, Write},
-    net::Ipv4Addr,
+    net::IpAddr,
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -57,9 +57,12 @@ enum Action {
     Plan(PlanArgs),
     /// Print the complete systemd unit without installing it.
     Unit(PlanArgs),
-    /// Print key-free client YAML for the server's public IPv4 address.
+    /// Print key-free client YAML for the server's public IP address.
     Profile {
-        ip: Ipv4Addr,
+        ip: IpAddr,
+        /// Optional second address of the same gateway, in the other address family.
+        #[arg(long)]
+        alternate_ip: Option<IpAddr>,
         /// Read the port and UDP settings from the managed unit.
         #[arg(long)]
         installed: bool,
@@ -140,9 +143,12 @@ enum Pairing {
     },
     /// On the gateway, issue a server identity and sign the client request.
     Issue {
-        /// IPv4 address the client verifies against the server certificate.
+        /// IP address the client verifies against the server certificate.
         #[arg(long)]
-        ip: Ipv4Addr,
+        ip: IpAddr,
+        /// Optional second address of the same gateway, in the other address family.
+        #[arg(long)]
+        alternate_ip: Option<IpAddr>,
         /// PEM-encoded P-256 client signing request.
         #[arg(long, value_name = "FILE")]
         client_csr: PathBuf,
@@ -200,6 +206,26 @@ pub(super) fn error(message: &str, json: bool, status: u8) -> ExitCode {
     ExitCode::from(status)
 }
 
+#[derive(Clone, Copy)]
+struct GatewayIps {
+    primary: IpAddr,
+    alternate: Option<IpAddr>,
+}
+
+impl GatewayIps {
+    fn new(primary: IpAddr, alternate: Option<IpAddr>) -> Result<Self> {
+        for ip in std::iter::once(primary).chain(alternate) {
+            if !crate::private_udp::gateway_ip(ip) {
+                return Err(InvalidArguments("Specify a native unicast address.".into()).into());
+            }
+        }
+        if alternate.is_some_and(|ip| ip.is_ipv4() == primary.is_ipv4()) {
+            return Err(InvalidArguments("Use one IPv4 and one IPv6 address.".into()).into());
+        }
+        Ok(Self { primary, alternate })
+    }
+}
+
 struct Report {
     text: String,
     data: Value,
@@ -245,8 +271,8 @@ impl Report {
         Ok(())
     }
 
-    fn profile(plan: &Plan, ip: Ipv4Addr) -> Self {
-        let yaml = plan.profile(ip);
+    fn profile(plan: &Plan, ips: GatewayIps) -> Self {
+        let yaml = plan.profile(ips);
         Self::new(&yaml, json!({"profile":yaml}))
     }
 }
@@ -350,9 +376,10 @@ fn execute(action: Action, json: bool) -> Result<Option<Report>> {
         }
         Action::Profile {
             ip,
+            alternate_ip,
             installed: false,
             plan,
-        } => Report::profile(&build(&plan, None)?, ip),
+        } => Report::profile(&build(&plan, None)?, GatewayIps::new(ip, alternate_ip)?),
         Action::Profile { ref plan, .. } if !plan.is_empty() => {
             return Err(
                 InvalidArguments("Do not combine --installed with plan options.".into()).into(),
@@ -370,13 +397,18 @@ fn execute(action: Action, json: bool) -> Result<Option<Report>> {
         }
         Action::Identity(Pairing::Issue {
             ip,
+            alternate_ip,
             client_csr,
             out,
         }) => {
-            pairing::issue(ip, &client_csr, &out)?;
+            pairing::issue(GatewayIps::new(ip, alternate_ip)?, &client_csr, &out)?;
+            let mut data = json!({"server":out.join("server"),"client":out.join("client"),"ip":ip});
+            if let Some(alternate) = alternate_ip {
+                data["alternate_ip"] = json!(alternate);
+            }
             Report::new(
                 "Paired certificates created. Keep server/ on the gateway and return client/ to the device.",
-                json!({"server":out.join("server"),"client":out.join("client"),"ip":ip}),
+                data,
             )
         }
         Action::Config(Config::Validate {

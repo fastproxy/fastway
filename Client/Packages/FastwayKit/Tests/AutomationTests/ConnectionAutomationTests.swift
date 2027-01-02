@@ -5,6 +5,30 @@ import Session
 import Testing
 
 struct ConnectionAutomationTests {
+    @Test func launchConnectsOnlyForAnExplicitRequestAfterRecovery() async {
+        let engine = FixtureEngine()
+        let session = SessionStore(engine: engine)
+        let automation = ConnectionAutomation(session: session)
+        await automation.start(arguments: ["Fastway"])
+        await automation.start(arguments: ["Fastway", "--connect", "other"])
+        #expect(!engine.isRunning)
+        await automation.start(arguments: ["Fastway", "--connect"])
+        #expect(engine.isRunning && session.phase == .connected)
+        await automation.start(arguments: ["Fastway", "--connect"])
+        #expect(session.phase == .connected)
+        _ = await session.disconnect()?.value
+    }
+
+    @Test func launchDoesNotConnectWithoutAProfileOrAfterFailedRecovery() async {
+        for scenario in [FixtureScenario.firstUse, .recovery] {
+            let engine = FixtureEngine(scenario)
+            let session = SessionStore(engine: engine)
+            await ConnectionAutomation(session: session).start(arguments: ["Fastway", "--connect"])
+            #expect(!engine.isRunning)
+            #expect(session.phase == (scenario == .firstUse ? .disconnected : .needsRecovery))
+        }
+    }
+
     @Test func turningOffCancelsAPendingAuthorization() async throws {
         let engine = FixtureEngine()
         engine.preferredTransport = .tunnel

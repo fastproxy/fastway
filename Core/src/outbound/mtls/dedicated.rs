@@ -1,11 +1,11 @@
-use std::{net::SocketAddrV4, sync::Arc};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use xray_transport::TransportDialer;
 
 use super::{
-    BoxStream, Destination, Failure, Node, hysteria2, load_identity, multi_quic, validate_target,
-    wireguard,
+    BoxStream, Destination, Endpoints, Failure, Node, hysteria2, load_identity, multi_quic,
+    validate_target, wireguard,
 };
 use crate::config::PrivacyMode;
 
@@ -29,6 +29,7 @@ impl Client {
             kind: "fastway-mtls".into(),
             network: node.network.clone(),
             server: node.server.clone(),
+            x_fastway_alternate_ip: node.x_fastway_alternate_ip,
             port: node.port,
             udp: node.udp,
             ..Node::default()
@@ -42,10 +43,10 @@ impl Client {
                 Path::WireGuard(Box::new(wireguard::Client::protected(node)?))
             }
             PrivacyMode::Http3 => {
-                let ip = node.server.parse()?;
+                let endpoints = Endpoints::new(node, node.port)?;
                 Path::Http3(Box::new(multi_quic::Client::masque(
-                    SocketAddrV4::new(ip, node.port),
-                    load_identity(ip, node.port)?,
+                    endpoints,
+                    load_identity(endpoints.primary.ip(), node.port)?,
                 )?))
             }
         };

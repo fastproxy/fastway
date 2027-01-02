@@ -1,18 +1,15 @@
-name: Build macOS client
+name: Release macOS client
 
 on:
   push:
-    branches: [main]
     tags: ['macos-*']
-  pull_request:
-  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   group: macos-client-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 jobs:
   client:

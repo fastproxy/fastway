@@ -23,15 +23,23 @@ def measure(engine, path):
     return data, statistics.median(times)
 
 
+def large_profile(peer, count=20000):
+    names = [f"line-{i:03d}" for i in range(200)]
+    rules = [f"DOMAIN-SUFFIX,site-{i:05d}.example.test,DIRECT" for i in range(count)]
+    return {
+        "proxies": [node(name, peer) for name in names],
+        "proxy-groups": [group(f"test-{i}", names) for i in range(6)],
+        "rules": [*rules, "MATCH,test-0"],
+    }
+
+
 def status(destination):
     with contextlib.ExitStack() as ctx:
         tmp = ctx.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))
         fake = ctx.enter_context(server(Node, "local"))
-        names = [f"line-{i:03d}" for i in range(200)]
-        nodes = [node(name, fake) for name in names]
-        groups = [group(f"test-{i}", names) for i in range(6)]
-        rules = [f"DOMAIN-SUFFIX,site-{i:05d}.example.test,DIRECT" for i in range(20000)] + ["MATCH,test-0"]
-        engine = Engine(tmp, {"proxies": nodes, "proxy-groups": groups, "rules": rules}, {})
+        profile = large_profile(fake)
+        rules = profile["rules"]
+        engine = Engine(tmp, profile, {})
         engine.start(ctx)
         full, ms = measure(engine, "/status")
         previous = json.loads(full)

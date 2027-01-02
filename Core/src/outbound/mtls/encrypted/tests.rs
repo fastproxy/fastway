@@ -7,7 +7,7 @@ const VARIANTS: [Transport; 3] = [Transport::Shadowsocks, Transport::Ssr, Transp
 #[tokio::test]
 async fn private_peers_preserve_destination_bytes_and_half_close() -> Result<()> {
     for kind in VARIANTS {
-        for host in ["example.test", "192.0.2.3"] {
+        for host in ["example.test", "192.0.2.3", "2001:db8::1"] {
             let target = Destination::new(host, 443)?;
             let (client, gateway) = duplex(509);
             let request: Vec<_> = (0..71_177).map(|n| (n % 251) as u8).collect();
@@ -23,7 +23,7 @@ async fn private_peers_preserve_destination_bytes_and_half_close() -> Result<()>
             };
             let server = async {
                 let (address, mut stream) = peer::accept(kind, gateway, [7; 32]).await?;
-                assert_eq!(address, format!("{host}:443"));
+                assert_eq!(address, super::super::authority(&target));
                 stream.write_u8(0).await?;
                 stream.flush().await?;
                 let mut received = Vec::new();

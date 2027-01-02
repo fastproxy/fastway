@@ -1,6 +1,11 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    fs::File,
+    io::Read,
+    net::IpAddr,
+    os::unix::fs::OpenOptionsExt,
     path::{Component, Path},
+    sync::Arc,
     time::Duration,
 };
 
@@ -10,9 +15,12 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use url::Url;
 
 use crate::private_transport::{Listener, Transport};
+use crate::private_udp::gateway_ip;
 
 mod rules;
-pub(crate) use rules::{Input, Need, Network, Rule, RuleSets};
+#[cfg(test)]
+use rules::Rule;
+pub(crate) use rules::{Input, Need, Network, RuleSets, rule_parts};
 
 pub const MAX_PROFILE: usize = 20 * 1024 * 1024;
 pub const MAX_SUBSCRIPTION_NODES: usize = 16_384;
@@ -163,6 +171,7 @@ pub struct Node {
     pub port: u16,
     #[serde(default, deserialize_with = "transport_port")]
     pub x_fastway_transport_port: Option<u16>,
+    pub x_fastway_alternate_ip: Option<IpAddr>,
     pub uuid: Option<String>,
     #[serde(alias = "user")]
     pub username: Option<String>,
@@ -341,7 +350,22 @@ impl Node {
             .filter(|kind| matches!(kind.listener(), Listener::Tcp | Listener::Quic))
     }
 
-    pub(crate) fn validate_transport_port(&self) -> Result<()> {
+    pub(crate) fn validate_private_options(&self) -> Result<()> {
+        if let Some(alternate) = self.x_fastway_alternate_ip {
+            ensure!(
+                self.uses_local_identity()
+                    && !matches!(
+                        self.network.as_deref(),
+                        Some(PrivacyMode::WG_NETWORK | "privacy-wg")
+                    )
+                    && self
+                        .server
+                        .parse::<IpAddr>()
+                        .is_ok_and(|ip| { ip.is_ipv4() != alternate.is_ipv4() && gateway_ip(ip) })
+                    && gateway_ip(alternate),
+                "x-fastway-alternate-ip requires two different address families on a paired TLS gateway"
+            );
+        }
         match (self.auxiliary_transport(), self.x_fastway_transport_port) {
             (None, None) => Ok(()),
             (Some(_), Some(port)) if self.port != 0 && port != 0 && port != self.port => Ok(()),
@@ -688,14 +712,25 @@ impl Group {
 pub struct CompiledProfile {
     pub profile: Profile,
     pub groups: Vec<Group>,
-    pub rules: Vec<Rule>,
+    pub rules: Arc<rules::Rules>,
     pub sets: RuleSets,
-    pub rule_targets: HashSet<String>,
+    pub rule_targets: HashSet<Arc<str>>,
     /// Children before parents, so every subgroup is resolved when used.
     pub group_order: Vec<usize>,
 }
 
 impl Profile {
+    pub(crate) fn parse(data: &[u8]) -> Result<Self> {
+        // A flow-style YAML mapping can also start with a brace.
+        if data.len() <= MAX_PROFILE
+            && data.trim_ascii_start().first() == Some(&b'{')
+            && let Ok(profile) = serde_json::from_slice(data)
+        {
+            return Ok(profile);
+        }
+        parse_yaml(data)
+    }
+
     pub(crate) fn privacy(&self) -> Option<PrivacyMode> {
         match self.proxies.as_slice() {
             [node] => node.privacy(),
@@ -726,13 +761,42 @@ impl Profile {
     }
 }
 
+pub(crate) fn open_regular_profile(path: &Path) -> Result<(File, u64)> {
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    ensure!(metadata.is_file(), "expected a regular configuration file");
+    Ok((file, metadata.len()))
+}
+
+pub(crate) fn read_regular_profile(path: &Path) -> Result<Vec<u8>> {
+    let (file, len) = open_regular_profile(path)?;
+    read_bounded(file, len)
+}
+
+pub(crate) fn read_bounded(file: File, len: u64) -> Result<Vec<u8>> {
+    ensure!(len <= MAX_PROFILE as u64, "configuration is too large");
+    let mut data = Vec::with_capacity(len as usize + 1);
+    file.take((MAX_PROFILE + 1) as u64).read_to_end(&mut data)?;
+    ensure!(data.len() <= MAX_PROFILE, "configuration is too large");
+    Ok(data)
+}
+
 impl CompiledProfile {
+    pub fn load(path: &Path) -> Result<Self> {
+        let file = File::open(path)?;
+        let len = file.metadata()?.len();
+        Self::parse(&read_bounded(file, len)?)
+    }
+
     pub fn uses_adaptive(&self) -> bool {
         self.groups.iter().any(|g| g.config.kind == "adaptive")
     }
 
     pub fn parse(data: &[u8]) -> Result<Self> {
-        Self::compile(parse_yaml(data)?, &[])
+        Self::compile(Profile::parse(data)?, &[])
     }
 
     pub(crate) fn compile(mut profile: Profile, extra_auto_rules: &[&str]) -> Result<Self> {
@@ -766,7 +830,7 @@ impl CompiledProfile {
             );
         }
         for node in &mut profile.proxies {
-            node.validate_transport_port()?;
+            node.validate_private_options()?;
             ensure!(
                 node.x_fastway_transport_port.is_none() || profile.x_fastway_standby.is_none(),
                 "auxiliary paths cannot use standby"
@@ -900,39 +964,11 @@ impl CompiledProfile {
                 "standby groups cannot use a direct route"
             );
         }
-        let mut parser = rules::Parser::default();
-        let rules = profile
-            .rules
-            .iter()
-            .enumerate()
-            .map(|(index, source)| {
-                parser
-                    .rule(source)
-                    .with_context(|| format!("rule {} is invalid", index + 1))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        // Subscription refreshes only need to revalidate distinct targets.
-        let mut rule_targets = HashSet::new();
-        for (index, rule) in rules.iter().enumerate() {
-            ensure!(
-                !privacy || !rule.needs_resolution(),
-                "privacy mode requires no-resolve for IP rule {}",
-                index + 1
-            );
-            if !rule_targets.contains(&rule.target) {
-                let target = &rule.target;
-                ensure!(
-                    !target.trim().is_empty()
-                        && target != "GLOBAL"
-                        && (builtin(target)
-                            || seen.contains(target)
-                            || !profile.proxy_providers.is_empty()),
-                    "rule {} is invalid",
-                    index + 1
-                );
-                rule_targets.insert(target.clone());
-            }
-        }
+        let (rules, rule_targets) = rules::Rules::compile(&profile.rules, privacy, |target| {
+            !target.is_empty()
+                && target != "GLOBAL"
+                && (builtin(target) || seen.contains(target) || !profile.proxy_providers.is_empty())
+        })?;
         // With providers, bare node names can only be resolved after loading
         // their contents. Catalog::build validates those references again.
         for target in groups.iter().flat_map(group_targets) {
@@ -950,7 +986,7 @@ impl CompiledProfile {
         Ok(Self {
             profile,
             groups,
-            rules,
+            rules: Arc::new(rules),
             group_order,
             rule_targets,
             sets: RuleSets::default(),
@@ -1163,16 +1199,85 @@ mod tests {
     }
 
     fn target<'a>(config: &'a CompiledProfile, host: &str) -> &'a str {
-        &config
+        let input = Input {
+            host,
+            port: 443,
+            ip: None,
+            network: Network::Tcp,
+            resolved: Some(&[]),
+            executable: None,
+        };
+        let index = config
             .rules
-            .iter()
-            .find(|r| r.matches(host, 443, None, &[]))
+            .scan(host)
+            .evaluate(&input, &config.sets)
             .unwrap()
-            .target
+            .unwrap();
+        config.rules.target(index)
     }
 
     const PRIVATE: &str =
         "proxies: [{name: Private, type: fastway-mtls, server: 127.0.0.1, port: 443}]";
+
+    #[test]
+    fn alternate_is_one_explicit_other_family_on_a_tls_gateway() -> Result<()> {
+        let dual = PRIVATE.replace("port: 443", "port: 443, x-fastway-alternate-ip: '::1'");
+        for valid in [
+            &dual,
+            &dual
+                .replace("127.0.0.1", "'::1'")
+                .replace("ip: '::1'", "ip: 127.0.0.1"),
+        ] {
+            let profile = CompiledProfile::parse(valid.as_bytes())?;
+            let node = &profile.profile.proxies[0];
+            assert_ne!(
+                node.server.parse::<IpAddr>()?.is_ipv4(),
+                node.x_fastway_alternate_ip.unwrap().is_ipv4()
+            );
+        }
+        for invalid in [
+            "::",
+            "::ffff:127.0.0.1",
+            "ff02::1",
+            "fe80::1",
+            "::1%en0",
+            "127.0.0.2",
+            "host.test",
+        ] {
+            assert!(CompiledProfile::parse(dual.replace("::1", invalid).as_bytes()).is_err());
+        }
+        for invalid in [
+            dual.replace("fastway-mtls", "http"),
+            dual.replace("port: 443", "port: 443, network: fwp-wg"),
+        ] {
+            assert!(CompiledProfile::parse(invalid.as_bytes()).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn json_and_flow_yaml_follow_the_same_profile_checks() -> Result<()> {
+        let json = r#" {"proxies":[{"name":"Local","type":"http","server":"127.0.0.1","port":"1080"}],
+            "rules":["DOMAIN,example.test,REJECT","MATCH,Local"]}"#;
+        let yaml = r#"{proxies: [{name: Local, type: http, server: 127.0.0.1, port: '1080'}],
+            rules: ['DOMAIN,example.test,REJECT', 'MATCH,Local']}"#;
+        for data in [json, yaml] {
+            let runtime = CompiledProfile::parse(data.as_bytes())?;
+            assert_eq!(target(&runtime, "example.test"), "REJECT");
+            assert_eq!(target(&runtime, "other.test"), "Local");
+            assert_eq!(runtime.profile.proxies[0].port, 1080);
+            assert!(
+                CompiledProfile::parse(data.replace("MATCH,Local", "MATCH,missing").as_bytes())
+                    .is_err()
+            );
+        }
+        let duplicate = json.replacen('{', r#"{"rules":[],"#, 1);
+        assert!(CompiledProfile::parse(duplicate.as_bytes()).is_err());
+        let mut oversized = json.as_bytes().to_vec();
+        oversized.resize(MAX_PROFILE + 1, b' ');
+        assert!(CompiledProfile::parse(&oversized).is_err());
+        Ok(())
+    }
 
     #[test]
     fn auxiliary_ports_only_apply_to_local_tcp_and_quic_listener_paths() {
@@ -1380,7 +1485,7 @@ rules: ['DOMAIN,blocked.cn,REJECT', 'DOMAIN,direct.test,DIRECT', 'MATCH,AUTO']"
                 config.profile.x_fastway_standby.is_some(),
                 !policy.is_empty()
             );
-            assert!(!config.rules.iter().any(Rule::needs_resolution));
+            assert!(!config.rules.needs_resolution());
             for host in [
                 "example.cn",
                 "example.中国",

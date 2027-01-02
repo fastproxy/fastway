@@ -16,7 +16,7 @@ mod unified;
 use std::{
     fs::File,
     io::Write,
-    net::{SocketAddrV4, TcpListener as TcpSocket, UdpSocket},
+    net::{SocketAddr, TcpListener as TcpSocket, UdpSocket},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
@@ -36,6 +36,7 @@ use rustls::{
     pki_types::{CertificateDer, PrivatePkcs8KeyDer, pem::PemObject},
     server::WebPkiClientVerifier,
 };
+use socket2::{Domain, Socket, Type};
 use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
 use tokio_rustls::TlsAcceptor;
 
@@ -67,14 +68,17 @@ fn owned_credential(dir: &Path, name: &str, owner: u32) -> Result<File> {
 }
 
 struct Identity {
-    client_ca: CertificateDer<'static>,
+    client_cas: Vec<CertificateDer<'static>>,
     cert: CertificateDer<'static>,
     key: PrivatePkcs8KeyDer<'static>,
 }
 
 fn identity(dir: &Path) -> Result<Identity> {
+    let client_cas = CertificateDer::pem_reader_iter(credential(dir, "client-ca.crt")?)
+        .collect::<Result<Vec<_>, _>>()?;
+    ensure!(!client_cas.is_empty(), "Missing client CA");
     Ok(Identity {
-        client_ca: CertificateDer::from_pem_reader(credential(dir, "client-ca.crt")?)?,
+        client_cas,
         cert: CertificateDer::from_pem_reader(credential(dir, "server.crt")?)?,
         key: PrivatePkcs8KeyDer::from_pem_reader(credential(dir, "server.key")?)?,
     })
@@ -83,7 +87,9 @@ fn identity(dir: &Path) -> Result<Identity> {
 fn tls_config(identity: Identity) -> Result<ServerConfig> {
     let provider = Arc::new(ring::default_provider());
     let mut roots = RootCertStore::empty();
-    roots.add(identity.client_ca)?;
+    for ca in identity.client_cas {
+        roots.add(ca)?;
+    }
     let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
         .clear_root_hint_subjects()
         .build()?;
@@ -126,7 +132,14 @@ struct CertificateLifetime {
 fn validate(dir: &Path, mode: Mode) -> Result<CertificateLifetime> {
     let identity = identity(dir).context("Cannot load server credentials")?;
     let server = tunnel::hysteria2::deadline(&identity.cert)?;
-    let client_ca = tunnel::hysteria2::deadline(&identity.client_ca)?;
+    let client_ca = identity
+        .client_cas
+        .iter()
+        .map(tunnel::hysteria2::deadline)
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .min()
+        .context("Missing client CA")?;
     if matches!(mode, Mode::PrivacyH3 | Mode::PrivacyWg(_)) {
         privacy::Grant::load(dir, &identity.cert).context("Cannot load paired device")?;
     }
@@ -167,16 +180,40 @@ fn run(options: Options) -> Result<()> {
     standalone(address, dir, mode, stats, identity)
 }
 
+fn listener_socket(address: SocketAddr, kind: Type) -> std::io::Result<Socket> {
+    let socket = Socket::new(Domain::for_address(address), kind, None)?;
+    if address.is_ipv6() {
+        socket.set_only_v6(!address.ip().is_unspecified())?;
+    }
+    if kind == Type::STREAM {
+        socket.set_reuse_address(true)?;
+    }
+    Ok(socket)
+}
+
+fn bind_tcp(address: SocketAddr) -> std::io::Result<TcpSocket> {
+    let socket = listener_socket(address, Type::STREAM)?;
+    socket.bind(&address.into())?;
+    socket.listen(1024)?;
+    Ok(socket.into())
+}
+
+fn bind_udp(address: SocketAddr) -> std::io::Result<UdpSocket> {
+    let socket = listener_socket(address, Type::DGRAM)?;
+    socket.bind(&address.into())?;
+    Ok(socket.into())
+}
+
 #[tokio::main]
 async fn standalone(
-    address: SocketAddrV4,
+    address: SocketAddr,
     dir: PathBuf,
     mode: Mode,
     stats: bool,
     identity: Identity,
 ) -> Result<()> {
-    let bind_udp = || UdpSocket::bind(address).context("Cannot bind UDP listener");
-    let bind_tcp = || TcpSocket::bind(address).context("Cannot bind listener");
+    let bind_udp = || bind_udp(address).context("Cannot bind UDP listener");
+    let bind_tcp = || bind_tcp(address).context("Cannot bind listener");
     let group = match mode {
         Mode::Primary => Some(Group::Primary(bind_tcp()?)),
         Mode::Hy2 => Some(Group::Hy2(bind_udp()?)),
@@ -256,7 +293,7 @@ impl Group {
             }
             Self::Multi(tcp, udp) => {
                 let peer = Identity {
-                    client_ca: identity.client_ca.clone(),
+                    client_cas: identity.client_cas.clone(),
                     cert: identity.cert.clone(),
                     key: identity.key.clone_key(),
                 };
@@ -376,5 +413,20 @@ async fn serve_tcp(
             };
             let _ = tokio::time::timeout_at(deadline, serve).await;
         });
+    }
+}
+
+#[cfg(test)]
+mod listener_tests {
+    use super::*;
+
+    #[test]
+    fn only_an_ipv6_wildcard_accepts_both_families() {
+        for kind in [Type::STREAM, Type::DGRAM] {
+            for (addr, v6_only) in [("[::]:443", false), ("[::1]:443", true)] {
+                let socket = listener_socket(addr.parse().unwrap(), kind).unwrap();
+                assert_eq!(socket.only_v6().unwrap(), v6_only);
+            }
+        }
     }
 }

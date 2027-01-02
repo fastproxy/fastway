@@ -1,7 +1,4 @@
-use std::{
-    net::IpAddr,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
@@ -76,30 +73,33 @@ impl Client {
         dialer: &Arc<TransportDialer>,
     ) -> Result<Box<dyn Datagram>> {
         let allowed = match target.ip {
-            Some(IpAddr::V4(ip)) => private_udp::public(ip) && ip != *self.remote.ip(),
-            Some(IpAddr::V6(_)) => false,
+            Some(ip) => {
+                private_udp::public_ip(ip)
+                    && ip != self.endpoints.primary.ip()
+                    && Some(ip) != self.endpoints.alternate
+            }
             None => private_udp::valid_domain(&target.host),
         };
         ensure!(
             allowed && matches!(target.port, 80 | 443 | 1024..),
             "invalid CONNECT-UDP destination"
         );
+        let pool = self.native_udp.as_deref().context("CONNECT-UDP disabled")?;
+        let permit = pool.slots.clone().try_acquire_owned()?;
+        let started = Instant::now();
+        let (parent, _) = self.session(pool, dialer, &mut false, started).await?;
         let request = Request::builder()
             .method(Method::CONNECT)
             .extension(h3::ext::Protocol::CONNECT_UDP)
             .uri(format!(
                 "https://{}{}{}/{}/",
-                self.remote,
+                parent.connection.remote_address(),
                 masque::PREFIX,
-                target.host,
+                target.host.replace(':', "%3A"),
                 target.port
             ))
             .header(masque::CAPSULE, "?1")
             .body(())?;
-        let pool = self.native_udp.as_deref().context("CONNECT-UDP disabled")?;
-        let permit = pool.slots.clone().try_acquire_owned()?;
-        let started = Instant::now();
-        let (parent, _) = self.session(pool, dialer, &mut false, started).await?;
         let Protocol::ConnectUdp(session) = &parent.protocol else {
             bail!("missing datagram session")
         };

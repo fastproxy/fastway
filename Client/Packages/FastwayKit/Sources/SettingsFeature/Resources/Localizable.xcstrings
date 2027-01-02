@@ -83,6 +83,22 @@
         }
       }
     },
+    "Adaptive": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自适应"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自適應"
+          }
+        }
+      }
+    },
     "Add Subscription": {
       "localizations": {
         "zh-Hans": {
@@ -191,6 +207,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "外觀"
+          }
+        }
+      }
+    },
+    "Applies to all subscriptions. Adaptive tries one node per connection and skips failed nodes. Speed Test can try up to three nodes at once.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此策略对全部订阅生效。自适应每次只连接一个节点，自动跳过故障节点。测速优选最多同时尝试三个节点。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此策略適用於所有訂閱。自適應每次只連線至一個節點，自動略過故障節點。測速優選最多同時嘗試三個節點。"
           }
         }
       }
@@ -479,6 +511,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "清除記錄…"
+          }
+        }
+      }
+    },
+    "Clear saved nodes before removing a subscription.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先清除固定记录，再移除订阅。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請先清除固定記錄，再移除訂閱。"
           }
         }
       }
@@ -1041,6 +1089,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "已是最新版本"
+          }
+        }
+      }
+    },
+    "Fastway will stop refreshing this subscription and using its nodes. Other subscriptions will stay in place.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fastway 将停止刷新此订阅，也不再使用它的节点。其他订阅保持不变。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fastway 將停止重新整理此訂閱，也不再使用它的節點。其他訂閱維持不變。"
           }
         }
       }
@@ -1765,6 +1829,54 @@
         }
       }
     },
+    "Remove Subscription": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除订阅"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除訂閱"
+          }
+        }
+      }
+    },
+    "Remove Subscription…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除订阅…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除訂閱…"
+          }
+        }
+      }
+    },
+    "Remove “%@”?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除「%@」？"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除「%@」？"
+          }
+        }
+      }
+    },
     "Replace": {
       "localizations": {
         "zh-Hans": {
@@ -1825,6 +1937,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "取代「%@」？"
+          }
+        }
+      }
+    },
+    "Replacing the address clears saved nodes for all groups. Add a subscription to keep them.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更换地址会清除所有策略组的固定记录。新增订阅可以保留这些记录。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更換位址會清除所有策略群組的固定記錄。新增訂閱可以保留這些記錄。"
           }
         }
       }
@@ -1905,6 +2033,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "分別等待 5、10、20 秒後重試。恢復期間關閉會中斷連線。"
+          }
+        }
+      }
+    },
+    "Routing Policy": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选路策略"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選路策略"
           }
         }
       }
@@ -2113,6 +2257,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "訂閱來源"
+          }
+        }
+      }
+    },
+    "Speed Test": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "测速优选"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "測速優選"
+          }
+        }
+      }
+    },
+    "Standby until": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备用线路截止时间"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "備用線路截止時間"
           }
         }
       }
@@ -2421,6 +2597,22 @@
         }
       }
     },
+    "The new subscription will join “%@”. Existing subscriptions and saved nodes will stay in place.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新订阅将加入策略组「%@」，原有订阅和固定记录保持不变。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新訂閱將加入策略群組「%@」，原有訂閱和固定記錄維持不變。"
+          }
+        }
+      }
+    },
     "The script can read passwords and subscription URLs. Run only a trusted local .js file. Only rules and groups can be changed.": {
       "localizations": {
         "zh-Hans": {
@@ -2533,6 +2725,38 @@
         }
       }
     },
+    "This configuration uses cached nodes. Import another configuration to change subscriptions.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此配置使用本机缓存的节点。要更换订阅，请导入其他配置。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此設定使用本機快取的節點。若要更換訂閱，請匯入其他設定。"
+          }
+        }
+      }
+    },
+    "To add a subscription to this configuration, specify its group in YAML.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要为此配置新增订阅，请在 YAML 中指定订阅所属的策略组。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "若要為此設定新增訂閱，請在 YAML 中指定訂閱所屬的策略群組。"
+          }
+        }
+      }
+    },
     "Try Again": {
       "localizations": {
         "zh-Hans": {
@@ -2593,6 +2817,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "改用系統代理伺服器"
+          }
+        }
+      }
+    },
+    "Used %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已用 %@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已用 %@"
           }
         }
       }

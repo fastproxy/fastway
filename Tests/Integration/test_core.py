@@ -34,9 +34,14 @@ class LocalServer(socketserver.ThreadingTCPServer):
     request_queue_size = 64
 
 
+class LocalServer6(LocalServer):
+    address_family = socket.AF_INET6
+
+
 @contextlib.contextmanager
-def server(handler, name=""):
-    with LocalServer(("127.0.0.1", 0), handler) as mock:
+def server(handler, name="", *, ipv6=False, port=0):
+    listener, host = (LocalServer6, "::1") if ipv6 else (LocalServer, "127.0.0.1")
+    with listener((host, port), handler) as mock:
         mock.name = name
         mock.port = mock.server_address[1]
         mock.hits = []
@@ -158,12 +163,19 @@ class Engine:
     def stop(self, proc):
         proc.stdin.close()
         try:
-            proc.wait(timeout=3)
+            status = proc.wait(timeout=3)
         except subprocess.TimeoutExpired:
             proc.terminate()
-            proc.wait(timeout=3)
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            raise TimeoutError("supervised core did not stop on stdin EOF") from None
         finally:
             proc.stdout.close()
+        if status != 0:
+            raise RuntimeError(f"core exited with status {status}")
 
     def status(self):
         code, body = verify.local_http(self.control, "/status", token=self.token)
@@ -200,6 +212,49 @@ class CoreIntegration(unittest.TestCase):
         if start:
             engine.start(self.ctx)
         return engine
+
+    def test_engine_reports_abnormal_exit_during_cleanup(self):
+        engine = self.engine({}, start=False)
+        engine.command = [sys.executable, "-c", """
+import sys
+print('{"controlPort":0,"proxyPort":0}', flush=True)
+sys.stdin.read()
+sys.exit(7)
+"""]
+        with self.assertRaisesRegex(RuntimeError, "status 7"), contextlib.ExitStack() as stack:
+            engine.start(stack)
+
+    def test_profile_size_limit_applies_before_edit_and_on_reload(self):
+        profile = {"proxies": [node("A", self.a)], "rules": ["MATCH,A"]}
+        engine = self.engine(profile)
+        limit = 20 * 1024 * 1024
+        payload = json.dumps(profile).ljust(limit)
+        engine.config.write_bytes(payload.encode())
+        self.assertEqual(engine.check(), 0)
+        with engine.config.open("ab") as file:
+            file.write(b" ")
+        for options in [["--check"], ["--check-import"], ["--profile-json"],
+                        ["--subscription-settings"], ["--set-auto-policy", "adaptive"]]:
+            with self.subTest(options=options):
+                result = subprocess.run(engine.command + options, capture_output=True, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+                if options == ["--check-import"]:
+                    self.assertTrue(json.loads(result.stdout)["error"])
+                else:
+                    self.assertEqual(result.stdout, b"")
+        self.assertEqual(engine.config.stat().st_size, limit + 1)
+        self.assertEqual(engine.api("/configs", "PUT", {"payload": payload + " "})[0], 400)
+        self.assertEqual(engine.status()["rules"], profile["rules"])
+        self.assertEqual(engine.identify(), "A")
+
+    def test_profile_tools_reject_pipes_without_waiting_for_a_writer(self):
+        engine = self.engine({}, start=False)
+        engine.config.unlink()
+        os.mkfifo(engine.config)
+        for options in [["--profile-json"], ["--check-import"], ["--set-auto-policy", "adaptive"]]:
+            with self.subTest(options=options):
+                result = subprocess.run(engine.command + options, capture_output=True, timeout=3)
+                self.assertNotEqual(result.returncode, 0)
 
     def test_example_profile_routes_through_the_selected_node(self):
         source = self.ctx.enter_context(server(CatalogSubscription))
@@ -833,6 +888,77 @@ class CoreIntegration(unittest.TestCase):
             engine.write_nodes("P", entries)
             self.assertNotEqual(engine.api("/subscriptions/P", "PUT")[0], 204)
             self.assertEqual(engine.identify(), "A")
+
+    def test_domain_precedence_survives_reloads_and_duplicate_targets(self):
+        padding = [f"DOMAIN,other{i}.test,REJECT" for i in range(256)]
+        rules = padding + [
+            "DOMAIN-KEYWORD,first,A",
+            "DOMAIN-SUFFIX,Example.Test.,B",
+            "DOMAIN-SUFFIX,nested.example.test,REJECT",
+            "DOMAIN,nested.example.test,REJECT",
+            "DOMAIN-SUFFIX,example.test,REJECT",
+            "DOMAIN,exact.test,B",
+            "DOMAIN,exact.test,REJECT",
+            "AND,((NETWORK,tcp),(DOMAIN,nested.test)),B",
+            "DOMAIN,nested.test,REJECT",
+            "MATCH,A",
+        ]
+        profile = {"proxies": [node("A", self.a), node("B", self.b)],
+                   "proxy-groups": [group("G", ["A", "B"])], "rules": rules}
+        engine = self.engine(profile)
+
+        def check(host, receiver):
+            with self.subTest(host=host, receiver=receiver):
+                sock, reply = verify.connect(engine.proxy, host + ":443")
+                with sock:
+                    self.assertIn("200 OK", reply)
+                    sock.sendall(b"identify\n")
+                    self.assertEqual(verify.receive(sock, 2), receiver.encode() + b"\n")
+
+        for host in ["example.test", "nested.example.test", "sub.nested.example.test",
+                     "exact.test", "nested.test"]:
+            check(host, "B")
+        for host in ["notexample.test", "first.example.test", "sub.exact.test"]:
+            check(host, "A")
+        invalid = ["DOMAIN,example.test,missing"] + rules
+        self.assertNotEqual(engine.reload(dict(profile, rules=invalid)), 204)
+        self.assertEqual(engine.status()["rules"], rules)
+        check("example.test", "B")
+        updated = ["DOMAIN,example.test,A"] + rules
+        self.assertEqual(engine.reload(dict(profile, rules=updated)), 204)
+        self.assertEqual(engine.status()["rules"], updated)
+        check("example.test", "A")
+        check("sub.example.test", "B")
+
+    def test_rule_descriptions_and_connection_traces_agree_with_the_winner(self):
+        condition = "((NETWORK,tcp),(DOMAIN,resource.test))"
+        policy = "Group (A,B)"
+        rules = [f" AND , {condition} , {policy} , no-resolve ",
+                 f"DOMAIN,another.test,{policy}", "MATCH, A"]
+        engine = self.engine({"proxies": [node("A", self.a), node("B", self.b)],
+                              "proxy-groups": [group(policy, ["B", "A"])], "rules": rules})
+        self.assertEqual(engine.status()["rules"], rules)
+        code, data = engine.api("/rules")
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(data)["rules"], [
+            {"index": 0, "type": "AND", "payload": condition, "proxy": policy},
+            {"index": 1, "type": "DOMAIN", "payload": "another.test", "proxy": policy},
+            {"index": 2, "type": "MATCH", "payload": "", "proxy": "A"},
+        ])
+        sock, reply = verify.connect(engine.proxy, "resource.test:443")
+        with sock:
+            self.assertIn("200 OK", reply)
+            code, data = engine.api("/connections")
+            self.assertEqual(code, 200)
+            flow, = json.loads(data)["connections"]
+            self.assertEqual((flow["rule"], flow["rulePayload"]), ("AND", condition))
+            self.assertIn(policy, flow["chains"])
+            self.assertIn("B", flow["chains"])
+            self.assertEqual(flow["metadata"]["destinationPort"], "443")
+            self.assertNotIn("privateTransport", flow["metadata"])
+            self.assertNotIn("trafficClass", flow["metadata"])
+            sock.sendall(b"identify\n")
+            self.assertEqual(verify.receive(sock, 2), b"B\n")
 
     def test_delta_tracks_catalog_rules_and_counters_independently(self):
         cfg = {"proxies": [node("a", self.a), node("b", self.b)],

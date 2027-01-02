@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verify HTTPS and the expected public exit through Fastway without changing network settings."""
 import argparse
-from ipaddress import IPv4Address
+from ipaddress import ip_address
 import subprocess
 
 
@@ -18,7 +18,8 @@ def check(label, proxy, expected):
         return body, int(status), round(float(elapsed) * 1000)
 
     trace, status, elapsed = fetch("https://www.cloudflare.com/cdn-cgi/trace")
-    if status != 200 or b"ip=" + str(expected).encode() not in trace.splitlines():
+    exits = [line[3:] for line in trace.splitlines() if line.startswith(b"ip=")]
+    if status != 200 or len(exits) != 1 or exits[0] not in expected:
         raise SystemExit(f"{label}: unexpected exit address or trace response")
     print(f"{label}: exit address verified via HTTPS ({elapsed} ms to first byte)")
     for site in ("www.gstatic.com", "cp.cloudflare.com"):
@@ -34,19 +35,21 @@ def check(label, proxy, expected):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("expected", type=IPv4Address, help="Expected public IPv4 exit address")
+    parser.add_argument("expected", type=ip_address, help="Expected public exit address")
+    parser.add_argument("--alternate-ip", type=ip_address, help="Second allowed public exit address")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--port", type=int, help="Fastway local HTTP and SOCKS5 listener")
     mode.add_argument("--tun", action="store_true", help="Use the active system routes")
     args = parser.parse_args()
+    expected = {str(ip).encode() for ip in (args.expected, args.alternate_ip) if ip is not None}
     if args.tun:
-        check("TUN", ["--noproxy", "*"], args.expected)
+        check("TUN", ["--noproxy", "*"], expected)
     else:
         if not 1 <= args.port <= 65535:
             parser.error("Invalid local port")
         for protocol in ("http", "socks5h"):
             check(protocol, ["--noproxy", "", "--proxy", f"{protocol}://127.0.0.1:{args.port}"],
-                  args.expected)
+                  expected)
 
 
 if __name__ == "__main__":

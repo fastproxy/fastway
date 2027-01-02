@@ -1,5 +1,5 @@
 use std::{
-    net::SocketAddrV4,
+    net::SocketAddr,
     sync::{
         Arc, Weak,
         atomic::{AtomicBool, Ordering},
@@ -20,7 +20,9 @@ use xray_transport::{
     hysteria::{HysteriaClient, HysteriaConfig, HysteriaError},
 };
 
-use super::{BoxStream, Destination, Failure, Node, pacing::Pacing, quic_config, validate_target};
+use super::{
+    BoxStream, Destination, Endpoints, Failure, Node, pacing::Pacing, quic_config, validate_target,
+};
 
 const CONNECT: Duration = Duration::from_secs(6);
 const REUSE_GAP: Duration = Duration::from_secs(60);
@@ -29,7 +31,7 @@ const REUSE_GAP: Duration = Duration::from_secs(60);
 mod tests;
 
 pub(crate) struct Client {
-    remote: SocketAddrV4,
+    endpoints: Endpoints,
     tls: ClientConfig,
     current: super::datagram::Sessions<Mutex<Option<Session>>>,
     pacing: Pacing,
@@ -75,28 +77,32 @@ impl ResolvesClientCert for ClientAuth {
 
 impl Client {
     pub(in crate::outbound) fn load(node: &Node) -> Result<Self> {
-        let remote = Self::endpoint(node)?;
-        Ok(Self::new(remote, quic_config(node, *remote.ip())?))
+        let endpoints = Self::endpoint(node)?;
+        Ok(Self::new(
+            endpoints,
+            quic_config(node, endpoints.primary.ip())?,
+        ))
     }
 
-    fn endpoint(node: &Node) -> Result<SocketAddrV4> {
+    fn endpoint(node: &Node) -> Result<Endpoints> {
         let endpoint = Node {
             name: node.name.clone(),
             kind: "fastway-mtls".into(),
             network: Some("hysteria2".into()),
             server: node.server.clone(),
+            x_fastway_alternate_ip: node.x_fastway_alternate_ip,
             port: node.port,
             udp: node.udp,
             ..Node::default()
         };
         ensure!(node == &endpoint, "unexpected private Hysteria 2 settings");
-        Ok(SocketAddrV4::new(node.server.parse()?, node.port))
+        Endpoints::new(node, node.port)
     }
 
-    pub(super) fn new(remote: SocketAddrV4, mut tls: ClientConfig) -> Self {
+    pub(super) fn new(endpoints: Endpoints, mut tls: ClientConfig) -> Self {
         tls.alpn_protocols = vec![b"h3".to_vec()];
         Self {
-            remote,
+            endpoints,
             tls,
             current: Default::default(),
             pacing: Pacing::default(),
@@ -104,6 +110,26 @@ impl Client {
     }
 
     async fn authenticate(&self, dialer: &TransportDialer) -> Result<HysteriaClient, Failure> {
+        self.endpoints
+            .authenticate(
+                |remote| self.handshake(dialer, remote),
+                super::endpoints::quic_unreachable,
+            )
+            .await
+            .map_err(|_| Failure::Quic)
+    }
+
+    async fn handshake(
+        &self,
+        dialer: &TransportDialer,
+        remote: SocketAddr,
+    ) -> Result<HysteriaClient> {
+        // HysteriaError::Connect hides certificate and routing errors alike.
+        // Detect an absent route before invoking it, without sending any data.
+        if self.endpoints.alternate.is_some() {
+            let socket = super::endpoints::udp_socket(remote, dialer)?;
+            socket.connect(remote)?;
+        }
         let client_auth = Arc::new(ClientAuth {
             identity: self.tls.client_auth_cert_resolver.clone(),
             selected: AtomicBool::new(false),
@@ -115,23 +141,22 @@ impl Client {
             connector = connector.with_socket_protector(protector);
         }
         let tls = TlsClientConfig {
-            server_name: self.remote.ip().to_string(),
+            server_name: remote.ip().to_string(),
             allow_insecure: false,
             pinned_peer_cert_sha256: Vec::new(),
             verify_peer_cert_by_name: Vec::new(),
             alpn: vec!["h3".into()],
             fingerprint: None,
         };
-        let mut config = HysteriaConfig::new(self.remote.into(), tls, "fastway-mtls".into());
+        let mut config = HysteriaConfig::new(remote, tls, "fastway-mtls".into());
         config.quic.max_idle_timeout = Duration::from_secs(300);
         config.limits.max_tcp_streams = 64;
         config.limits.operation_timeout = CONNECT;
-        let client = HysteriaClient::connect(config, &connector)
-            .await
-            .map_err(|_| Failure::Quic)?;
-        if !client_auth.selected.load(Ordering::Acquire) || client.udp_enabled() {
-            return Err(Failure::Quic);
-        }
+        let client = HysteriaClient::connect(config, &connector).await?;
+        ensure!(
+            client_auth.selected.load(Ordering::Acquire) && !client.udp_enabled(),
+            "invalid private Hysteria 2 negotiation"
+        );
         Ok(client)
     }
 

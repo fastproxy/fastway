@@ -1,4 +1,9 @@
-use std::{borrow::Cow, io, net::SocketAddrV4, time::Duration};
+use std::{
+    borrow::Cow,
+    io,
+    net::{Ipv6Addr, SocketAddr},
+    time::Duration,
+};
 
 use anyhow::{Result, bail, ensure};
 use h3::{ConnectionState, ext::Protocol};
@@ -24,16 +29,12 @@ pub(super) struct Gateway {
 fn authority(request: &Request<()>) -> Option<String> {
     let uri = request.uri();
     let headers = request.headers();
+    let gateway = uri.authority()?.as_str();
     if request.method() != Method::CONNECT
         || request.extensions().get::<Protocol>() != Some(&Protocol::CONNECT_UDP)
         || uri.scheme_str() != Some("https")
-        || uri
-            .authority()?
-            .as_str()
-            .parse::<SocketAddrV4>()
-            .ok()?
-            .port()
-            == 0
+        || gateway.contains('%')
+        || gateway.parse::<SocketAddr>().ok()?.port() == 0
         || uri.query().is_some()
         || !masque::accepts_capsules(headers)
         || headers.len() > 32
@@ -47,18 +48,31 @@ fn authority(request: &Request<()>) -> Option<String> {
     let (host, port) = path.split_once('/')?;
     if host.len() > 253
         || host.is_empty()
-        || !host
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.'))
         || port.starts_with('0')
         || !port.bytes().all(|b| b.is_ascii_digit())
     {
         return None;
     }
-    Some(format!("{host}:{}", port.parse::<u16>().ok()?))
+    let port = port.parse::<u16>().ok()?;
+    if host.contains('%') && !host.contains(':') {
+        let ip = host
+            .replace("%3A", ":")
+            .replace("%3a", ":")
+            .parse::<Ipv6Addr>()
+            .ok()?;
+        return Some(format!("[{ip}]:{port}"));
+    }
+    host.bytes()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.'))
+        .then(|| format!("{host}:{port}"))
 }
 
 fn no_fragment(socket: &UdpSocket) -> io::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if socket.local_addr()?.is_ipv6() {
+        nix::sys::socket::setsockopt(socket, nix::sys::socket::sockopt::Ipv6DontFrag, &true)?;
+        return Ok(());
+    }
     #[cfg(target_os = "macos")]
     nix::sys::socket::setsockopt(socket, nix::sys::socket::sockopt::IpDontFrag, &true)?;
     #[cfg(target_os = "linux")]
@@ -187,5 +201,40 @@ impl Gateway {
             _ = idle => Ok(()),
             result = async { tokio::try_join!(upload, download).map(|_: ((),())| ()) } => result,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::connect_udp_request;
+    use super::*;
+
+    #[test]
+    fn ipv6_gateway_and_encoded_destination_are_independent() -> Result<()> {
+        let gateway = "[::1]:443".parse()?;
+        for (path, target) in [
+            ("2001%3Adb8%3a%3a1/3478", Some("[2001:db8::1]:3478")),
+            ("echo.test/3478", Some("echo.test:3478")),
+            ("2001:db8::1/3478", None),
+            ("%3A%3A1%25lo/3478", None),
+            ("%3A%3A1%2F/3478", None),
+            ("echo%3Atest/3478", None),
+        ] {
+            assert_eq!(
+                authority(&connect_udp_request(gateway, path)).as_deref(),
+                target
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn ipv6_relay_sets_the_ipv6_fragmentation_option() -> Result<()> {
+        use nix::sys::socket::{getsockopt, sockopt::Ipv6DontFrag};
+        let socket = UdpSocket::bind("[::1]:0").await?;
+        no_fragment(&socket)?;
+        assert!(getsockopt(&socket, Ipv6DontFrag)?);
+        Ok(())
     }
 }

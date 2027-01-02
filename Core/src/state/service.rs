@@ -182,14 +182,16 @@ impl Catalog {
             executable: None,
             resolved: None,
         };
-        for rule in &self.profile.rules {
-            match rule.evaluate(&input, &self.profile.sets) {
-                Ok(true) => return rule.target == name,
-                Ok(false) => continue,
-                Err(_) => return false,
-            }
+        match self
+            .profile
+            .rules
+            .scan(host)
+            .evaluate(&input, &self.profile.sets)
+        {
+            Ok(Some(index)) => self.profile.rules.target(index) == name,
+            Ok(None) => self.profile.default_group() == name,
+            Err(_) => false,
         }
-        self.profile.default_group() == name
     }
 
     fn service_entry(&self, group: usize, member: usize) -> &Arc<Entry> {

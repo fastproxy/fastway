@@ -1,11 +1,11 @@
 use std::{
     fs::{self, DirBuilder, File},
     io::{Read, Write},
-    net::Ipv4Addr,
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::Path,
 };
 
+use super::GatewayIps;
 use anyhow::{Context, Result, anyhow, ensure};
 use nix::{libc, unistd::Uid};
 use rcgen::{
@@ -70,8 +70,8 @@ fn subject(name: &str) -> CertificateParams {
     params
 }
 
-fn sign(key: &impl PublicKeyData, ip: Option<Ipv4Addr>) -> Result<(String, String)> {
-    let name = if ip.is_some() { "server" } else { "client" };
+fn sign(key: &impl PublicKeyData, ips: Option<GatewayIps>) -> Result<(String, String)> {
+    let name = if ips.is_some() { "server" } else { "client" };
     let now = OffsetDateTime::now_utc();
     let mut ca = subject(&format!("Fastway {name} CA"));
     ca.not_before = now - Duration::minutes(5);
@@ -83,8 +83,10 @@ fn sign(key: &impl PublicKeyData, ip: Option<Ipv4Addr>) -> Result<(String, Strin
     leaf.not_after = now + Duration::days(365);
     leaf.is_ca = IsCa::ExplicitNoCa;
     leaf.key_usages.push(KeyUsagePurpose::DigitalSignature);
-    leaf.extended_key_usages.push(if let Some(ip) = ip {
-        leaf.subject_alt_names.push(SanType::IpAddress(ip.into()));
+    leaf.extended_key_usages.push(if let Some(ips) = ips {
+        leaf.subject_alt_names.push(SanType::IpAddress(ips.primary));
+        leaf.subject_alt_names
+            .extend(ips.alternate.map(SanType::IpAddress));
         ExtendedKeyUsagePurpose::ServerAuth
     } else {
         ExtendedKeyUsagePurpose::ClientAuth
@@ -93,12 +95,12 @@ fn sign(key: &impl PublicKeyData, ip: Option<Ipv4Addr>) -> Result<(String, Strin
     Ok((leaf.signed_by(key, &issuer)?.pem(), issuer.pem()))
 }
 
-pub(super) fn issue(ip: Ipv4Addr, client_csr: &Path, out: &Path) -> Result<()> {
+pub(super) fn issue(ips: GatewayIps, client_csr: &Path, out: &Path) -> Result<()> {
     let client = client_key(client_csr)
         .map_err(|_| anyhow!("Expected a readable, signed P-256 client CSR in PEM format"))?;
     let (client_cert, client_ca) = sign(&client, None)?;
     let server = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
-    let (server_cert, server_ca) = sign(&server, Some(ip))?;
+    let (server_cert, server_ca) = sign(&server, Some(ips))?;
     let private = Zeroizing::new(server.serialize_pem());
     save(
         out,
@@ -173,8 +175,20 @@ mod tests {
         ClientConfig, RootCertStore,
         pki_types::{CertificateDer, PrivatePkcs8KeyDer, pem::PemObject},
     };
-    use std::{os::unix::fs::symlink, path::PathBuf, sync::Arc};
+    use std::{
+        net::{IpAddr, Ipv4Addr, Ipv6Addr},
+        os::unix::fs::symlink,
+        path::PathBuf,
+        sync::Arc,
+    };
     use tokio_rustls::{TlsAcceptor, TlsConnector};
+
+    const V4: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    const V6: IpAddr = IpAddr::V6(Ipv6Addr::LOCALHOST);
+    const LEGACY: GatewayIps = GatewayIps {
+        primary: V4,
+        alternate: None,
+    };
 
     fn scratch() -> PathBuf {
         std::env::temp_dir().join(format!("fastway-pairing-{:032x}", rand::random::<u128>()))
@@ -182,10 +196,21 @@ mod tests {
 
     #[tokio::test]
     async fn issued_credentials_authenticate_with_the_original_client_key() -> Result<()> {
+        for ips in [
+            LEGACY,
+            GatewayIps::new(V6, None)?,
+            GatewayIps::new(V4, Some(V6))?,
+        ] {
+            check_identity(ips).await?;
+        }
+        Ok(())
+    }
+
+    async fn check_identity(ips: GatewayIps) -> Result<()> {
         let local = scratch();
         let out = scratch();
         request(&local)?;
-        issue(Ipv4Addr::LOCALHOST, &local.join("client.csr"), &out)?;
+        issue(ips, &local.join("client.csr"), &out)?;
         let server = out.join("server");
         let client = out.join("client");
         for dir in [&local, &out, &server, &client] {
@@ -211,10 +236,10 @@ mod tests {
                     PrivatePkcs8KeyDer::from_pem_file(local.join("client.key"))?.into(),
                 )?;
         let connector = TlsConnector::from(Arc::new(config));
-        for ip in [Ipv4Addr::LOCALHOST, Ipv4Addr::new(192, 0, 2, 3)] {
+        for ip in [V4, V6, "192.0.2.3".parse()?, "2001:db8::1".parse()?] {
             let (a, b) = tokio::io::duplex(8192);
             let result = tokio::try_join!(connector.connect(ip.into(), a), acceptor.accept(b));
-            if ip == Ipv4Addr::LOCALHOST {
+            if ip == ips.primary || Some(ip) == ips.alternate {
                 result?;
             } else {
                 assert!(result.is_err());
@@ -222,6 +247,46 @@ mod tests {
         }
         fs::remove_dir_all(local)?;
         fs::remove_dir_all(out)?;
+        Ok(())
+    }
+
+    #[test]
+    fn validates_every_client_ca_and_reports_the_first_expiry() -> Result<()> {
+        let local = scratch();
+        request(&local)?;
+        let out = local.join("issued");
+        issue(LEGACY, &local.join("client.csr"), &out)?;
+        let server = out.join("server");
+        let path = server.join("client-ca.crt");
+        let original = fs::read_to_string(&path)?;
+        let mut ca = subject("Fastway client CA");
+        ca.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+        ca.not_after = OffsetDateTime::now_utc() + Duration::hours(1);
+        let short = ca.self_signed(&KeyPair::generate()?)?.pem();
+        let validate = || crate::validate(&server, crate::cli::Mode::Primary);
+
+        for bundle in [
+            format!("{original}\n{short}"),
+            format!("{short}\n{original}"),
+        ] {
+            fs::write(&path, bundle)?;
+            let remaining = validate()?.client_ca_seconds;
+            assert!((3500..=3601).contains(&remaining));
+        }
+
+        ca.not_after = OffsetDateTime::now_utc() - Duration::hours(1);
+        let expired = ca.self_signed(&KeyPair::generate()?)?.pem();
+        for invalid in [
+            String::new(),
+            format!(
+                "{original}\n-----BEGIN CERTIFICATE-----\ninvalid!\n-----END CERTIFICATE-----\n"
+            ),
+            format!("{original}\n{expired}"),
+        ] {
+            fs::write(&path, invalid)?;
+            assert!(validate().is_err());
+        }
+        fs::remove_dir_all(local)?;
         Ok(())
     }
 
@@ -239,7 +304,7 @@ mod tests {
             .serialize_request(&KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?)?
             .pem()?;
         File::create_new(&local)?.write_all(csr.as_bytes())?;
-        issue(Ipv4Addr::LOCALHOST, &local, &out)?;
+        issue(LEGACY, &local, &out)?;
         let der = CertificateDer::from_pem_file(out.join("client/client.crt"))?;
         let (_, cert) = x509_parser::parse_x509_certificate(&der).unwrap();
         assert_eq!(cert.subject().to_string(), "CN=fastway-client");
@@ -261,13 +326,13 @@ mod tests {
         let csr = local.join("client.csr");
         let original = fs::read(&csr)?;
         assert!(request(&local).is_err());
-        assert!(issue(Ipv4Addr::LOCALHOST, &csr, &local).is_err());
+        assert!(issue(LEGACY, &csr, &local).is_err());
         assert_eq!(fs::read(&csr)?, original);
         let alias = local.join("alias");
         symlink(&csr, &alias)?;
         let out = local.join("issued");
         assert!(request(&alias).is_err());
-        assert!(issue(Ipv4Addr::LOCALHOST, &alias, &out).is_err());
+        assert!(issue(LEGACY, &alias, &out).is_err());
         assert!(alias.is_symlink());
         let other = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384)?;
         let p384 = CertificateParams::default()
@@ -284,7 +349,7 @@ mod tests {
         changed[index] = if changed[index] == b'A' { b'B' } else { b'A' };
         for invalid in [changed, p384.into_bytes(), oversized] {
             fs::write(&csr, invalid)?;
-            assert!(issue(Ipv4Addr::LOCALHOST, &csr, &out).is_err());
+            assert!(issue(LEGACY, &csr, &out).is_err());
             assert!(!out.exists());
         }
         fs::remove_dir_all(local)?;

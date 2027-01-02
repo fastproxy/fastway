@@ -1,16 +1,15 @@
+import Observation
 import DesignSystem
 import Domain
+import FastwayRules
 public import Session
 public import SwiftUI
 
 @Observable
 final class RuleSelection {
-    private(set) var hasSelection = false
-    var ids: Set<RoutingRule.ID> = [] {
-        didSet {
-            if oldValue.isEmpty != ids.isEmpty { hasSelection = !ids.isEmpty }
-        }
-    }
+    var ids: Set<RoutingRule.ID> = []
+    var hasSelection: Bool { !ids.isEmpty }
+    @ObservationIgnored weak var rawText: NSTextView?
 
     func position(in results: RuleResults) -> Int? {
         guard ids.count == 1, let id = ids.first else { return nil }
@@ -23,7 +22,7 @@ public struct RulesPage: View {
     @Bindable private var display: RulesDisplay
     @Binding private var isSearching: Bool
     @State private var didCopy = false
-    @FocusState private var isSearchFocused: Bool
+    @State private var showsRawText = false
 
     private var selection: RuleSelection { display.selection }
     private var query: RuleQuery { display.query }
@@ -53,6 +52,9 @@ public struct RulesPage: View {
         VStack(spacing: 0) {
             if rows.isEmpty {
                 emptyState.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if showsRawText, let current {
+                RawRules(snapshot: current, selection: selection)
+                    .padding(.horizontal, Theme.Spacing.page)
             } else {
                 RuleStrip(results: results, selection: selection,
                           caption: query.isFiltering ? tr("of \(index.rules.count.formatted())") : tr("Rules"))
@@ -61,18 +63,16 @@ public struct RulesPage: View {
         }
         .navigationTitle(tr("Rules"))
         .navigationSubtitle(subtitle)
-        .toolbar { toolbar }
-        .searchable(text: $display.query.text, placement: .toolbar, prompt: tr("Rule text"))
-        .searchFocused($isSearchFocused)
-        .task(id: isSearching) {
-            guard isSearching else { return }
-            isSearchFocused = true
-            isSearching = false
+        .toolbar {
+            filters
+            ToolbarSpacer(.fixed)
+            copyAction
         }
+        .pageSearch(text: $display.query.text, isSearching: $isSearching, prompt: tr("Rule text"))
         .task(id: request) { await update() }
         .task(id: didCopy) {
             guard didCopy else { return }
-            try? await Task.sleep(for: .seconds(1.6))
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
             didCopy = false
         }
     }
@@ -84,17 +84,17 @@ public struct RulesPage: View {
     }
 
     private func table(_ rows: [RoutingRule]) -> some View {
-        @Bindable var selected = selection
+        let ids = Binding(get: { selection.ids }, set: { selection.ids = $0 })
         return DataList(rows, columns: [
             DataColumn(tr("Order"), width: 46, alignment: .trailing), DataColumn(tr("Type"), width: 132),
             DataColumn(tr("Condition")), DataColumn(tr("Policy"), width: 140)
-        ], selection: .multiple($selected.ids)) { rule in
-            Text(rule.number.formatted(.number.grouping(.never))).monospacedDigit().foregroundStyle(Theme.Text.tertiary)
-            Text(rule.kind).font(.callout.monospaced()).foregroundStyle(Theme.Text.secondary).lineLimit(1)
+        ], selection: .multiple(ids)) { rule in
+            Text(String(rule.number)).font(.body.monospacedDigit()).foregroundColor(Theme.Text.tertiary)
+            Text(rule.kind).font(.system(.callout, design: .monospaced)).foregroundColor(Theme.Text.secondary).lineLimit(1)
             HStack(spacing: 6) {
                 Text(rule.isFinal ? tr("All other requests") : rule.condition)
                     .fontWeight(.medium)
-                    .foregroundStyle(Theme.Text.primary)
+                    .foregroundColor(Theme.Text.primary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .help(rule.raw)
@@ -102,7 +102,7 @@ public struct RulesPage: View {
                     Label(tr("Matches without resolving the domain"), systemImage: "network.slash")
                         .labelStyle(.iconOnly)
                         .font(.callout)
-                        .foregroundStyle(Theme.Text.tertiary)
+                        .foregroundColor(Theme.Text.tertiary)
                         .help(tr("Matches without resolving the domain"))
                 }
             }
@@ -113,7 +113,7 @@ public struct RulesPage: View {
         .menu { rules in [DataAction(tr("Copy")) { copy(Set(rules.map(\.id))) }] }
     }
 
-    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+    @ToolbarContentBuilder private var filters: some ToolbarContent {
         ToolbarItemGroup {
             Picker(tr("Type"), selection: $display.query.kind) {
                 Text(tr("All Types")).tag(String?.none)
@@ -130,9 +130,17 @@ public struct RulesPage: View {
             .help(tr("Policy"))
             .disabled(index.targets.isEmpty)
         }
-        ToolbarSpacer(.fixed)
-        ToolbarItem {
-            RuleCopyButton(selection: selection, didCopy: didCopy, copy: copy).disabled(rows.isEmpty)
+    }
+
+    private var copyAction: some ToolbarContent {
+        ToolbarItemGroup {
+            Button { showsRawText.toggle() } label: {
+                Label(showsRawText ? tr("Show List") : tr("Show Raw Rules"),
+                      systemImage: showsRawText ? "list.bullet" : "text.alignleft")
+            }
+            .help(showsRawText ? tr("Show List") : tr("Show Raw Rules"))
+            RuleCopyButton(selection: selection, showsRawText: showsRawText, didCopy: didCopy, copy: copy)
+                .disabled(rows.isEmpty)
         }
     }
 
@@ -173,7 +181,7 @@ public struct RulesPage: View {
         let requested = request
         guard current?.query != requested else { return }
         if current == nil { selection.ids.removeAll() }
-        let source = await display.load(session.rules, version: requested.version)
+        guard let source = try? await display.load(session.rules, version: requested.version) else { return }
         guard !Task.isCancelled, requested == request else { return }
         let valid = requested.validated(in: source.index)
         if valid != requested {
@@ -181,30 +189,39 @@ public struct RulesPage: View {
             return
         }
         if requested.hasText, source.index.rules.count > 2_000 {
-            try? await Task.sleep(for: .milliseconds(120))
-            guard !Task.isCancelled, requested == request else { return }
+            // Coalesce keystrokes before a broad match can reload the table on the main thread.
+            do { try await Task.sleep(nanoseconds: 32_000_000) } catch { return }
+            guard requested == request else { return }
         }
-        let next = requested.isFiltering ? await source.filtered(by: requested) : source
-        guard !Task.isCancelled, requested == request, display.shown !== next else { return }
+        let next = requested.isFiltering ? try? await source.filtered(by: requested) : source
+        guard let next, !Task.isCancelled, requested == request, display.shown !== next else { return }
         display.shown = next
         if !selection.ids.isEmpty { selection.ids.removeAll() }
     }
 
     private func copy(_ ids: Set<RoutingRule.ID>) {
-        Pasteboard.copy(results.text(for: ids))
+        if showsRawText, let text = selection.rawText, text.selectedRange().length > 0 {
+            text.copy(nil)
+        } else {
+            Pasteboard.copy(results.text(for: showsRawText ? [] : ids))
+        }
         didCopy = true
     }
 }
 
 private struct RuleCopyButton: View {
     let selection: RuleSelection
+    let showsRawText: Bool
     let didCopy: Bool
     let copy: (Set<RoutingRule.ID>) -> Void
 
     var body: some View {
-        Button(tr("Copy"), systemImage: didCopy ? "checkmark" : "doc.on.doc") { copy(selection.ids) }
-            .contentTransition(.symbolEffect(.replace))
-            .help(selection.hasSelection ? tr("Copy selected rules") : tr("Copy all filtered rules"))
+        let button = Button { copy(selection.ids) } label: {
+            Label(tr("Copy"), systemImage: didCopy ? "checkmark" : "doc.on.doc")
+        }
+        .help(showsRawText ? tr("Copy selected text or all filtered rules")
+            : selection.hasSelection ? tr("Copy selected rules") : tr("Copy all filtered rules"))
+        button.contentTransition(.symbolEffect(.replace))
     }
 }
 
@@ -213,7 +230,7 @@ private struct RuleTarget: View {
 
     var body: some View {
         SlashKey(rule.target, color: rule.outcome.color)
-            .foregroundStyle(rule.outcome == .reject ? Theme.Status.error : Theme.Text.primary)
+            .foregroundColor(rule.outcome == .reject ? Theme.Status.error : Theme.Text.primary)
             .help(rule.target)
     }
 }

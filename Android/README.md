@@ -5,10 +5,12 @@
 | 使用场景 · Use case | 选项 · Mode | 限制 · Limit |
 | --- | --- | --- |
 | 订阅与本地规则 · Providers and local rules | [配置模式](#从订阅开始) · [Profile](#connect-a-subscription) | 可用 UDP 取决于规则与出口 · UDP depends on the route |
-| 自建网关 · Self-hosted server | [手机配对](#私人网关) · [Pairing](#private-gateway) | 公网 IPv4 TCP 80/443 · Public IPv4 web traffic |
+| 自建网关 · Self-hosted server | [手机配对](#私人网关) · [Pairing](#private-gateway) | 公网 IPv4 和 IPv6 TCP 80/443 · Public IPv4 and IPv6 web traffic |
 | 验证安装包 · Check a build | [构建](#build) · [Tests](#verify) | Android 13+, `arm64-v8a` |
 
 ## 安卓客户端
+
+[配对私人网关](#私人网关)时，先确认服务器证书覆盖填写的每个 IP，再分别测试入口和目标。仅使用订阅的用户可直接[从订阅开始](#从订阅开始)。
 
 支持 Android 13 及以上的 ARM64 手机。原生 Android 界面通过 JNI 在应用内运行 [Fastway Rust Core](../Core/src/mobile.rs)，使用系统 VPN 接收数据包。**只用订阅时，无需服务器、证书或电脑端代理。**
 
@@ -64,12 +66,14 @@
 ### 私人网关
 
 1. 打开 **私人 → 配对私人网关 → 导出证书请求**。只把 `client.csr` 交给可信管理员。私钥留在手机上。再次导出沿用同一密钥，清除应用数据或卸载后需要重新配对。
-2. 管理员按[首次部署](../deploy/private-proxy.md#首次部署)配置新监听器，用手机的 CSR 替代第 2 步，按实际连接的网关 IPv4 签发。保留其他设备的凭据。通过可信渠道取回 `pair/client/client.crt` 和 `pair/client/server-ca.crt`。
-3. 填写网关 IPv4 和 HTTPS 端口，选两份 PEM 证书，点 **验证并保存**。连接时验证服务器证书链和 IP。默认 TLS 1.3 双向认证，优先 HTTP/2，可协商 HTTP/1.1。在 **私人** 切换协议或比较性能，按实际监听器填写可选端口。协议测速每项经网关访问 `speed.cloudflare.com`，约 1.25 MiB，SOCKS4 测速使用本机 DNS。
+2. 管理员按[首次部署](../deploy/private-proxy.md#首次部署)配置新监听器，用手机的 CSR 替代第 2 步，按实际连接的网关 IP 签发。双栈入口需用 `--alternate-ip` 将另一个地址也写入服务器证书。保留其他设备的凭据。通过可信渠道取回 `pair/client/client.crt` 和 `pair/client/server-ca.crt`。
+3. 填写网关 IP 和 HTTPS 端口。可以填写单个 IPv4 或 IPv6，也可以用英文逗号隔开两个地址，例如 `192.0.2.10,2001:db8::10`。先尝试第一个地址，不加方括号。已有配对可以继续使用。新配对时选择两份 PEM 证书，点 **验证并保存**。连接时验证服务器证书链和 IP。默认 TLS 1.3 双向认证，优先 HTTP/2，可协商 HTTP/1.1。在 **私人** 切换协议或比较性能，按实际监听器填写可选端口。协议测速每项经网关访问 `speed.cloudflare.com`，约 1.25 MiB，SOCKS4 测速使用本机 DNS。
 
-一次运行一份可含多个订阅的配置，也可断开后切换到单独配对的一个私人网关。网关可见目标并负责解析域名，只转发公网 IPv4 的 TCP 80 和 443。SOCKS4 只接受 IPv4 地址。其他端口、应用 UDP、局域网及 IPv6 在私人模式下被阻止。Android 暂不提供公司 OpenConnect、本地 WireGuard 配对、桌面系统代理或始终开启 VPN。
+一次运行一份可含多个订阅的配置，也可断开后切换到单独配对的一个私人网关。网关可见目标并负责解析域名，只转发公网 IPv4 和 IPv6 的 TCP 80 和 443。SOCKS4 只接受 IPv4 地址。其他端口、应用 UDP、局域网和保留地址在私人模式下被阻止。Android 暂不提供公司 OpenConnect、本地 WireGuard 配对、桌面系统代理或始终开启 VPN。
 
 ## Android client
+
+For a [paired gateway](#private-gateway), check that the server certificate covers every IP you enter. Verify the entry address and the destination separately. Subscription users can [connect without pairing](#connect-a-subscription).
 
 Fastway runs on ARM64 phones with Android 13 or later. Its native Android Views call the same [Rust core](../Core/src/mobile.rs) as the desktop client through JNI. Android's VPN service supplies the packets. A subscription works without a private gateway, desktop app or device certificate. The UI is in Simplified Chinese.
 
@@ -125,10 +129,10 @@ The core recognizes Clash/Stash, Surge/Surfboard, Quantumult X and plain or Base
 ### Private gateway
 
 1. Choose **私人 → 配对私人网关 → 导出证书请求**. Send only `client.csr` to the trusted gateway operator. The key stays on the device. Exporting again reuses it. Clearing app data or uninstalling requires pairing again.
-2. Follow [first deployment](../deploy/private-proxy.en.md#first-deployment) for a new listener. Substitute the phone's CSR for step 2 and issue for the gateway IPv4 address the phone will use. Keep other devices' credentials intact. Return `pair/client/client.crt` and `pair/client/server-ca.crt` through a trusted channel.
-3. Enter the gateway IPv4 and HTTPS port, select the two PEM files and tap **验证并保存**. Connections verify the server chain and IP. The default uses mutual TLS 1.3 and prefers HTTP/2 with HTTP/1.1 negotiation. Configure optional ports to match the gateway's listeners. Under **私人** you can select or compare protocols. Each confirmed test transfers about 1.25 MiB via the gateway to `speed.cloudflare.com`. SOCKS4 tests use local DNS.
+2. Follow [first deployment](../deploy/private-proxy.en.md#first-deployment) for a new listener. Substitute the phone's CSR for step 2 and issue for the IP the phone will use. For dual stack, add the other address to the gateway certificate with `--alternate-ip`. Keep other devices' credentials intact. Return `pair/client/client.crt` and `pair/client/server-ca.crt` through a trusted channel.
+3. Enter the gateway IP and HTTPS port. Use one IPv4 or IPv6 address, or enter both separated by a comma, for example `192.0.2.10,2001:db8::10`. Fastway tries the first address first. Omit brackets. Existing pairings need no changes. Select the two PEM files and tap **验证并保存**. Connections verify the server chain and IP. The default uses mutual TLS 1.3 and prefers HTTP/2 with HTTP/1.1 negotiation. Configure optional ports to match the gateway's listeners. Under **私人** you can select or compare protocols. Each confirmed test transfers about 1.25 MiB via the gateway to `speed.cloudflare.com`. SOCKS4 tests use local DNS.
 
-Disconnect to switch between a subscription or local profile and one separately paired gateway. The gateway sees the destination, resolves names and forwards TCP to public IPv4 destinations on ports 80 and 443. SOCKS4 accepts IPv4 literals only. Private mode blocks other ports, app UDP, LAN and IPv6. Android does not currently offer OpenConnect for company VPNs, local WireGuard pairing, desktop system proxy listeners or always-on VPN.
+Disconnect to switch between a subscription or local profile and one separately paired gateway. The gateway sees the destination, resolves names and forwards TCP to public IPv4 and IPv6 destinations on ports 80 and 443. SOCKS4 accepts IPv4 literals only. Private mode blocks other ports, app UDP, LAN and reserved addresses. Android does not currently offer OpenConnect for company VPNs, local WireGuard pairing, desktop system proxy listeners or always-on VPN.
 
 ## Build
 
@@ -190,7 +194,7 @@ python3 -B Tests/Android/check_apk.py "$apk"
 
 ### Verify forwarding · 核对实际转发
 
-先在主机运行格式、静态检查与单元测试。模拟器脚本会更改 VPN 授权、操作系统对话框并卸载测试应用。请使用一次性空白模拟器，不要连接个人设备。CI 的编译与对齐检查不包含这些交互测试。
+先在主机运行格式、静态检查与单元测试。模拟器脚本会更改 VPN 授权、操作系统对话框并卸载测试应用。请使用一次性空白模拟器，不要连接个人设备。本地构建和对齐检查不包含这些交互测试。
 
 Run host tests on macOS. The packet tests use a simulated TUN and loopback peers.
 
@@ -204,6 +208,10 @@ done
 (cd Android && ./gradlew :app:lintDebug :app:assembleDebug :app:assembleRelease)
 ```
 
+Run `bash Tests/Android/traffic_history.sh` with JDK 17 to verify that sample gaps clear the chart but retain cumulative bytes. It also checks a paused snapshot, counter resets and the five-minute window.
+
+用 JDK 17 运行 `bash Tests/Android/traffic_history.sh`，验证采样中断后清空图表并保留累计字节数，同时检查暂停快照、计数器重置和五分钟窗口。
+
 Use a disposable, unlocked English AOSP ARM64 phone emulator with an empty Downloads folder, no third-party apps and no VPN. Replace `emulator-5554` with its serial. These scripts approve system dialogs, route emulator traffic to synthetic loopback peers and remove the test app on exit. Never run them on a personal device. Use a Python build with TLS 1.3.
 
 ```sh
@@ -214,13 +222,25 @@ python3 -m pip install 'h2==4.3.0'
 apk=Android/app/build/outputs/apk/debug/app-debug.apk
 python3 -B Tests/Android/app_routing.py --serial emulator-5554 --apk "$apk"
 python3 -B Tests/Android/subscription.py --serial emulator-5554 --apk "$apk"
-python3 -B Tests/Android/import_profile.py --serial emulator-5554 --apk "$apk"
+python3 -B Tests/Android/import_profile.py --serial emulator-5554 --apk "$apk" --check-assets
 python3 -B Tests/Android/private.py --serial emulator-5554 --apk "$apk"
 ```
 
-The app picker test types a search in stages, checks selection across filters and empty results, and verifies saving and cancelling. The subscription test checks the automatic direct routing notice and verifies that a lookalike WeChat domain still reaches the selected node. The simulated peer must see a cancelled connection close within three seconds. The test checks the saved node with the screen off and live notification rates after wake. It also covers quota, rejected refresh, SOCKS5 UDP, and interface cleanup.
+The app picker test checks focus, selection across searches, saving and cancelling. It uses the JDK and Android build tools to sign a temporary launcher with no permissions. Removing that launcher verifies that the picker keeps the missing selection, explains how to find it and blocks saving until it is removed. The subscription test checks the automatic direct routing notice and verifies that a lookalike WeChat domain still reaches the selected node. The simulated peer must see a cancelled connection close within three seconds. The test checks the saved node with the screen off and live notification rates after wake. It also covers quota, rejected refresh, SOCKS5 UDP, and interface cleanup.
 
 应用分流测试会分段输入关键词，检查筛选、无结果、清除搜索和保存后的勾选状态，以及取消修改的行为。订阅测试核对自动直连提示，确认相似域名仍走已选节点。取消下载后，模拟对端应在三秒内观察到连接结束。测试还会确认熄屏时仍经过已记住的节点、亮屏后通知恢复实时速率。
+
+On an AOSP emulator that supports `cmd statusbar click-tile`, add `--check-tile` to `subscription.py` to start and stop the VPN from Quick Settings after changing the selected apps. The test checks the selection in Overview and Settings and removes the temporary tile on exit.
+
+在支持 `cmd statusbar click-tile` 的 AOSP 模拟器上，给 `subscription.py` 加上 `--check-tile`，即可在更改应用选择后从快捷设置连接和断开 VPN。测试会核对概览与设置中的应用范围，退出时移除临时添加的磁贴。
+
+With the debug APK, `--check-assets` verifies that the empty welcome screen leaves the rule files uninstalled and that the first preview installs both files with their packaged hashes. Omit this flag for a locally signed release.
+
+调试包可使用 `--check-assets` 验证首次打开欢迎页时不安装规则文件，首次预览时安装两个文件并核对包内哈希。使用本地签名的发布包时请去掉此选项。
+
+With OpenSSL 3.5, add `--check-expiry` to the `private.py` command to let a temporary gateway certificate expire during a session. The test checks that the VPN interface stays up, a new request fails and the gateway receives no new connection. It then disconnects and checks that the interface is gone. Set `OPENSSL` to the executable path if needed.
+
+使用 OpenSSL 3.5 时，可在 `private.py` 命令后加 `--check-expiry`，让临时网关证书在连接期间过期。测试会检查 VPN 接口仍在、新请求失败、网关未收到新连接，以及手动断开后接口已移除。可用 `OPENSSL` 指定可执行文件路径。
 
 The import test covers offline preview, rejected edits, health probes and identically named nodes from two providers. The private checks issue a temporary certificate from the emulator's CSR and verify HTTP/2 and manual HTTP/1.1 payloads over mutual TLS. Discard the AVD after testing.
 

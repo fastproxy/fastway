@@ -3,6 +3,25 @@ import Testing
 @testable import FastwayCore
 
 struct TunnelServiceTests {
+    @Test func physicalNetworkTracksBothFamiliesAndIPv6OnlyUplinks() {
+        var state: [String: [String: Any]] = [
+            "State:/Network/Global/IPv6": ["PrimaryInterface": "en1", "PrimaryService": "six"],
+            "State:/Network/Interface/en1/IPv6": ["Addresses": ["2001:db8::2", "2001:db8::1"]]
+        ]
+        let six = PhysicalNetwork.identity { state[$0] }
+        #expect(six != nil)
+        #expect(PhysicalNetwork.primary { state[$0] }?["PrimaryInterface"] as? String == "en1")
+        state["State:/Network/Interface/en1/IPv6"] = ["Addresses": ["2001:db8::1", "2001:db8::2"]]
+        #expect(PhysicalNetwork.identity { state[$0] } == six)
+        state["State:/Network/Global/IPv4"] = ["PrimaryInterface": "en0", "PrimaryService": "four"]
+        state["State:/Network/Interface/en0/IPv4"] = ["Addresses": ["192.0.2.1"]]
+        #expect(PhysicalNetwork.primary { state[$0] }?["PrimaryInterface"] as? String == "en0")
+        let both = PhysicalNetwork.identity { state[$0] }
+        #expect(both != six)
+        state["State:/Network/Global/IPv6"] = nil
+        #expect(PhysicalNetwork.identity { state[$0] } != both)
+    }
+
     private func withHelper(_ script: String, _ test: (URL, URL) async throws -> Void) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

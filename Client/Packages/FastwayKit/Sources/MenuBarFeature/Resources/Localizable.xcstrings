@@ -33,6 +33,22 @@
         }
       }
     },
+    "Cancel Import": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消导入"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消匯入"
+          }
+        }
+      }
+    },
     "Choose Automatically": {
       "localizations": {
         "zh-Hans": {
@@ -97,6 +113,22 @@
         }
       }
     },
+    "Edit Subscription…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑订阅…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "編輯訂閱…"
+          }
+        }
+      }
+    },
     "Groups": {
       "localizations": {
         "zh-Hans": {
@@ -125,6 +157,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "匯入設定檔…"
+          }
+        }
+      }
+    },
+    "Manage Subscriptions…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理订阅…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理訂閱…"
+          }
+        }
+      }
+    },
+    "More Nodes": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更多节点"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更多節點"
           }
         }
       }
@@ -225,6 +289,38 @@
         }
       }
     },
+    "Show Download Speed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示下载速率"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "顯示下載速率"
+          }
+        }
+      }
+    },
+    "Standby connections: %lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备用线路上有 %lld 个连接"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "備用線路上有 %lld 個連線"
+          }
+        }
+      }
+    },
     "Stop Testing": {
       "localizations": {
         "zh-Hans": {
@@ -237,6 +333,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "停止測試"
+          }
+        }
+      }
+    },
+    "TUN History": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TUN 事件记录"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TUN 事件記錄"
           }
         }
       }

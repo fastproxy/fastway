@@ -1,5 +1,6 @@
 import AppIntents
 import AppKit
+import CompanyVPNFeature
 import Domain
 import Engine
 import MenuBarFeature
@@ -13,7 +14,7 @@ import TrafficFeature
 import Updates
 
 enum MainPage: String, CaseIterable {
-    case overview, traffic, nodes, rules, privateServer
+    case overview, traffic, nodes, rules, privateServer, companyVPN
 
     var title: String {
         switch self {
@@ -22,6 +23,7 @@ enum MainPage: String, CaseIterable {
         case .nodes: String(localized: "Nodes")
         case .rules: String(localized: "Rules")
         case .privateServer: String(localized: "Private Server")
+        case .companyVPN: String(localized: "Company VPN")
         }
     }
 
@@ -32,6 +34,7 @@ enum MainPage: String, CaseIterable {
         case .nodes: "point.3.connected.trianglepath.dotted"
         case .rules: "arrow.triangle.branch"
         case .privateServer: "lock.shield"
+        case .companyVPN: "building.2"
         }
     }
 
@@ -42,6 +45,7 @@ enum MainPage: String, CaseIterable {
         case .nodes: "3"
         case .rules: "4"
         case .privateServer: "5"
+        case .companyVPN: "6"
         }
     }
 }
@@ -73,6 +77,7 @@ final class AppModel {
     init() throws {
         let engine = try Self.makeEngine()
         isIsolated = !engine.supportsTransportChanges
+        if !isIsolated { Self.migratePreferences() }
         session = SessionStore(engine: engine)
         preferences = Preferences()
         updates = UpdateStore(
@@ -87,8 +92,17 @@ final class AppModel {
     func start() {
         statusItem = StatusItemController(session: session, preferences: preferences, updates: updates, actions: MenuBarActions(
             openMain: { [weak self] in self?.showMain() },
+            pages: MainPage.allCases.map { page in
+                MenuBarPage(title: page.title, symbol: page.symbol, isCompanyVPN: page == .companyVPN) { [weak self] in
+                    self?.showMain(page)
+                }
+            },
+            companyTitle: { [session] in
+                session.companyVPNSettings != nil || session.companyVPNActive ? session.companyVPNStatus.displayTitle : nil
+            },
             openNodes: { [weak self] in self?.showNodes(group: $0) },
             openSettings: { [weak self] in self?.showSettings() },
+            openSubscriptions: { [weak self] in self?.showSettings(.subscription) },
             addSubscription: { [weak self] in self?.addSubscription() },
             importProfile: { [weak self] in self?.importProfile() },
             showUpdate: { [weak self] in self?.showSettings(.advanced) }
@@ -100,18 +114,15 @@ final class AppModel {
         session.onAuthorizationRequired = { [weak self] in self?.showMain() }
         observeAppearance()
         presence.start()
-        if !isIsolated {
-            automation.start()
-            updates.start()
-        }
-        Task { await session.start() }
+        automation.start(isolated: isIsolated)
+        if !isIsolated { updates.start() }
     }
 
     func showMain(_ page: MainPage? = nil) {
-        if let page { self.page = page }
-        if let key = NSApp.keyWindow, key.identifier?.rawValue == SceneID.main { return }
+        if let page, self.page != page { self.page = page }
         presence.prepareForWindow()
         NSApp.activate()
+        if let key = NSApp.keyWindow, key.identifier?.rawValue == SceneID.main, key.isVisible, !key.isMiniaturized { return }
         openWindow?(id: SceneID.main)
     }
 
@@ -145,12 +156,15 @@ final class AppModel {
         presence.retire()
     }
 
-    var canEditSubscription: Bool { session.canEditProfile && !session.usesStandbyProfile }
+    var subscriptionCommand: SubscriptionCommand? { SubscriptionCommand(session: session) }
 
     func addSubscription() {
-        guard canEditSubscription else { return }
+        guard let command = subscriptionCommand else { return }
         showMain()
-        editor = SubscriptionEditor(subscription: session.onlySubscription, minutes: session.defaultRefreshMinutes)
+        switch command {
+        case .add: editor = SubscriptionEditor(minutes: session.defaultRefreshMinutes)
+        case .edit: editor = SubscriptionEditor(subscription: session.onlySubscription, minutes: session.defaultRefreshMinutes)
+        }
     }
 
     func importProfile() {
@@ -169,7 +183,7 @@ final class AppModel {
     var showsConnectionPlaceholder: Bool {
         guard !session.phase.isOnline else { return false }
         switch page {
-        case .overview: return false
+        case .overview, .companyVPN: return false
         case .nodes: return latencyGroup == nil
         case .traffic, .rules, .privateServer: return true
         }
@@ -218,11 +232,27 @@ final class AppModel {
         }
     }
 
+    private static func migratePreferences() {
+        guard Bundle.main.bundleIdentifier == "com.aiomni.fastway" else { return }
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: "showsMenuBarRate") == nil, let speed = defaults.object(forKey: "showMenuSpeed") as? Bool {
+            defaults.set(speed, forKey: "showsMenuBarRate")
+        }
+        guard let preview = defaults.persistentDomain(forName: "com.aiomni.fastway.client") else { return }
+        let keys = [
+            "appearance", "runMode", "showsMenuBarItem", "showsMenuBarRate", "notifiesOnDisconnect", "checksForUpdates",
+            "nodes.showsInspector", "Fastway.UseTUN", "Fastway.AutomaticallyRecoverTUN"
+        ]
+        for key in keys where defaults.object(forKey: key) == nil {
+            if let value = preview[key] { defaults.set(value, forKey: key) }
+        }
+    }
+
     private static func makeEngine() throws -> EngineAdapter {
         let environment = ProcessInfo.processInfo.environment
         #if DEBUG
         if let path = environment["FASTWAY_ISOLATED_DIRECTORY"], path.hasPrefix("/") {
-            return EngineAdapter(isolatedDirectory: URL(filePath: path, directoryHint: .isDirectory))
+            return EngineAdapter(isolatedDirectory: URL(fileURLWithPath: path, isDirectory: true))
         }
         #endif
         guard environment["FASTWAY_FIXTURE"] == nil, environment["FASTWAY_ISOLATED_DIRECTORY"] == nil else {

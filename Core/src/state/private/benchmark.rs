@@ -58,7 +58,7 @@ async fn destination(state: &State, transport: Transport) -> Result<Destination>
             SocketAddr::V4(v4)
                 if v4.port() == 443 && super::super::standby::public_ipv4(*v4.ip()) =>
             {
-                Destination::new(&v4.ip().to_string(), 443).ok()
+                Destination::from_ip(address.ip(), 443).ok()
             }
             _ => None,
         })

@@ -6,7 +6,6 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputType;
-import android.text.method.DigitsKeyListener;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
@@ -83,7 +82,7 @@ public final class PairingActivity extends Activity {
             Stage stage = new Stage(host);
             page = column();
             int pad = dp(20);
-            page.setPadding(pad, pad, pad, pad);
+            page.setPadding(pad, dp(4), pad, pad);
             stage.addView(scroll(page));
             setContentView(stage);
             LinearLayout top = row();
@@ -96,9 +95,11 @@ public final class PairingActivity extends Activity {
             add(identity, button("导出证书请求", false, v -> choose(CSR)), 12);
 
             LinearLayout gateway = tile("2   网关地址");
-            ip = input(draft.address(), "服务器 IPv4 地址", 15);
-            ip.setKeyListener(DigitsKeyListener.getInstance("0123456789."));
+            ip = input(draft.address(), "服务器 IPv4 或 IPv6 地址", 80);
+            ip.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI
+                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
             add(gateway, ip, 6);
+            add(gateway, label("双栈可填写两个 IP，用英文逗号隔开。两个地址都须在网关证书中。", 13), 4);
             port = listener(gateway, "HTTPS 主端口", draft.port(), "443");
             extra = column();
             extra.setVisibility(draft.expanded() ? View.VISIBLE : View.GONE);
@@ -115,16 +116,17 @@ public final class PairingActivity extends Activity {
             add(gateway, extra, 0);
 
             LinearLayout certificates = tile("3   公开证书");
-            add(certificates, label("只导入来自可信管理员的 PEM 证书。请勿选择私钥。", 14), 8);
+            add(certificates, label("仅导入可信管理员提供的 PEM 证书。请勿选择私钥。", 14), 8);
             clientButton = button("", false, v -> choose(CLIENT));
             caButton = button("", false, v -> choose(CA));
             add(certificates, clientButton, 12);
             add(certificates, caButton, 8);
             certLabels();
-            add(page, identity, 16);
-            add(page, gateway, 16);
-            add(page, certificates, 16);
+            add(page, identity, 10);
+            add(page, gateway, 12);
+            add(page, certificates, 12);
             notice = label("", 14);
+            notice.setVisibility(View.GONE);
             notice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             add(page, notice, 12);
             add(page, button("验证并保存", true, v -> save()), 10);
@@ -195,11 +197,17 @@ public final class PairingActivity extends Activity {
             error("请先选择两份证书。");
             return;
         }
-        String address = value(ip);
-        if (!android.net.InetAddresses.isNumericAddress(address) || address.contains(":")) {
-            error("请输入有效的 IPv4 地址。");
-            return;
+        String[] addresses = value(ip).split(",", -1);
+        for (int i = 0; i < addresses.length; i++) {
+            addresses[i] = addresses[i].trim();
+            if (addresses.length > 2 || !android.net.InetAddresses.isNumericAddress(addresses[i])
+                    || addresses[i].contains("%") || addresses[i].contains("[")
+                    || (i == 1 && addresses[0].contains(":") == addresses[1].contains(":"))) {
+                error("请输入 IPv4 或 IPv6 地址，每种最多一个，地址之间用英文逗号隔开。");
+                return;
+            }
         }
+        String address = String.join(",", addresses);
         Gateway gateway;
         try {
             gateway = new Gateway(address, number(port, true), number(multi, false),
@@ -237,7 +245,7 @@ public final class PairingActivity extends Activity {
                 error("操作失败。请检查文件权限、证书与本机身份。单份证书不能超过 64 KB。");
                 return;
             }
-            notice.setText("");
+            notice.setVisibility(View.GONE);
             switch (result.kind()) {
                 case CLIENT -> client = result.bytes();
                 case CA -> ca = result.bytes();
@@ -254,6 +262,7 @@ public final class PairingActivity extends Activity {
 
     private void error(String text) {
         notice.setTextColor(getColor(R.color.fw_status_error));
+        notice.setVisibility(View.VISIBLE);
         notice.setText(text);
         notice.post(() -> notice.requestRectangleOnScreen(new android.graphics.Rect(0, 0, notice.getWidth(), notice.getHeight())));
     }

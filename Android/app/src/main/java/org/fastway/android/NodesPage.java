@@ -38,13 +38,12 @@ final class NodesPage extends TablePage<Node> {
     private boolean polling;
 
     NodesPage(MainActivity host) {
-        super(host, "名称、协议或传输方式", "全组测试");
+        super(host, Navigation.Screen.NODES, "名称、协议或传输方式", "全组测试");
         automatic.setVisibility(View.GONE);
-        add(header, picker, 0);
+        pair(header, picker, sort, 0);
         add(header, route, 10);
         add(header, automatic, 8);
         add(header, progress, 8);
-        pair(header, sort, button("清空搜索", false, v -> search.setText("")), 8);
         add(header, summary, 10);
     }
 

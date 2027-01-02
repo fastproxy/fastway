@@ -430,7 +430,9 @@ pub(super) async fn run(action: Action, json: bool, plan: Option<Plan>) -> Resul
     let state = State::read().await?;
     let report = match action {
         Action::Status => state.report(&state.workers()?),
-        Action::Profile { ip, .. } => Report::profile(state.managed()?, ip),
+        Action::Profile {
+            ip, alternate_ip, ..
+        } => Report::profile(state.managed()?, super::GatewayIps::new(ip, alternate_ip)?),
         Action::Doctor => doctor(&state).await,
         Action::Verify => {
             let mut report = state.report(&state.verify().await?);

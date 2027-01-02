@@ -305,18 +305,18 @@
         }
       }
     },
-    "Check your company VPN settings in the AppKit client.": {
+    "Review your settings on the Company VPN page.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请在 AppKit 客户端中检查公司 VPN 设置。"
+            "value": "请在公司 VPN 页面检查设置。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "請在 AppKit 用戶端中檢查公司 VPN 設定。"
+            "value": "請在公司 VPN 頁面檢查設定。"
           }
         }
       }
@@ -509,6 +509,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "無法加入 TUN 路由"
+          }
+        }
+      }
+    },
+    "Couldn’t change the subscription. Edit custom groups in YAML.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法修改订阅。请通过 YAML 编辑自定义策略组。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法修改訂閱。請透過 YAML 編輯自訂策略群組。"
           }
         }
       }
@@ -1505,6 +1521,22 @@
         }
       }
     },
+    "Pinned Node Missing": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "固定节点缺失"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到固定節點"
+          }
+        }
+      }
+    },
     "Privacy modes support only manual select groups. Turn off preconnection and automatic reuse.": {
       "localizations": {
         "zh-Hans": {
@@ -1825,6 +1857,22 @@
         }
       }
     },
+    "Routing policy saved": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存选路策略"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已儲存選路策略"
+          }
+        }
+      }
+    },
     "Rule %lld is invalid. Check its type, parameters, and policy.": {
       "localizations": {
         "zh-Hans": {
@@ -2029,6 +2077,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "訂閱已更新"
+          }
+        }
+      }
+    },
+    "Subscription removed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移除订阅"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移除訂閱"
           }
         }
       }
@@ -2785,22 +2849,6 @@
         }
       }
     },
-    "This configuration already has a subscription. Edit it instead.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此配置已有订阅，请改为编辑现有订阅。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此設定檔已有訂閱，請改為編輯現有訂閱。"
-          }
-        }
-      }
-    },
     "This connection can’t switch to TUN": {
       "localizations": {
         "zh-Hans": {
@@ -2829,6 +2877,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "此私人傳輸方式僅支援單一本機節點。請移除訂閱和備用線路。"
+          }
+        }
+      }
+    },
+    "This subscription address is already in use.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该订阅地址已存在。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此訂閱位址已存在。"
           }
         }
       }

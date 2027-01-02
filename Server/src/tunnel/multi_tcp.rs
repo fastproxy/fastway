@@ -1,4 +1,4 @@
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 use anyhow::{Result, bail, ensure};
 use sha2::{Digest, Sha224};
@@ -84,7 +84,7 @@ async fn request(kind: Transport, tls: &mut Client) -> Result<String> {
             expect(tls, user_id).await?;
             expect(tls, [0, 1]).await?;
             let port = tls.read_u16().await?;
-            let host = address(tls, 2).await?;
+            let host = address(tls, Encoding::Vless).await?;
             Ok(format!("{host}:{port}"))
         }
         Transport::Trojan => {
@@ -144,23 +144,33 @@ async fn socks4(reader: &mut (impl AsyncRead + Unpin), kind: Transport) -> Resul
         ensure!(name.len() < 253, "SOCKS4a hostname exceeds limit");
         name.push(byte);
     }
+    ensure!(!name.contains(&b':'), "invalid SOCKS4a hostname");
     Ok(format!("{}:{port}", std::str::from_utf8(&name)?))
 }
 
 async fn socks_address(reader: &mut (impl AsyncRead + Unpin)) -> Result<String> {
-    let host = address(reader, 3).await?;
+    let host = address(reader, Encoding::Socks).await?;
     let port = reader.read_u16().await?;
     Ok(format!("{host}:{port}"))
 }
 
-async fn address(reader: &mut (impl AsyncRead + Unpin), domain: u8) -> Result<String> {
-    match reader.read_u8().await? {
-        1 => Ok(Ipv4Addr::from(reader.read_u32().await?).to_string()),
-        kind if kind == domain => {
+enum Encoding {
+    Socks,
+    Vless,
+}
+
+async fn address(reader: &mut (impl AsyncRead + Unpin), encoding: Encoding) -> Result<String> {
+    match (encoding, reader.read_u8().await?) {
+        (_, 1) => Ok(Ipv4Addr::from(reader.read_u32().await?).to_string()),
+        (Encoding::Vless, 3) | (Encoding::Socks, 4) => {
+            Ok(format!("[{}]", Ipv6Addr::from(reader.read_u128().await?)))
+        }
+        (Encoding::Vless, 2) | (Encoding::Socks, 3) => {
             let size = reader.read_u8().await? as usize;
             ensure!((1..=253).contains(&size), "invalid hostname length");
             let mut name = vec![0; size];
             reader.read_exact(&mut name).await?;
+            ensure!(!name.contains(&b':'), "invalid hostname");
             Ok(String::from_utf8(name)?)
         }
         _ => bail!("unsupported address type"),

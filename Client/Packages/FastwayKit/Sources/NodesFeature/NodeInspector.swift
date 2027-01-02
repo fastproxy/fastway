@@ -7,6 +7,7 @@ struct NodeInspector: View {
     let session: SessionStore
     let group: ProxyGroup?
     let node: ProxyNode?
+    let route: String?
     let testDownload: (ProxyNode) -> Void
 
     var body: some View {
@@ -20,36 +21,40 @@ struct NodeInspector: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if let group, let node {
-                        heading(node)
+                        heading(node).foregroundColor(Theme.Text.primary)
                         if session.phase == .connected { actions(node, in: group) }
-                        facts(node)
+                        facts(node).foregroundColor(Theme.Text.primary)
                     } else if let group, !group.nodes.isEmpty || group.canRestoreAutomatic {
-                        Text(group.canRestoreAutomatic && group.currentNode == nil
-                            ? tr("Pinned Node Missing") : tr("No Selection"))
-                            .foregroundStyle(Theme.Text.secondary)
+                        Text(group.missingPinNotice ?? tr("No Selection"))
+                            .foregroundColor(Theme.Text.secondary)
                     }
                 }
                 .padding(Theme.Spacing.page)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .background {
-            SidebarBackground().ignoresSafeArea()
-        }
+        .background(SidebarBackground().ignoresSafeArea())
     }
 
     private func groupHeader(_ group: ProxyGroup) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text(group.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle).help(group.name)
+                Text(group.name)
+                    .fontWeight(.medium)
+                    .foregroundColor(Theme.Text.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(group.name)
                 Spacer(minLength: 0)
-                Text(group.selectionTitle).foregroundStyle(Theme.Text.secondary).fixedSize()
+                Text(group.selectionTitle).foregroundColor(Theme.Text.secondary).fixedSize()
             }
             .accessibilityElement(children: .combine)
             if let pinned = group.pinned, pinned != node?.name {
                 Label(NodeLabel(pinned).name, systemImage: "pin.fill")
                     .font(.callout)
+                    .foregroundColor(Theme.Text.primary)
                     .lineLimit(1)
+                    .truncationMode(.middle)
                     .help(pinned)
             }
             if session.phase == .connected, group.canRemember, let pinned = group.pinned {
@@ -77,14 +82,15 @@ struct NodeInspector: View {
             Text(node.label.name)
                 .font(.title2)
                 .fontWeight(.medium)
-                .lineLimit(2)
+                .lineLimit(4)
+                .truncationMode(.middle)
                 .textSelection(.enabled)
                 .help([node.name, status].joined(separator: "\n"))
                 .accessibilityValue(status)
             if let value = node.milliseconds {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    DisplayNumber(value.formatted(.number.grouping(.never)), size: value < 1000 ? 56 : 44)
-                    Text(verbatim: "ms").font(.display(16)).foregroundStyle(Theme.Text.secondary)
+                    DisplayNumber(String(value), size: value < 1000 ? 56 : 44)
+                    Text(verbatim: "ms").font(.display(16)).foregroundColor(Theme.Text.secondary)
                 }
                 .padding(.top, 10)
                 LatencyGauge(milliseconds: value, scale: 1.6).padding(.top, 4)
@@ -122,6 +128,10 @@ struct NodeInspector: View {
 
     private func facts(_ node: ProxyNode) -> some View {
         VStack(alignment: .leading, spacing: 10) {
+            if node.kind == "fastway-mtls", let route {
+                FactRow(tr("New Connections"), value: route)
+                Hairline()
+            }
             FactRow(tr("Protocol"), value: node.protocolName)
             Hairline()
             FactRow(tr("Transport"), value: node.transportName)
@@ -136,7 +146,7 @@ struct NodeInspector: View {
             Text(tr("Groups"))
                 .font(.callout)
                 .fontWeight(.medium)
-                .foregroundStyle(Theme.Text.secondary)
+                .foregroundColor(Theme.Text.secondary)
                 .padding(.top, 14)
                 .accessibilityAddTraits(.isHeader)
             ForEach(memberships(node)) { group in
@@ -158,6 +168,6 @@ struct NodeInspector: View {
         let names = session.catalog.groups.filter { $0.current == node.name }.map(\.name)
         guard !names.isEmpty else { return tr("Not in Use") }
         return session.phase.isOnline
-            ? tr("In use by \(names.formatted(.list(type: .and)))") : tr("Last used by \(names.formatted(.list(type: .and)))")
+            ? tr("In use by \(ListFormatter.localizedString(byJoining: names))") : tr("Last used by \(ListFormatter.localizedString(byJoining: names))")
     }
 }

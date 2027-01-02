@@ -2,7 +2,15 @@ use super::*;
 use std::collections::BTreeMap;
 
 pub(super) fn validate_options(node: &Node) -> Result<()> {
-    node.validate_transport_port()?;
+    node.validate_private_options()?;
+    if node.uses_local_identity() {
+        ensure!(
+            node.server
+                .parse()
+                .is_ok_and(crate::private_udp::gateway_ip),
+            "invalid Fastway mTLS endpoint or identity"
+        );
+    }
     let kind = node.kind.as_str();
     // Keep unmodeled TCP routing, authentication and transport settings out of
     // the fast path. Only metadata and optional performance/UDP hints may be ignored.

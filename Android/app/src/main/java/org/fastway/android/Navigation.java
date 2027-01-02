@@ -53,15 +53,17 @@ final class Navigation extends Ui<MainActivity> {
         bar.addView(progress, dp(23), dp(23));
         settings = button("设置", false, v -> host.settings());
         settings.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_settings, 0, 0, 0);
-        settings.setCompoundDrawableTintList(ColorStateList.valueOf(host.getColor(R.color.fw_accent)));
+        settings.setCompoundDrawableTintList(ColorStateList.valueOf(host.getColor(R.color.fw_text_secondary)));
         settings.setCompoundDrawablePadding(dp(5));
-        settings.setBackground(null);
+        settings.setBackground(feedback(12));
+        settings.setTextColor(host.getColor(R.color.fw_text_secondary));
         bar.addView(settings);
         add(stage, bar, 0);
         notice.setVisibility(GONE);
         notice.setPadding(dp(20), dp(6), dp(20), dp(10));
         notice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         notice.setTextColor(host.getColor(R.color.fw_status_processing));
+        notice.setForeground(feedback(8));
         notice.setOnClickListener(v -> message(""));
         add(stage, notice, 0);
         stage.addView(content, new LinearLayout.LayoutParams(MATCH_PARENT, 0, 1));
@@ -74,7 +76,7 @@ final class Navigation extends Ui<MainActivity> {
         nav.setPadding(dp(6), dp(4), dp(6), dp(5));
         for (Screen screen : Screen.values()) {
             if (screen == Screen.SETTINGS) continue;
-            Button action = button(screen.label, false, v -> host.show(screen));
+            Button action = choice(screen.label, true, v -> host.show(screen));
             action.setPadding(dp(2), dp(6), dp(2), dp(4));
             action.setGravity(Gravity.CENTER);
             action.setTextSize(12);
@@ -94,15 +96,7 @@ final class Navigation extends Ui<MainActivity> {
         }
         heading.setText(screen == Screen.PRIVATE ? "私人网关" : screen.label);
         settings.setVisibility(screen == Screen.SETTINGS ? GONE : VISIBLE);
-        for (var entry : tabs.entrySet()) {
-            boolean current = entry.getKey() == screen;
-            int color = host.getColor(current ? R.color.fw_accent : R.color.fw_text_secondary);
-            Button tab = entry.getValue();
-            tab.setSelected(current);
-            tab.setTextColor(color);
-            tab.setCompoundDrawableTintList(ColorStateList.valueOf(color));
-            tab.setBackground(current ? box(R.color.fw_selection, 12) : null);
-        }
+        tabs.forEach((key, button) -> button.setSelected(key == screen));
         content.addView(view, MATCH_PARENT, MATCH_PARENT);
     }
 

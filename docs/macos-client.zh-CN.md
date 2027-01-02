@@ -1,22 +1,22 @@
 # macOS 客户端技术方案
 
-`Client/` 是 SwiftUI 预览版，阶段 1 至 3 已实现。真实系统代理、TUN、系统触发的快捷指令、控制中心和专注模式仍需验证。两个 Mac 客户端共享本机配置。Android 使用独立的应用目录和设备身份。两端的隧道数据包处理共用 [Tunnel](../Tunnel/src/lib.rs)，可用[本地回归用例](benchmarks.zh-CN.md#tun-数据包转发)核对收发逻辑。界面和权限要按平台单独验证。
+`Client/` 是 Fastway 的 macOS 桌面端。SwiftUI 应用沿用原配置目录，真实系统代理、TUN、系统触发的快捷指令、控制中心和专注模式需在隔离 Mac 上验证。Android 使用独立的应用目录和设备身份。两端的隧道数据包处理共用 [Tunnel](../Tunnel/src/lib.rs)，可用[本地回归用例](benchmarks.zh-CN.md#tun-数据包转发)核对收发逻辑。界面和权限要按平台单独验证。
 
 两端共用数据包转发器，配置编译入口各自独立。Android 标准订阅新增的域名和 GeoIP 规则由[移动端配置模块](../Core/src/mobile/profile.rs)传入。排查 Mac 选路时，以[桌面配置](../Core/src/config.rs)和会话中的实际规则为准。
 
 ## 1. 概述
 
-仓库已有一个 AppKit 客户端（`Sources/Fastway/`），最低支持 macOS 13。新客户端以 SwiftUI 重新实现界面层，继续使用现有的会话层 `FastwayCore` 和三个 Rust 组件。
+根目录的构建脚本和发布流程都使用 `Client/project.yml` 中的 SwiftUI 应用。主窗口、设置、菜单栏和快捷指令共享一个会话。应用通过 `FastwayCore` 管理网络、配置和本地进程。
 
 | 项目 | 决定 |
 | --- | --- |
-| 位置 | 新增顶层目录 `Client/`，与 `Core/`、`Tunnel/`、`Server/` 并列 |
-| 最低系统 | macOS 27.0，仅 Apple 芯片 |
+| 位置 | 顶层目录 `Client/`，与 `Core/`、`Tunnel/`、`Server/` 并列 |
+| 最低系统 | macOS 26.0，仅 Apple 芯片 |
 | 工具链 | Xcode 27、Swift 6.4，Swift 6 语言模式 |
 | 界面 | SwiftUI；仅在 SwiftUI 无对应能力时使用 AppKit |
 | 第三方 Swift 依赖 | 无 |
-| 现有代码改动 | 根 `Package.swift` 增加一个 library product |
-| 现有客户端 | 保留；新客户端功能对齐后再决定是否移除 |
+| 共享模块 | 根 `Package.swift` 提供 `FastwayCore`、`FastwayRules` 和本地辅助工具 |
+| 升级 | 沿用 `com.aiomni.fastway`。原有设置优先，缺失的偏好可从 SwiftUI 预览版迁入 |
 
 ## 2. 可行性验证
 
@@ -42,7 +42,6 @@ Client/
 │   └── Automation/              快捷指令、实体、专注模式过滤器
 ├── Shared/                      主应用与扩展共用的开关 intent
 ├── Extensions/Controls/         控制中心开关
-├── Tools/Recovery/              网络恢复进程，调用 ProxyRecovery.run
 ├── Packages/FastwayKit/
 │   ├── Package.swift
 │   ├── Sources/
@@ -58,6 +57,7 @@ Client/
 │   │   ├── NodesFeature/
 │   │   ├── RulesFeature/
 │   │   ├── PrivateServerFeature/
+│   │   ├── CompanyVPNFeature/
 │   │   ├── SettingsFeature/
 │   │   └── MenuBarFeature/
 │   └── Tests/
@@ -69,7 +69,7 @@ Client/
     └── package-client.sh        打包并核对 Release 应用
 ```
 
-XcodeGen 将 `project.yml` 转换为 Xcode 工程。使用 Xcode 工程的原因是 SwiftPM 不能生成应用扩展。
+工程直接引用仓库根目录的 `Sources/FastwayRecovery/` 和 `Sources/FastwayScript/`。XcodeGen 将 `project.yml` 转换为 Xcode 工程。使用 Xcode 工程的原因是 SwiftPM 不能生成应用扩展。
 
 ### 3.2 依赖规则
 
@@ -96,11 +96,11 @@ App ──> *Feature ──> Session ──> Domain
 - 连接状态为单一枚举：`disconnected`、`connecting`、`connected`、`switchingTransport`、`recoveringTunnel`、`disconnecting`、`needsRecovery`。
 - 内核快照沿用增量接口 `/updates`，按 `catalogRevision` 和 `rulesRevision` 复用未变化的数据。
 - 规则解析、筛选和排序在后台执行，主线程只接收结果。
-- 私人服务器的网络变更检测目前位于旧界面层。新客户端须在 `Session` 中实现相同行为：网络变化时取消测速并清空历史。
+- `Engine` 读取物理网络标识。`Session` 在网络变化时通知内核取消私人协议测速并清空旧网络历史。
 
 ### 3.4 复用边界
 
-配置写入与日志恢复、会话锁、系统代理修改与还原、TUN 租约和连通性检查均由 `FastwayCore` 提供，不重写。新旧客户端共用 `~/Library/Application Support/Fastway/` 和 `session.lock`，同一时刻只能有一个实例持有会话。
+配置写入与日志恢复、会话锁、系统代理修改与还原、TUN 租约和连通性检查均由 `FastwayCore` 提供，不重写。应用继续使用 `~/Library/Application Support/Fastway/` 和 `session.lock`，同一时刻只能有一个实例持有会话。
 
 ### 3.5 共享模块的实现约束
 
@@ -129,9 +129,9 @@ App ──> *Feature ──> Session ──> Domain
 
 | 场景 | 实现 | 内容 |
 | --- | --- | --- |
-| 主窗口 | `Window` + `NavigationSplitView` | 侧边栏：概览、流量、节点、规则、私人服务器 |
-| 设置窗口 | `Settings` + `NavigationSplitView` | 侧边栏：通用、订阅、网络、高级 |
-| 菜单栏 | `NSStatusItem` 与 `NSMenu` | 连接、连接方式、路由模式、策略组、打开主窗口 |
+| 主窗口 | `Window` + `NavigationSplitView` | 概览、流量、节点、规则、私人服务器、公司 VPN，依次对应 ⌘1 到 ⌘6 |
+| 设置窗口 | `Settings` + `NavigationSplitView` | 按 ⌘, 打开通用、订阅、网络、高级。窗口为 720 × 410 点，已有配置的订阅页为 720 × 580 点 |
+| 菜单栏 | `NSStatusItem` 与 `NSMenu` | 连接、连接方式、路由模式、策略组、导入与订阅管理、打开页面 |
 | Dock 菜单 | `NSApplicationDelegateAdaptor` | 连接与断开 |
 
 菜单栏未使用 `MenuBarExtra`，原因是节点菜单项需要单独设置图像可见性，并在打开时才生成。菜单栏使用标准菜单而非弹出面板，并可在设置中关闭。两项均为人机交互指南的要求。
@@ -147,6 +147,7 @@ App ──> *Feature ──> Session ──> Domain
 | 节点 | `DataList`、检查器、工具栏搜索 | 排序、测试延迟和下载、固定；断开时可浏览缓存 |
 | 规则 | `DataList`、类型与策略筛选 | 保留匹配顺序，支持复制 |
 | 私人服务器 | `DataList`，性能对比和测速历史 | 配置不支持时显示原因 |
+| 公司 VPN | 网关与证书选择、公司目标、会话密码和连接状态 | 断开 Fastway 后编辑，连接后单独登录或断开公司 VPN |
 
 ### 4.3 设计系统
 
@@ -159,7 +160,7 @@ App ──> *Feature ──> Session ──> Domain
 
 ### 4.4 菜单规则
 
-macOS 27 默认隐藏菜单项中的符号图标。客户端采用该默认行为，仅对代表对象的菜单项启用图标。
+macOS 26 采用标准菜单图像行为。macOS 27 及以上系统按需显示节点菜单中的延迟标尺。
 
 ## 5. 多语言
 
@@ -175,7 +176,7 @@ macOS 27 默认隐藏菜单项中的符号图标。客户端采用该默认行�
 | --- | --- |
 | `FastwayError`、`TunnelIssue` 和导入检查的失败原因 | 在 `Engine/Diagnostics.swift` 中按原文映射为本地化文案，未知内容放入“详细信息”。上游改动原文时，`DiagnosticsTests` 会失败 |
 | 内核的 3 条警告和“内置”节点类型 | 在 `Engine` 中按原文映射，未知内容原样显示 |
-| TUN 服务安装时的授权提示 | 新客户端使用 `Domain` 中已本地化的 `TunnelAuthorization.systemPrompt`；`TunnelService` 的中文默认提示仅供现有 AppKit 客户端使用 |
+| TUN 服务安装时的授权提示 | 使用 `Domain` 中已本地化的 `TunnelAuthorization.systemPrompt` |
 
 ## 6. 系统集成
 
@@ -212,7 +213,7 @@ macOS 27 默认隐藏菜单项中的符号图标。客户端采用该默认行�
 
 ### 6.2 控制中心开关
 
-- 开关的 intent 通过 `allowedExecutionTargets` 固定在主应用进程运行，扩展不持有内核会话。
+- 主应用和扩展共同声明开关操作，扩展不持有内核会话。使用 [`foreground(.dynamic)`](https://developer.apple.com/documentation/appintents/appintent/supportedmodes) 在后台开始操作，需要授权时显示主窗口。macOS 27 及以上系统还用 `allowedExecutionTargets` 指定主应用执行。
 - 扩展通过 Darwin 通知状态读取“是否已连接”，不读取节点名称、订阅地址或令牌。通知名称使用 `user.uid.<uid>` 前缀，仅限同一用户的进程访问。
 - 该状态随主应用进程存在。主应用退出或崩溃后，扩展读取到的结果为未连接。
 - 未采用 App Group，原因是 App Group 标识依赖签名团队，临时签名的本机构建没有团队标识。
@@ -229,21 +230,21 @@ macOS 27 默认隐藏菜单项中的符号图标。客户端采用该默认行�
 
 ## 7. 构建与分发
 
-- 完整构建须安装 Xcode 27、rustup、Python 3 和 XcodeGen，在仓库根目录运行 `./Client/scripts/build-client.sh release`。产物为 `Client/.build/xcode/Build/Products/Release/Fastway.app`。
+- 完整构建须安装 Xcode 27、rustup、Python 3 和 XcodeGen，在仓库根目录运行 `./scripts/build-app.sh release`。产物为 `dist/Fastway.app`。运行 `./scripts/package-app.sh` 生成本机 PKG，脚本会展开安装包、核对签名并测试随包工具。
 - 脚本依次构建 Rust 组件、生成工程、构建应用、放入 `fastway-core` 和 `fastway-tunnel`、签名并校验。`SIGNING_IDENTITY` 指定签名身份，默认使用临时签名。
 - Rust 组件不在 Xcode 构建阶段内编译：Xcode 设置的环境变量会使依赖中的 C 代码找不到系统头文件。在 Xcode 中直接构建前，须先运行 `./Client/scripts/build-core.sh`。
-- 应用的 Bundle ID 为 `com.aiomni.fastway.client`。Release 不包含 `get-task-allow` 权限。
+- 应用的 Bundle ID 为 `com.aiomni.fastway`，控制中心扩展使用 `com.aiomni.fastway.controls`。构建脚本核对各可执行文件的 arm64 架构和 macOS 26.0 部署目标。
 - 内核、TUN 辅助程序、恢复进程和本地脚本工具 `FastwayScript` 须位于 `Contents/MacOS/`，`FastwayCore` 按该位置查找。
 - Release 构建会生成第三方许可清单，并调用上游的 `scripts/bundle-rules.py`，按固定版本下载、校验和打包 GeoIP 与 GeoSite 数据。Debug 构建可设置 `FASTWAY_BUNDLE_RULES=1`。已有完整缓存时可设置 `FASTWAY_OFFLINE_BUILD=1`，用 `FASTWAY_RULES_DIR` 指定缓存目录。
 - 应用启用 Hardened Runtime，不启用 App Sandbox。现有架构需要启动子进程并修改系统网络设置。
 - `./Client/scripts/package-client.sh` 将 Release 应用打包为 `Client/.build/dist/Fastway-macos-<版本>-arm64.dmg`，并生成 SHA-256 校验文件和发布流程使用的 `release.json`。磁盘映像包含应用和“应用程序”文件夹的快捷方式。窗口布局由 `Client/scripts/disk-image-window.swift` 生成，颜色取自设计系统，不依赖 Finder 自动化权限和第三方工具。脚本会挂载产物，核对签名、架构和版本。
-- CI 流程 `.github/workflows/macos-client.yml` 使用 GitHub 的 `xcode-27` 镜像，在 PR、`main` 推送和手动触发时构建、测试并打包客户端。产物 `Fastway-macos-arm64` 在运行页面的 Artifacts 中下载，保留 14 天。推送 `macos-*` tag 时发布到 GitHub Release，步骤和更新检测见[客户端发布与更新检测](releases.zh-CN.md)。
-- CI 产物使用临时签名，未经 Apple 公证。首次打开时 macOS 会拦截，须在“系统设置 → 隐私与安全性”中允许。
+- 普通推送和拉取请求不触发构建。按[本地清单](../AGENTS.md#verify-the-change)完成测试，再按[发布步骤](releases.zh-CN.md)推送版本标签。发布工作流在 `xcode-27` 环境生成磁盘映像和校验文件。
+- 标签构建使用临时签名，未经 Apple 公证。安装前请核对来源和校验文件。
 - 测试使用 Swift Testing。设置 `FASTWAY_CORE_EXECUTABLE` 后还会验证本地订阅刷新、配置导入与取消、固定节点恢复，以及回环请求的路由结果和流量计数。测试全程不接管系统网络。
 
 ```sh
 cd Client/Packages/FastwayKit
-FASTWAY_CORE_EXECUTABLE="$PWD/../../../Core/target/release/fastway-core" swift test
+FASTWAY_CORE_EXECUTABLE="$PWD/../../../dist/Fastway.app/Contents/MacOS/fastway-core" swift test
 ```
 
 Release 产物不包含构建者的用户名和本地路径：
@@ -255,7 +256,7 @@ Release 产物不包含构建者的用户名和本地路径：
 
 ### 7.1 启动和本地验证
 
-Debug 和 Release 均使用 `EngineAdapter` 连接真实内核。正常启动会读取现有 Fastway 配置。示例引擎只供测试使用，旧版的场景、自动连接和页面跳转参数已移除。只设置旧 `FASTWAY_FIXTURE` 会中止启动，防止旧命令误用真实配置。
+Debug 和 Release 均使用 `EngineAdapter` 连接真实内核。正常启动会读取现有 Fastway 配置。示例引擎只供测试使用，完全退出应用后可用 `--connect` 按上次保存的方式启动连接。只设置旧 `FASTWAY_FIXTURE` 会中止启动，防止旧命令误用真实配置。
 
 回环验证时，为 Debug 指定独立的空目录。此模式禁止切换到 TUN，不修改系统代理，也不启动系统自动化监听。只导入本地测试配置，手动连接后可将测试请求发到概览中显示的本地端口。
 
@@ -266,18 +267,18 @@ FASTWAY_FIXTURE=isolated FASTWAY_ISOLATED_DIRECTORY="$(mktemp -d)" \
   Client/.build/xcode/Build/Products/Debug/Fastway.app/Contents/MacOS/Fastway
 ```
 
-### 7.2 上游 0.3.5 功能
+### 7.2 从 0.3.5 升级
 
 - 本地导入会在保存前显示节点、策略组、规则数量与警告。取消后保留现有配置。要运行本地 JavaScript，须在导入时显式选择可信脚本。订阅不会自动执行脚本。
 - 未连接时刷新全部订阅会逐项更新缓存。若某项失败，继续处理其余订阅并报告首个错误。
 - 固定节点后，内核能识别其稳定身份时，节点详情可选重连时继续使用。解除固定或切换节点会清除该组已保存的选择。断开后可在网络设置中清除全部记录。
 - 可测试单个节点的下载速度。确认后，内核仅通过该节点向 `speed.cloudflare.com` 请求 1 MiB 数据，不切换节点，也不改变分流。同一时间只运行一项测试，断开后清除结果。私人协议须在私人服务器页对比。
 - 导入检查期间可以取消，现有配置不变。
-- 配置已有一个订阅时，“添加订阅”改为编辑该订阅。原因是内核在未指定名称时会替换唯一的订阅地址。
+- “设置 → 订阅”按来源管理地址和刷新间隔。普通订阅配置可添加、编辑和移除来源，并在“测速优选”和“自适应”之间切换。自定义组及备用配置保留各自的编辑限制。
 - `adaptive` 策略组显示为“自适应”。节点列表标记大流量线路和暂时排除的节点；延迟测试成功后，节点恢复使用。
 - 固定隐私模式的节点按 `fwp-wg` 和 `fwp-h3` 显示协议名称，不参与下载测试。
-- 客户端尚不支持添加第二个订阅、移除订阅和切换选路策略，须在 `Sources/Fastway` 的应用中操作。
-- 公司 VPN 的配置和登录由 [AppKit 客户端](guide.zh-CN.md#公司-vpn)提供。预览版启动时同样检查公司目标列表。配置损坏时连接会停止。公司 VPN 离线时，内核会阻止收到的公司域名和 IP 请求，其他流量仍按原规则处理。
+- 概览中的“线路详情”汇总节点状态、协议和私人连接质量。规则页可切换原文、筛选并复制结果。
+- 按 ⌘6 打开[公司 VPN](guide.zh-CN.md#公司-vpn)并配置网关、证书和公司目标。连接 Fastway 后再登录。配置损坏时连接会停止。公司 VPN 离线时，内核会阻止收到的公司域名和 IP 请求，其他流量仍按原规则处理。
 - 节点详情显示内核报告的 UDP 支持情况。私人服务器同时提供 H2 和 WireGuard 时，可按流量类型分流并查看最近协商的协议。
 
 ### 7.3 系统代理与 TUN
@@ -303,7 +304,7 @@ swift test --package-path Client/Packages/FastwayKit --filter LiveNetworkTests
 | 风险 | 影响 | 处理 |
 | --- | --- | --- |
 | 第三方资源缺失或校验失败 | Release 打包中止 | 按 [第三方说明](../THIRD_PARTY.md) 核对规则数据、校验值和许可文件 |
-| 新旧客户端的 TUN 辅助程序签名不同 | `TunnelService` 比较文件哈希，交替使用时会重复要求管理员授权 | 两者使用同一签名身份和同一构建产物 |
+| 更新 TUN 辅助程序 | `TunnelService` 核对已安装文件的哈希和服务状态 | 文件不一致时，按系统提示授权安装新服务 |
 | 还原系统代理为同步操作 | 最多阻塞主线程约 750 毫秒，等待授权时更久 | 首版接受，测量随 signpost 在阶段 4 完成 |
 | 连接明细不可用 | `/connections` 仅在 Unix 控制接口提供，且未启用时内核不记录连接 | 列入阶段 4 |
 

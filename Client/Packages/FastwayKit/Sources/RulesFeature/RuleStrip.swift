@@ -1,5 +1,6 @@
 import DesignSystem
 import Domain
+import FastwayRules
 import SwiftUI
 
 struct RuleStrip: View {

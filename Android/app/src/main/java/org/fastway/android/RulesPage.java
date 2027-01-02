@@ -80,6 +80,7 @@ final class RulesPage extends TablePage<RulesPage.Rule> {
 
     private final Button kinds = button("全部类型", false, v -> pick(true));
     private final Button policies = button("全部策略", false, v -> pick(false));
+    private final Button reset = button("重置筛选", false, v -> reset());
     private final Button refresh = button("更新规则集", false, v -> providers());
     private final Set<Integer> selected = new HashSet<>();
     private JSONArray source;
@@ -87,11 +88,11 @@ final class RulesPage extends TablePage<RulesPage.Rule> {
     private String kind = "", policy = "";
 
     RulesPage(MainActivity host) {
-        super(host, "搜索规则文本", "复制结果");
+        super(host, Navigation.Screen.RULES, "搜索规则文本", "复制结果");
         pair(header, kinds, policies, 0);
-        pair(header, button("重置筛选", false, v -> reset()), refresh, 8);
+        pair(header, reset, refresh, 8);
         add(header, summary, 12);
-        add(header, label("按顺序匹配规则。文本搜索无法预测实际路由。点选规则可单独复制。", 13), 6);
+        add(header, label("按顺序匹配。搜索仅筛选文本，点选后可复制。", 13), 6);
     }
 
     @Override void update(JSONObject status) {
@@ -128,8 +129,9 @@ final class RulesPage extends TablePage<RulesPage.Rule> {
             index = results.index;
             kind = results.kind;
             policy = results.policy;
-            kinds.setText(kind.isEmpty() ? "全部类型" : kind);
-            policies.setText(policy.isEmpty() ? "全部策略" : policy);
+            reset.setVisibility(kind.isEmpty() && policy.isEmpty() && query.isEmpty() ? View.GONE : View.VISIBLE);
+            display(kinds, kind.isEmpty() ? "全部类型" : kind);
+            display(policies, policy.isEmpty() ? "全部策略" : policy);
             enable(kinds, !index.kinds.isEmpty());
             enable(policies, !index.policies.isEmpty());
             showRows(results.matches, results.caption);

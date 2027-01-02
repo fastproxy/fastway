@@ -131,6 +131,9 @@ impl Entry {
         if let Some(port) = node.x_fastway_transport_port {
             transport.update(port.to_be_bytes());
         }
+        if let Some(ip) = node.x_fastway_alternate_ip {
+            transport.update(ip.to_string());
+        }
         Self {
             udp,
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),

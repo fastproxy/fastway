@@ -60,7 +60,7 @@ public struct SettingsView: View {
         }
         .windowMinimizeBehavior(.disabled)
         .windowResizeBehavior(.disabled)
-        .frame(width: 720, height: 410)
+        .frame(width: 720, height: pane == .subscription && session.hasProfile ? 580 : 410)
     }
 
     @ViewBuilder private var content: some View {

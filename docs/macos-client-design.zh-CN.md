@@ -1,6 +1,6 @@
 # macOS 客户端视觉规范
 
-本文规定 `Client/` 的 SwiftUI 视觉规范。Mac 图标使用下表中的独立资产。Android 的[启动图标](../Android/app/src/main/res/mipmap-anydpi/ic_launcher.xml)由启动器裁切。[应用分流列表](../Android/app/src/main/java/org/fastway/android/AppRoutingActivity.java)显示设备上各应用的图标和包名。评审时分开检查品牌资产与第三方应用的显示效果。
+本规范适用于当前 SwiftUI 客户端。检查[页面搜索](../Client/Packages/FastwayKit/Sources/DesignSystem/PageSearch.swift)、[线路详情](../Client/Packages/FastwayKit/Sources/OverviewFeature/RouteDetails.swift)与[原始规则](../Client/Packages/FastwayKit/Sources/RulesFeature/RawRules.swift)时，请使用合成的长节点名、IPv6 地址和多语言文案，检查窄窗口下的截断和键盘焦点。
 
 ## 1. 品牌资产
 
@@ -159,7 +159,7 @@
 - 概览页的连接方式、路由模式和连接按钮依次位于工具栏尾侧，连接按钮为唯一主操作；连接后改为无着色的“断开连接”。
 - 仅含图标的按钮使用 `IconButton`，点击区域为 24×24，并提供悬停底色、提示和辅助功能标签。
 - 列表的数字列右对齐，表头与内容使用相同的对齐方式。
-- macOS 27 默认隐藏菜单项图像。节点菜单项的延迟标尺须将 `preferredImageVisibility` 设为 `.visible`，其他菜单项保持系统默认。
+- 在 macOS 27 及以上系统，节点菜单项的延迟标尺将 `preferredImageVisibility` 设为 `.visible`。macOS 26 沿用系统图像显示规则。
 
 ### 5.1 间距与窗口
 

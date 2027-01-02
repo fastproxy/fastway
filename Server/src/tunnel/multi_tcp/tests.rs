@@ -64,6 +64,29 @@ async fn success_preserves_the_first_bytes_in_both_directions() -> Result<()> {
 }
 
 #[tokio::test]
+async fn ipv6_hosts_use_the_protocol_address_type_and_preserve_the_payload() -> Result<()> {
+    let host = "2001:db8::1234".parse::<Ipv6Addr>()?;
+    let mut frame = vec![4];
+    frame.extend(host.octets());
+    frame.extend(443u16.to_be_bytes());
+    frame.push(42);
+    let mut input = frame.as_slice();
+    assert_eq!(socks_address(&mut input).await?, "[2001:db8::1234]:443");
+    assert_eq!(input, [42]);
+    assert!(
+        address(&mut frame.as_slice(), Encoding::Vless)
+            .await
+            .is_err()
+    );
+    frame[0] = 3;
+    assert_eq!(
+        address(&mut frame.as_slice(), Encoding::Vless).await?,
+        "[2001:db8::1234]"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn rejects_cross_session_credentials_and_non_tcp_commands() -> Result<()> {
     for kind in [Transport::AnyTls, Transport::Vless, Transport::Trojan] {
         let (other, _) = peers(kind).await?;
@@ -85,6 +108,8 @@ async fn remote_dns_is_bounded_and_never_implicit_for_socks4() -> Result<()> {
         "echo.test:443"
     );
     assert!(socks4(&mut &domain[..], Transport::Socks4).await.is_err());
+    let literal = b"\x04\x01\x01\xbb\0\0\0\x01\0[::1]\0";
+    assert!(socks4(&mut &literal[..], Transport::Socks4a).await.is_err());
     let mut overlong = domain[..9].to_vec();
     overlong.extend([b'a'; 254]);
     overlong.push(0);

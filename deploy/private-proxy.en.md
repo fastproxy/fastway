@@ -4,7 +4,7 @@
 
 Use this guide to run your own Fastway server. For an organization’s Cisco AnyConnect gateway, use the [company VPN guide](../docs/guide.md#company-vpn). No Fastway server installation is required for that connection.
 
-Pair one client with a Linux VPS that has a public IPv4 address. TLS 1.3 authenticates both peers. The client checks the IP in the gateway certificate. Keep each private key on the machine that generated it.
+Pair one client with a Linux VPS that has a public IPv4 or IPv6 address. TLS 1.3 authenticates both peers. The client checks the IP in the gateway certificate. Keep each private key on the machine that generated it.
 
 | Deployment | Start here | Public listeners in the examples |
 | --- | --- | --- |
@@ -20,7 +20,7 @@ Preview the intended flags with `fastway-server plan --unified --workers 2 --jso
 - Each listener group admits up to 32 pending handshakes, with at most eight per source IP. Devices behind one public address share that limit. Authentication, failure, cancellation, or an eight-second timeout releases the slot. The primary and Hysteria 2 groups have independent limits. The multi-protocol group shares one budget across TCP and UDP.
 - The server requires a trusted client certificate and omits the list of client CA names in the TLS certificate request. A connecting peer can still read the server certificate and its issuer.
 - The generated profile has one private node, no subscription, and no direct fallback. In rule mode a failed connection returns an error. Direct mode, quitting Fastway, or leaving TUN can allow direct access. Some apps ignore system proxy settings.
-- The gateway resolves hostnames and accepts public IPv4 destinations on TCP ports 80 and 443. It rejects local, private, metadata, and other reserved addresses. IPv6-only destinations and destination port 22 are unavailable. [App UDP](#forward-app-udp) requires an explicit allowlist.
+- The gateway resolves hostnames and accepts public IPv4 and IPv6 destinations on TCP ports 80 and 443. It rejects local, private, metadata, and other reserved addresses. Destination port 22 is unavailable. [App UDP](#forward-app-udp) requires an explicit allowlist.
 - The server can see destinations and traffic patterns. Use HTTPS to the final site. The Fastway server does not log destination names, but the host, DNS provider, and cloud provider have separate logging policies.
 - The generated profile sets `x-fastway-preconnect: true`. After a real reply, Fastway can prepare one spare connection per host for `chatgpt.com`, `api.openai.com`, and `openai.com` on port 443. Each connection uses mutual TLS. The client sends no early page request. Unused spares expire after six seconds. After two unused spares for one host, Fastway pauses refills for that host. A predictable request interval allows one delayed refill. Two replies within six seconds can restart refills. A usable spare resets the expiry count when a request takes it. Set this field to `false` to disable spares while keeping H2 reuse. A spare sends another CONNECT for the same site even if you never return.
 - Private keys are stored in restricted files. Processes running under your account and administrators may be able to read them. Other local processes can use the running loopback proxy. The YAML file alone cannot connect a new device. Keep identity directories out of repositories, reports, and subscription providers.
@@ -29,11 +29,41 @@ Preview the intended flags with `fastway-server plan --unified --workers 2 --jso
 
 Check **设置 → 应用分流** before connecting. Choose a test app by its package name and verify that the saved mode includes it. Pairing does not import the [automatic rules for standard subscriptions](../Android/README.md#changes-in-build-7).
 
-After pairing, request a known public IPv4 web resource with the screen on and again with it off. Check delivery at the receiver. When live rates pause, the notification can show the 80/443 restriction. Wake the phone and check the total bytes before changing the listener.
+After pairing, request a known public IPv4 or IPv6 web resource with the screen on and again with it off. Check delivery at the receiver. When live rates pause, the notification can show the 80/443 restriction. Wake the phone and check the total bytes before changing the listener.
 
 Start with a new listener and the [phone pairing screen](../Android/README.md#private-gateway). The phone generates its own key. In step 2 below, use the exported `client.csr` in place of the desktop request. Never provision the phone with another client's key.
 
-After issuance, return only `pair/client/client.crt` and `pair/client/server-ca.crt`. Enter the same IPv4 address and primary port on the phone. Test a public IPv4 web destination over TCP 443. The phone's private mode blocks LAN, IPv6, application UDP and other TCP ports. Selecting a QUIC transport does not change that policy. The multi-gateway profile and standby instructions below apply to desktop clients.
+After issuance, return only `pair/client/client.crt` and `pair/client/server-ca.crt`. Enter the same IP address and primary port on the phone. For dual stack, separate the two IPs with a comma. Check a public web destination of each family over TCP 443. The phone's private mode blocks LAN, reserved addresses, application UDP and other TCP ports. Selecting a QUIC transport does not change that policy. The multi-gateway profile and standby instructions below apply to desktop clients.
+
+## Dual stack
+
+For an IPv4 client reaching an IPv6-only site, start with the gateway’s outbound route. For a phone that cannot reach the gateway over IPv6, check the listener, inbound firewall and certificate first. Use the [loopback checks](../docs/benchmarks.md#dual-stack-checks) to isolate address selection from public network conditions.
+
+The two sides of a gateway choose addresses independently. With IPv6 egress, an upgraded gateway can reach IPv6-only sites by name for clients with an existing IPv4 profile and certificate. Check both public exit addresses if a site uses an allowlist.
+
+For a single IPv6 listener, use `--listen '[2001:db8::10]:443'`. Omit brackets in the certificate and profile. Use the canonical primary IP in the identity directory, for example `2001:db8::10-443`. Quote IPv6 addresses in YAML.
+
+To use both addresses of one VPS, make these changes to the initial deployment steps below. Replace the example addresses.
+
+1. Check routing and firewall rules for both families. Add `--listen '[::]:443'` to preflight, validation and installation. This binds the same ports on all IPv4 and IPv6 interfaces. The default remains `0.0.0.0:443`.
+2. Use `identity issue --ip 192.0.2.10 --alternate-ip 2001:db8::10` with the same `--client-csr` and `--out` arguments. Generate the profile with `profile 192.0.2.10 --alternate-ip 2001:db8::10 --installed`. If the old certificate covers only one IP, pair again for both addresses in a fresh directory. Retain the previous credentials and profile for rollback.
+3. Check the local node below. Both addresses share the same ports and device identity. On Android, enter `192.0.2.10,2001:db8::10` in the address field.
+
+```yaml
+proxies:
+  - name: Private
+    type: fastway-mtls
+    server: 192.0.2.10
+    x-fastway-alternate-ip: "2001:db8::10"
+    port: 443
+    network: h2
+rules:
+  - MATCH,Private
+```
+
+Fastway tries `server` first. It tries the second address immediately on a network failure or after 250 ms if authentication is still pending. Only the first authenticated connection receives the destination. Fastway verifies the IP it connects to. Certificate errors and gateway denials never trigger address fallback. Remove `x-fastway-alternate-ip` to pin the entry address. Private Hysteria 2 stays on QUIC and stops if it cannot distinguish a certificate error from a network failure.
+
+The gateway rejects the entire DNS answer if any address is local, private or reserved. TCP starts with the resolver's preferred family and tries the other family on failure or after 250 ms. UDP can switch only if socket setup fails, before sending any data. SOCKS4 and SOCKS4a cannot encode literal IPv6 addresses. Separately paired WireGuard tunnels can use one IPv4 or IPv6 endpoint and still carry only IPv4 destinations. Automatic mode skips incompatible protocols for literal IPv6 destinations. Manual selections stay fixed.
 
 ## First deployment
 
@@ -110,7 +140,7 @@ scp gateway:fastway-setup/pair/client/client.crt gateway:fastway-setup/pair/clie
 
 1. Save your previous profile and its referenced files. Disconnect in Fastway and choose **导入配置**. Press ⇧⌘G in the file picker, enter `~/.fastway/identities/`, and choose `fastway.yaml` under the matching `IP-443` directory.
 2. Select **系统代理** or **TUN 代理**. The app should show the **Private** node.
-3. Optionally check external reachability from the client with the Python commands below. The [verifier](../scripts/verify-private.py) checks the public exit IP with Cloudflare, then requests a Google or Cloudflare 204 endpoint. For a server behind NAT, use the expected public exit IP. For the proxy check, replace 7890 with the port shown in the app.
+3. Optionally check external reachability from the client with the Python commands below. The [verifier](../scripts/verify-private.py) checks the public exit IP with Cloudflare, then requests a Google or Cloudflare 204 endpoint. For a server behind NAT, use the expected public exit IP. For a dual-stack exit, add `--alternate-ip 2001:db8::10` to the verification command, replacing the example address with the second public exit IP. For the proxy check, replace 7890 with the port shown in the app.
 
 ```sh
 python3 -B scripts/verify-private.py "$ip" --tun
@@ -130,7 +160,7 @@ Check the individual connection before restarting the gateway. Under Android VPN
 
 ## Combine paired gateways
 
-1. Verify each generated profile on its own. Retain its primary IPv4 address, port and local identity directory.
+1. Verify each generated profile on its own. Retain its primary IP address, port and local identity directory.
 2. Copy the [multi-gateway example](../examples/multiple-gateways.example.yaml) outside the checkout. Replace the endpoints and provider URLs. Give every path a distinct name.
 3. For H3, verify the auxiliary UDP listener first. Keep `port` at the primary value and set `x-fastway-transport-port` on the H3 node. The primary port identifies the pairing.
 4. Check the rules before connecting. The explicit VPS-B rule bypasses automatic selection. A destination in the public group may be visible to a subscription node. The final rule stays private.
@@ -220,7 +250,7 @@ rules:
 - **Authentication.** Each new private TCP connection uses a full TLS 1.3 handshake. If the gateway does not request a device certificate or the client cannot select one, Fastway closes the connection before sending application data. It does not try standby.
 - **Flow control.** The paired H2 receive windows are 1280 KiB per stream and 4 MiB per connection. Updating the client affects downloads. Updating the gateway affects uploads. Three stalled streams can use 3840 KiB, leaving 256 KiB for other streams.
 - **Direct routes.** In rule mode, earlier rules take priority. Fastway inserts the [listed suffixes](../Core/src/config.rs) before the final match. The list includes `.cn`, Baidu, JD, Bilibili, Hupu, Xianyu, and dedicated asset domains such as `doubanio.com` and `pddpic.com`. This requires one static private node, no providers and a final match to that node or its single-member group. An unlisted site, a third-party resource or a literal IP keeps its configured route. The local network can see direct destinations and the sites see your normal exit address. Direct names use local DNS. Set `x-fastway-domestic-direct` to `false` or remove it to disable these additions. A failed direct request does not go to standby.
-- **Gateway DNS.** For repeated host and port pairs the gateway keeps up to 256 successful answers for five seconds, with up to 16 vetted IPv4 addresses each. It checks local and prohibited destinations again before each dial. Address changes can take up to five seconds to appear.
+- **Gateway DNS.** For repeated host and port pairs the gateway keeps up to 256 successful answers for five seconds, with up to 16 vetted IP addresses each. It checks local and prohibited destinations again before each dial. Address changes can take up to five seconds to appear.
 - **Connection attempts.** Two consecutive network failures before authentication delay the next new handshake to that gateway. Delays start at 250 ms, double up to two seconds, and reset on success or a network change. Fastway waits for demand and reuses healthy sessions. Waiting alone cannot trigger standby. The primary request deadline includes the wait.
 - **Connection statistics.** Hover over **主线新建连接** on **连接** to [read recent outcomes](../docs/guide.md#read-private-connection-statistics). TCP profiles show TCP, TLS, and CONNECT failures. The private Hysteria 2 trial reports QUIC setup and destination connection failures separately. Reusing a session still exposes the gateway IP, timing, and traffic volume.
 
@@ -245,7 +275,7 @@ proxies:
   - {name: Private, type: fastway-mtls, server: 192.0.2.10, port: 443, network: h2, udp: true}
 ```
 
-Use a comma-separated list of ports and inclusive ranges without spaces or leading zeroes. The allowed choices are individual ports 80 and 443, plus ports from 1024 through 65535. The list allows up to 64 entries covering at most 4,096 ports, counting overlaps. The gateway resolves domain names and checks the returned IPv4 addresses and local interfaces before connecting a dedicated UDP socket to one approved destination. Private SOCKS4 needs a literal public IPv4 address.
+Use a comma-separated list of ports and inclusive ranges without spaces or leading zeroes. The allowed choices are individual ports 80 and 443, plus ports from 1024 through 65535. The list allows up to 64 entries covering at most 4,096 ports, counting overlaps. The gateway resolves domain names and checks the returned IPv4 and IPv6 addresses and local interfaces before connecting a dedicated UDP socket to one approved destination. Private SOCKS4 needs a literal public IPv4 address.
 
 All 21 paired transports can carry application datagrams in an authenticated stream. The gateway sends a version greeting before receiving the real destination and must accept it before receiving application bytes. A missing setting, older peer, failed authentication or denied destination stops that flow. UDP uses no standby, direct fallback, race or replay. Private Hysteria 2 keeps its stream-only QUIC negotiation. Packet loss on a reliable stream can delay later datagrams. Allow for the app and TUN size limits, even though the gateway frame permits up to 65,507 payload bytes.
 
@@ -295,7 +325,7 @@ sudo systemctl is-active fastway-server.service
 sudo systemctl is-active fastway-hysteria2.service
 ```
 
-On the Mac, save this profile outside the checkout as `~/.config/fastway/trial.yaml`. Replace the example IPv4 address and port with the values for your existing identity. Keep one private node and omit providers, standby, passwords, and certificate options. The manual group below schedules no probes. If you omit the group, Fastway creates the same type of group automatically.
+On the Mac, save this profile outside the checkout as `~/.config/fastway/trial.yaml`. Replace the example IP address and port with the values for your existing identity. Keep one private node and omit providers, standby, passwords, and certificate options. The manual group below schedules no probes. If you omit the group, Fastway creates the same type of group automatically.
 
 ```yaml
 mode: rule
@@ -315,7 +345,7 @@ Core/target/release/fastway-core --config "$trial" --check &&
   Core/target/release/fastway-core --config "$trial" --proxy-port 0
 ```
 
-Leave the core running. In a second terminal, set `ip` to the expected public exit IPv4 address and `trial_port` to the printed `proxyPort`. The following optional check sends HTTPS requests through HTTP CONNECT and SOCKS5 to `www.cloudflare.com` and to `www.gstatic.com` or `cp.cloudflare.com`. It leaves system proxy settings unchanged.
+Leave the core running. In a second terminal, set `ip` to the expected public exit IP address and `trial_port` to the printed `proxyPort`. The following optional check sends HTTPS requests through HTTP CONNECT and SOCKS5 to `www.cloudflare.com` and to `www.gstatic.com` or `cp.cloudflare.com`. It leaves system proxy settings unchanged.
 
 ```sh
 python3 -B scripts/verify-private.py "$ip" --port "$trial_port"

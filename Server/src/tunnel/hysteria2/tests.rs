@@ -47,11 +47,11 @@ fn configured_peers(mode: Credentials, quic: Quic) -> Result<(Listener, Endpoint
     let mut roots = RootCertStore::empty();
     roots.add(server.der().clone())?;
     let identity = Identity {
-        client_ca: if matches!(mode, Credentials::Untrusted) {
+        client_cas: vec![if matches!(mode, Credentials::Untrusted) {
             server.der().clone()
         } else {
             issuer.der().clone()
-        },
+        }],
         cert: server.der().clone(),
         key: PrivatePkcs8KeyDer::from(server_key.serialize_der()),
     };

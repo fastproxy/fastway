@@ -46,7 +46,7 @@ fn configured_peers(
     let mut roots = RootCertStore::empty();
     roots.add(server.der().clone())?;
     let identity = Identity {
-        client_ca: device.der().clone(),
+        client_cas: vec![device.der().clone()],
         cert: server.der().clone(),
         key: PrivatePkcs8KeyDer::from(server_key.serialize_der()),
     };
@@ -145,6 +145,23 @@ fn header(kind: Transport, host: &str, port: u16) -> Vec<u8> {
     frame.extend_from_slice(host.as_bytes());
     frame.extend_from_slice(&port.to_be_bytes());
     frame
+}
+
+#[tokio::test]
+async fn ipv6_destinations_in_tuic_and_hysteria_keep_their_port() -> Result<()> {
+    for (version, kind) in [(5, Transport::Tuic), (4, Transport::Tuic4)] {
+        let mut frame = vec![version, 1, 2];
+        frame.extend(std::net::Ipv6Addr::LOCALHOST.octets());
+        frame.extend(443u16.to_be_bytes());
+        assert_eq!(address(kind, &mut frame.as_slice()).await?, "[::1]:443");
+        assert!(address(kind, &mut &frame[..20]).await.is_err());
+    }
+    let frame = header(Transport::Hysteria, "::1", 443);
+    assert_eq!(
+        address(Transport::Hysteria, &mut frame.as_slice()).await?,
+        "[::1]:443"
+    );
+    Ok(())
 }
 
 async fn denied(connection: &Connection, kind: Transport, host: &str, port: u16) -> Result<()> {
@@ -465,7 +482,7 @@ async fn private_http3_requires_the_paired_certificate_even_after_mtls() -> Resu
     Ok(())
 }
 
-fn connect_udp_request(address: SocketAddr, target: &str) -> http::Request<()> {
+pub(super) fn connect_udp_request(address: SocketAddr, target: &str) -> http::Request<()> {
     http::Request::builder()
         .method(http::Method::CONNECT)
         .extension(h3::ext::Protocol::CONNECT_UDP)
@@ -501,6 +518,8 @@ async fn native_udp_requires_settings_and_vetted_destination_and_stops_at_revoca
             for (path, status) in [
                 ("voice.test/3479", StatusCode::FORBIDDEN),
                 ("127.0.0.1/3478", StatusCode::FORBIDDEN),
+                ("%3A%3A1/3478", StatusCode::FORBIDDEN),
+                ("%3A%3A1%252/3478", StatusCode::BAD_REQUEST),
                 ("voice.test/3478/extra", StatusCode::BAD_REQUEST),
                 ("voice.test/03478", StatusCode::BAD_REQUEST),
             ] {

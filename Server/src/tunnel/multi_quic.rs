@@ -1,6 +1,6 @@
 use std::{
     io,
-    net::{Ipv4Addr, SocketAddrV4, UdpSocket},
+    net::{Ipv4Addr, SocketAddr, UdpSocket},
     sync::Arc,
 };
 
@@ -85,13 +85,13 @@ impl Listener {
     }
 
     pub fn bind_privacy(
-        address: SocketAddrV4,
+        address: SocketAddr,
         identity: Identity,
         quic: Quic,
         grant: Grant,
     ) -> Result<Self> {
         Self::listen(
-            UdpSocket::bind(address).context("Cannot bind UDP listener")?,
+            crate::bind_udp(address).context("Cannot bind UDP listener")?,
             identity,
             quic,
             Some(grant),
@@ -391,7 +391,10 @@ impl Request {
     }
 }
 
-async fn address(kind: Transport, recv: &mut RecvStream) -> Result<String> {
+async fn address(
+    kind: Transport,
+    recv: &mut (impl tokio::io::AsyncRead + Unpin),
+) -> Result<String> {
     let length = if kind == Transport::Hysteria {
         ensure!(recv.read_u8().await? == 0, "Expected TCP request");
         recv.read_u16().await? as usize
@@ -407,16 +410,19 @@ async fn address(kind: Transport, recv: &mut RecvStream) -> Result<String> {
                 let ip = Ipv4Addr::from(recv.read_u32().await?);
                 return Ok(format!("{ip}:{}", recv.read_u16().await?));
             }
+            2 => {
+                let ip = std::net::Ipv6Addr::from(recv.read_u128().await?);
+                return Ok(format!("[{ip}]:{}", recv.read_u16().await?));
+            }
             _ => bail!("Unsupported TUIC address"),
         }
     };
     ensure!((1..=253).contains(&length), "Invalid host length");
     let mut host = vec![0; length];
     recv.read_exact(&mut host).await?;
-    Ok(format!(
-        "{}:{}",
+    Ok(super::host_port(
         std::str::from_utf8(&host)?,
-        recv.read_u16().await?
+        recv.read_u16().await?,
     ))
 }
 

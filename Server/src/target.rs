@@ -1,7 +1,7 @@
-use crate::private_udp::{public, valid_domain};
+use crate::private_udp::{public_ip, valid_domain};
 use std::collections::BTreeMap;
 use std::io::{self, ErrorKind};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -31,7 +31,7 @@ fn resolve(
     key: (String, u16),
     now: Instant,
     lookup: impl FnOnce(&str, u16) -> io::Result<Vec<SocketAddr>>,
-    local: impl FnOnce() -> io::Result<Vec<Ipv4Addr>>,
+    local: impl FnOnce() -> io::Result<Vec<IpAddr>>,
 ) -> io::Result<Vec<SocketAddr>> {
     let cached = cache
         .lock()
@@ -70,11 +70,18 @@ fn resolve(
     Ok(vetted)
 }
 
-fn local_addresses() -> io::Result<Vec<Ipv4Addr>> {
+fn local_addresses() -> io::Result<Vec<IpAddr>> {
     let local: Vec<_> = getifaddrs()?
         .flat_map(|iface| [iface.address, iface.broadcast])
         .flatten()
-        .filter_map(|addr| addr.as_sockaddr_in().map(|addr| addr.ip()))
+        .filter_map(|addr| {
+            addr.as_sockaddr_in()
+                .map(|v4| IpAddr::V4(v4.ip()))
+                .or_else(|| {
+                    addr.as_sockaddr_in6()
+                        .map(|v6| IpAddr::V6(v6.ip()).to_canonical())
+                })
+        })
         .collect();
     if local.is_empty() {
         return Err(ErrorKind::PermissionDenied.into());
@@ -88,7 +95,7 @@ pub struct Target<'a> {
 }
 
 enum Host<'a> {
-    Address(Ipv4Addr),
+    Address(IpAddr),
     Name(&'a str),
 }
 
@@ -103,8 +110,14 @@ impl<'a> Target<'a> {
             return None;
         }
         let port = number.parse::<u16>().ok().filter(|&port| allowed(port))?;
-        let host = if let Ok(address) = name.parse() {
-            Host::Address(address)
+        let host = if let Ok(address) = name.parse::<Ipv4Addr>() {
+            Host::Address(address.into())
+        } else if let Some(literal) = name.strip_prefix('[') {
+            let address = literal.strip_suffix(']')?.parse::<Ipv6Addr>().ok()?;
+            if address.to_ipv4_mapped().is_some() {
+                return None;
+            }
+            Host::Address(address.into())
         } else {
             if !valid_domain(name) {
                 return None;
@@ -115,18 +128,17 @@ impl<'a> Target<'a> {
     }
 
     pub async fn connect(&self) -> io::Result<TcpStream> {
-        let vetted = self.vetted_addresses().await?;
-        TcpStream::connect(vetted.as_slice()).await
+        self.vetted_addresses().await?.connect().await
     }
 
-    pub async fn vetted_addresses(&self) -> io::Result<Vec<SocketAddr>> {
+    pub async fn vetted_addresses(&self) -> io::Result<Addresses> {
         let port = self.port;
-        match self.host {
+        let addresses = match self.host {
             Host::Address(ip) => {
                 let permit = LOOKUPS.try_acquire().map_err(|_| ErrorKind::WouldBlock)?;
                 spawn_blocking(move || {
                     let _permit = permit;
-                    allowed_addresses(vec![SocketAddr::new(ip.into(), port)], &local_addresses()?)
+                    allowed_addresses(vec![SocketAddr::new(ip, port)], &local_addresses()?)
                 })
                 .await?
             }
@@ -138,7 +150,63 @@ impl<'a> Target<'a> {
                 )
                 .await
             }
+        }?;
+        Ok(Addresses::new(addresses))
+    }
+}
+
+pub struct Addresses {
+    pub preferred: Vec<SocketAddr>,
+    pub alternate: Vec<SocketAddr>,
+}
+
+impl Addresses {
+    fn new(mut preferred: Vec<SocketAddr>) -> Self {
+        let first_v4 = preferred[0].is_ipv4();
+        let mut alternate = Vec::new();
+        preferred.retain(|addr| {
+            let same_family = addr.is_ipv4() == first_v4;
+            if !same_family && alternate.len() < MAX_ADDRESSES {
+                alternate.push(*addr);
+            }
+            same_family
+        });
+        preferred.truncate(MAX_ADDRESSES);
+        Self {
+            preferred,
+            alternate,
         }
+    }
+
+    async fn connect(&self) -> io::Result<TcpStream> {
+        let primary = TcpStream::connect(self.preferred.as_slice());
+        if self.alternate.is_empty() {
+            return primary.await;
+        }
+        race(primary, TcpStream::connect(self.alternate.as_slice())).await
+    }
+}
+
+const FAMILY_DELAY: Duration = Duration::from_millis(250);
+
+async fn race<T>(
+    preferred: impl Future<Output = io::Result<T>>,
+    alternate: impl Future<Output = io::Result<T>>,
+) -> io::Result<T> {
+    tokio::pin!(preferred, alternate);
+    match tokio::time::timeout(FAMILY_DELAY, &mut preferred).await {
+        Ok(Ok(connected)) => Ok(connected),
+        Ok(Err(_)) => alternate.await,
+        Err(_) => tokio::select! {
+            result = &mut preferred => match result {
+                Ok(connected) => Ok(connected),
+                Err(_) => alternate.await,
+            },
+            result = &mut alternate => match result {
+                Ok(connected) => Ok(connected),
+                Err(_) => preferred.await,
+            },
+        },
     }
 }
 
@@ -169,7 +237,7 @@ fn miss_lock(key: &Name) -> io::Result<Option<Arc<tokio::sync::Mutex<()>>>> {
 async fn lookup_name(
     key: Name,
     lookup: impl FnOnce(&str, u16) -> io::Result<Vec<SocketAddr>> + Send + 'static,
-    local: impl FnOnce() -> io::Result<Vec<Ipv4Addr>> + Send + 'static,
+    local: impl FnOnce() -> io::Result<Vec<IpAddr>> + Send + 'static,
 ) -> io::Result<Vec<SocketAddr>> {
     let guard = match miss_lock(&key)? {
         Some(lock) => Some(lock.lock_owned().await),
@@ -184,24 +252,17 @@ async fn lookup_name(
     .await?
 }
 
-fn allowed_addresses(
-    addresses: Vec<SocketAddr>,
-    local: &[Ipv4Addr],
-) -> io::Result<Vec<SocketAddr>> {
-    let mut vetted = Vec::new();
-    for address in addresses {
-        let IpAddr::V4(ip) = address.ip().to_canonical() else {
-            continue;
-        };
-        if !public(ip) || local.contains(&ip) {
-            return Err(ErrorKind::PermissionDenied.into());
-        }
-        vetted.push(SocketAddr::new(ip.into(), address.port()));
-    }
-    if vetted.is_empty() {
+fn allowed_addresses(addresses: Vec<SocketAddr>, local: &[IpAddr]) -> io::Result<Vec<SocketAddr>> {
+    if addresses.is_empty()
+        || addresses.iter().any(|address| {
+            !public_ip(address.ip())
+                || local.contains(&address.ip())
+                || matches!(address, SocketAddr::V6(v6) if v6.scope_id() != 0)
+        })
+    {
         return Err(ErrorKind::PermissionDenied.into());
     }
-    Ok(vetted)
+    Ok(addresses)
 }
 
 #[cfg(test)]
@@ -245,8 +306,8 @@ mod tests {
         panic!("expected a cache hit")
     }
 
-    fn local() -> io::Result<Vec<Ipv4Addr>> {
-        Ok(vec![Ipv4Addr::LOCALHOST])
+    fn local() -> io::Result<Vec<IpAddr>> {
+        Ok(vec![Ipv4Addr::LOCALHOST.into()])
     }
 
     #[test]
@@ -289,7 +350,7 @@ mod tests {
         ];
         resolve(&cache, key.clone(), now, |_, _| Ok(answer), local).unwrap();
         let err = resolve(&cache, key.clone(), now, no_lookup, || {
-            Ok(vec![Ipv4Addr::new(1, 1, 1, 1)])
+            Ok(vec![Ipv4Addr::new(1, 1, 1, 1).into()])
         })
         .unwrap_err();
         assert_eq!(err.kind(), ErrorKind::PermissionDenied);
@@ -356,6 +417,7 @@ mod tests {
         for valid in [
             "www.example.com:443",
             "1.1.1.1:80",
+            "[2606:4700:4700::1111]:443",
             "xn--bcher-kva.example:443",
         ] {
             assert!(Target::parse(valid).is_some());
@@ -375,9 +437,108 @@ mod tests {
             "a.localhost:443",
             "metadata.google.internal:80",
             "[::ffff:127.0.0.1]:443",
+            "[::ffff:8.8.8.8]:443",
+            "2606:4700:4700::1111:443",
+            "[2606:4700:4700::1111%1]:443",
+            "[2606:4700:4700::1111]:22",
+            "[1.1.1.1]:80",
         ] {
             assert!(Target::parse(invalid).is_none(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn rejects_forbidden_ipv6_even_with_other_public_answers() {
+        let public_v6 = "[2606:4700:4700::1111]:443".parse().unwrap();
+        let public_v4 = "8.8.8.8:443".parse().unwrap();
+        let local = ["2001:4860:4860::8888".parse().unwrap()];
+        for answer in [vec![public_v6], vec![public_v4, public_v6]] {
+            assert_eq!(allowed_addresses(answer.clone(), &local).unwrap(), answer);
+        }
+        for blocked in [
+            "[::]:443",
+            "[::1]:443",
+            "[::ffff:1.1.1.1]:443",
+            "[::ffff:10.0.0.1]:443",
+            "[64:ff9b::a00:1]:443",
+            "[64:ff9b:1::a00:1]:443",
+            "[100::1]:443",
+            "[2001::1]:443",
+            "[2001:2::1]:443",
+            "[2001:20::1]:443",
+            "[2001:db8::1]:443",
+            "[2001:4860:4860::8888]:443",
+            "[2002:7f00:1::]:443",
+            "[2620:4f:8000::1]:443",
+            "[3fff:fff::1]:443",
+            "[fc00::1]:443",
+            "[fd00:ec2::254]:443",
+            "[fe80::1]:443",
+            "[ff02::1]:443",
+            "[2606:4700:4700::1111%1]:443",
+        ] {
+            let answer = vec![public_v6, public_v4, blocked.parse().unwrap()];
+            assert_eq!(
+                allowed_addresses(answer, &local).unwrap_err().kind(),
+                ErrorKind::PermissionDenied,
+                "{blocked}"
+            );
+        }
+    }
+
+    #[test]
+    fn cache_hits_recheck_local_ipv6() {
+        let cache = DnsCache::default();
+        let key = ("example.test.".to_owned(), 443);
+        let now = Instant::now();
+        let v6: SocketAddr = "[2606:4700:4700::1111]:443".parse().unwrap();
+        let answer = vec!["1.1.1.1:443".parse().unwrap(), v6];
+        resolve(&cache, key.clone(), now, |_, _| Ok(answer), local).unwrap();
+        let result = resolve(&cache, key, now, no_lookup, || Ok(vec![v6.ip()]));
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::PermissionDenied);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fallback_starts_only_after_delay_or_failure() -> io::Result<()> {
+        let start = tokio::time::Instant::now();
+        let fast = race(async { Ok(1) }, async { panic!("unexpected fallback") }).await?;
+        assert_eq!(fast, 1);
+        let refused = async { Err(ErrorKind::ConnectionRefused.into()) };
+        let fallback = race(refused, async { Ok(2) }).await?;
+        assert_eq!(fallback, 2);
+        assert_eq!(start.elapsed(), Duration::ZERO);
+
+        let stalled = std::future::pending();
+        assert_eq!(race(stalled, async { Ok(3) }).await?, 3);
+        assert!((FAMILY_DELAY..FAMILY_DELAY * 2).contains(&start.elapsed()));
+        let slow = async {
+            tokio::time::sleep(FAMILY_DELAY * 2).await;
+            Ok(4)
+        };
+        let refused = async { Err(ErrorKind::ConnectionRefused.into()) };
+        assert_eq!(race(slow, refused).await?, 4);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tcp_can_fall_back_in_either_direction() -> io::Result<()> {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+        for (unavailable, receiver) in [("[::1]:0", "127.0.0.1:0"), ("127.0.0.1:0", "[::1]:0")] {
+            let receiver = TcpListener::bind(receiver).await?;
+            let destination = receiver.local_addr()?;
+            let addresses = Addresses::new(vec![unavailable.parse().unwrap(), destination]);
+            let mut stream = addresses.connect().await?;
+            assert_eq!(stream.peer_addr()?, destination);
+            stream.write_all(b"ok").await?;
+            let (mut peer, _) = receiver.accept().await?;
+            let mut data = [0; 2];
+            peer.read_exact(&mut data).await?;
+            assert_eq!(&data, b"ok");
+        }
+        Ok(())
     }
 
     #[test]

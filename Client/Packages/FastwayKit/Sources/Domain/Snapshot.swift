@@ -19,12 +19,28 @@ public struct ConnectionQuality: Equatable, Sendable {
     public let failures: Int
     public let standbyRecoveries: Int
     public let medianMilliseconds: Int?
+    public let preconnectHits: Int
+    public let tcpFailures: Int?
+    public let tlsFailures: Int?
+    public let quicFailures: Int?
+    public let connectFailures: Int?
+    public let backoffWaits: Int?
 
-    public init(successes: Int, failures: Int, standbyRecoveries: Int, medianMilliseconds: Int?) {
+    public init(
+        successes: Int, failures: Int, standbyRecoveries: Int, medianMilliseconds: Int?, preconnectHits: Int = 0,
+        tcpFailures: Int? = nil, tlsFailures: Int? = nil, quicFailures: Int? = nil, connectFailures: Int? = nil,
+        backoffWaits: Int? = nil
+    ) {
         self.successes = successes
         self.failures = failures
         self.standbyRecoveries = standbyRecoveries
         self.medianMilliseconds = medianMilliseconds
+        self.preconnectHits = preconnectHits
+        self.tcpFailures = tcpFailures
+        self.tlsFailures = tlsFailures
+        self.quicFailures = quicFailures
+        self.connectFailures = connectFailures
+        self.backoffWaits = backoffWaits
     }
 
     public var attempts: Int { successes + failures + standbyRecoveries }
@@ -74,7 +90,8 @@ public struct EngineSnapshot: Sendable {
     }
 
     public var supportsPrivateServer: Bool {
-        quality != nil && catalog.providers.isEmpty && catalog.groups.contains { group in
+        guard quality != nil, catalog.providers.isEmpty, !catalog.groups.contains(where: { $0.kind == "adaptive" }) else { return false }
+        return catalog.groups.contains { group in
             group.nodes.contains { $0.kind == "fastway-mtls" && $0.network == "h2" }
         }
     }

@@ -1,5 +1,6 @@
 use super::timestamp_at;
 use crate::outbound::{BoxStream, Destination};
+use serde::{Serialize, Serializer};
 use std::{
     collections::HashMap,
     sync::{
@@ -34,6 +35,80 @@ struct FlowInfo {
     upload: AtomicU64,
     download: AtomicU64,
     cancel: CancellationToken,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Connections {
+    upload_total: u64,
+    download_total: u64,
+    connections: Vec<ActiveFlow>,
+}
+
+struct ActiveFlow(u64, Arc<FlowInfo>);
+
+impl Serialize for ActiveFlow {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Record<'a> {
+            id: String,
+            metadata: Metadata<'a>,
+            upload: u64,
+            download: u64,
+            start: String,
+            chains: &'a [String],
+            rule: &'a str,
+            rule_payload: &'a str,
+        }
+
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Metadata<'a> {
+            host: &'a str,
+            #[serde(rename = "destinationIP")]
+            destination_ip: &'a str,
+            destination_port: String,
+            network: &'static str,
+            multiplexed: bool,
+            preconnected: bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            private_transport: Option<&'static str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            traffic_class: Option<super::private::TrafficClass>,
+        }
+
+        let Self(id, info) = self;
+        let destination = &info.destination;
+        let trace = &info.trace;
+        let (host, destination_ip) = match destination.ip {
+            Some(_) => ("", destination.host.as_str()),
+            None => (destination.host.as_str(), ""),
+        };
+        Record {
+            id: id.to_string(),
+            metadata: Metadata {
+                host,
+                destination_ip,
+                destination_port: destination.port.to_string(),
+                network: match trace.network {
+                    crate::config::Network::Tcp => "tcp",
+                    crate::config::Network::Udp => "udp",
+                },
+                multiplexed: trace.multiplexed,
+                preconnected: trace.preconnected,
+                private_transport: trace.private_transport.map(|transport| transport.id()),
+                traffic_class: trace.traffic,
+            },
+            upload: info.upload.load(Ordering::Relaxed),
+            download: info.download.load(Ordering::Relaxed),
+            start: timestamp_at(info.started),
+            chains: &trace.chain,
+            rule: &trace.rule,
+            rule_payload: &trace.payload,
+        }
+        .serialize(serializer)
+    }
 }
 
 pub struct Trace {
@@ -110,42 +185,30 @@ impl Stats {
         (up, down, self.active.load(Ordering::Relaxed))
     }
 
+    #[cfg(any(test, feature = "mobile"))]
     pub fn connections(&self) -> serde_json::Value {
-        let (upload, download, _) = self.totals();
-        let connections: Vec<_> = self
+        serde_json::json!(self.connection_snapshot())
+    }
+
+    pub(crate) fn connection_snapshot(&self) -> impl Serialize + use<> {
+        let (upload_total, download_total, _) = self.totals();
+        let connections = self
             .flows
             .as_ref()
             .map(|flows| {
-                flows.read().unwrap().iter().map(|(id, info)| {
-                let host = &info.destination.host;
-                let mut record = serde_json::json!({
-                    "id": id.to_string(),
-                    "metadata": {
-                        "host": if info.destination.ip.is_some() { "" } else { host },
-                        "destinationIP": if info.destination.ip.is_some() { host } else { "" },
-                        "destinationPort": info.destination.port.to_string(),
-                        "network": match info.trace.network { crate::config::Network::Tcp => "tcp", crate::config::Network::Udp => "udp" },
-                        "multiplexed": info.trace.multiplexed,
-                        "preconnected": info.trace.preconnected,
-                    },
-                    "upload": info.upload.load(Ordering::Relaxed),
-                    "download": info.download.load(Ordering::Relaxed),
-                    "start": timestamp_at(info.started),
-                    "chains": info.trace.chain,
-                    "rule": info.trace.rule,
-                    "rulePayload": info.trace.payload,
-                });
-                if let Some(transport) = info.trace.private_transport {
-                    record["metadata"]["privateTransport"] = transport.id().into();
-                }
-                if let Some(class) = info.trace.traffic {
-                    record["metadata"]["trafficClass"] = serde_json::json!(class);
-                }
-                record
-            }).collect()
+                flows
+                    .read()
+                    .unwrap()
+                    .iter()
+                    .map(|(&id, info)| ActiveFlow(id, info.clone()))
+                    .collect()
             })
             .unwrap_or_default();
-        serde_json::json!({"uploadTotal":upload,"downloadTotal":download,"connections":connections})
+        Connections {
+            upload_total,
+            download_total,
+            connections,
+        }
     }
 
     pub fn close(&self, id: u64) -> bool {

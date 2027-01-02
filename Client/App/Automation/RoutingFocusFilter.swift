@@ -4,6 +4,7 @@ import Automation
 struct RoutingFocusFilter: SetFocusFilterIntent {
     static let title: LocalizedStringResource = "Set Routing Mode"
     static let description = IntentDescription("Changes the routing mode while this Focus is on, then restores the previous mode.")
+    @available(macOS 27, *)
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
 
     @Parameter(title: "Routing Mode") var mode: RoutingModeOption?

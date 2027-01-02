@@ -279,6 +279,18 @@ impl Session {
 
     fn choice_for(&mut self, destination: &Destination) -> Choice {
         self.refresh();
+        if matches!(self.choice.policy, Policy::Automatic(_))
+            && destination.ip.is_some_and(|ip| ip.is_ipv6())
+            && matches!(
+                self.choice.transport,
+                Transport::WireGuard | Transport::Socks4a | Transport::Socks4
+            )
+        {
+            return Choice {
+                transport: Transport::H2,
+                ..self.choice
+            };
+        }
         if !self.choice.by_traffic() {
             return self.choice;
         }

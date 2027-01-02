@@ -55,7 +55,7 @@ final class DataTableCoordinator<Row: Identifiable, Content: View>: NSObject, NS
 where Row.ID: Hashable {
     private var parent: DataTable<Row, Content>
     private weak var table: DataTableView?
-    private var positions: [Row.ID: Int] = [:]
+    private var positions: [Row.ID: Int]?
     private var isSynchronizing = false
     private var width: CGFloat = 0
 
@@ -74,14 +74,14 @@ where Row.ID: Hashable {
     }
 
     func update(_ next: DataTable<Row, Content>) {
-        let changed = parent.rows.count != next.rows.count || !zip(parent.rows, next.rows).allSatisfy { $0.id == $1.id }
+        let changed = parent.rows.count != next.rows.count || !parent.rows.elementsEqual(next.rows) { $0.id == $1.id }
         parent = next
         if changed { reload() } else { refreshVisibleRows() }
         synchronizeSelection()
     }
 
     private func reload() {
-        positions = Dictionary(parent.rows.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        positions = nil
         isSynchronizing = true
         table?.reloadData()
         isSynchronizing = false
@@ -98,7 +98,12 @@ where Row.ID: Hashable {
 
     private func synchronizeSelection() {
         guard let table else { return }
-        let wanted = IndexSet(parent.selection.ids.compactMap { positions[$0] })
+        let ids = parent.selection.ids
+        if !ids.isEmpty, positions == nil {
+            positions = Dictionary(parent.rows.enumerated().lazy.map { ($0.element.id, $0.offset) },
+                                   uniquingKeysWith: { first, _ in first })
+        }
+        let wanted = IndexSet(ids.compactMap { positions?[$0] })
         guard wanted != table.selectedRowIndexes else { return }
         isSynchronizing = true
         table.selectRowIndexes(wanted, byExtendingSelection: false)

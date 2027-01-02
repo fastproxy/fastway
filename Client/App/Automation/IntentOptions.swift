@@ -42,10 +42,11 @@ enum ConnectionMethodOption: String, AppEnum {
 }
 
 enum PageOption: String, AppEnum {
-    case overview, traffic, nodes, rules, privateServer
+    case overview, traffic, nodes, rules, privateServer, companyVPN
 
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "Page"
     static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
-        .overview: "Overview", .traffic: "Traffic", .nodes: "Nodes", .rules: "Rules", .privateServer: "Private Server"
+        .overview: "Overview", .traffic: "Traffic", .nodes: "Nodes", .rules: "Rules", .privateServer: "Private Server",
+        .companyVPN: "Company VPN"
     ]
 }

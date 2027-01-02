@@ -53,19 +53,21 @@ final class CoreBridge {
     static CompletableFuture<JSONObject> send(Context context, long session, JSONObject request, byte[] data) {
         Context app = context.getApplicationContext();
         String json = request.toString();
+        String operation = request.optString("op");
         try {
             return CompletableFuture.supplyAsync(() -> {
                 try {
-                    String directory = CoreFiles.directory(app);
-                    if (session != 0) return invoke(directory, session, json, data);
+                    if (session != 0) return invoke(CoreFiles.directory(app), session, json, data);
                     synchronized (PROFILE) {
                         var state = FastwayVpnService.state();
                         if (state != FastwayVpnService.State.IDLE && state != FastwayVpnService.State.FAILED) {
                             return error("VPN 状态已变化，请重试。");
                         }
+                        String directory = operation.equals("status")
+                                ? CoreFiles.forStatus(app) : CoreFiles.directory(app);
                         JSONObject result = invoke(directory, 0, json, data);
                         if (!result.has("error")) {
-                            switch (request.optString("op")) {
+                            switch (operation) {
                                 case "status", "preview" -> { }
                                 default -> revision++;
                             }

@@ -1,6 +1,22 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%lld active connections": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个活动连接"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 個作用中連線"
+          }
+        }
+      }
+    },
     "1 min": {
       "localizations": {
         "zh-Hans": {
@@ -157,6 +173,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "60 秒前"
+          }
+        }
+      }
+    },
+    "Connected for %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已连接 %@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已連線 %@"
           }
         }
       }
@@ -349,6 +381,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "時間範圍"
+          }
+        }
+      }
+    },
+    "Timed Out": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "超时"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "逾時"
           }
         }
       }

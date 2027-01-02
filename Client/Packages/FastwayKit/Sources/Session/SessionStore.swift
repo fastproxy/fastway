@@ -45,6 +45,11 @@ public final class SessionStore {
     public private(set) var measuringNodes: Set<String> = []
     public private(set) var downloads: [UInt64: DownloadTest] = [:]
     public private(set) var privateServer: PrivateServerStore?
+    public private(set) var companyVPNSettings: CompanyVPNSettings?
+    public private(set) var companyVPNUnreadable = false
+    public private(set) var companyVPNStatus: CompanyVPNState = .disconnected
+    public var companyVPNDraft = CompanyVPNDraft(nil)
+    private var companyLoginAvailable = false
     public let traffic = TrafficMeter()
 
     @ObservationIgnored public var onUnexpectedDisconnect: ((SessionNotice) -> Void)?
@@ -53,18 +58,21 @@ public final class SessionStore {
 
     @ObservationIgnored private let engine: any EngineService
     @ObservationIgnored private let pollInterval: Duration
-    @ObservationIgnored private let logger = Logger(subsystem: "com.aiomni.fastway.client", category: "session")
+    @ObservationIgnored private let logger = Logger(subsystem: "com.aiomni.fastway", category: "session")
     private static let recoveryDelays: [Duration] = [.seconds(5), .seconds(10), .seconds(20)]
     @ObservationIgnored private var recoveredAt: ContinuousClock.Instant?
     @ObservationIgnored private var recoveryTask: Task<Void, Never>?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var measurementTasks: [String: Task<ClientError?, Never>] = [:]
+    @ObservationIgnored private var downloadTask: Task<ClientError?, Never>?
+    @ObservationIgnored private var downloadSequence = 0
     @ObservationIgnored private var importTask: Task<ClientError?, Never>?
     @ObservationIgnored private var startTask: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var requestSequence = 0
     @ObservationIgnored private var appliedSequence = 0
     @ObservationIgnored private var catalogVersion = 0
+    @ObservationIgnored private var profileRead = 0
     @ObservationIgnored private var catalogRevision: UInt64?
     @ObservationIgnored private var rulesRevision: UInt64?
     @ObservationIgnored private var missedPolls = 0
@@ -77,6 +85,7 @@ public final class SessionStore {
         hasRememberedSelections = engine.hasRememberedSelections
         transport = engine.preferredTransport
         profileName = engine.profileName
+        loadCompanyVPN()
     }
 
     public var hasProfile: Bool { profileName != nil }
@@ -91,7 +100,53 @@ public final class SessionStore {
     public var usesStandbyProfile: Bool { catalog.standbyUntil != nil }
     public var isBusy: Bool { (phase.isChanging && phase != .recoveringTunnel) || isEditingProfile }
     public var canEditProfile: Bool { phase == .disconnected && !isEditingProfile }
-    public var canChangeTransport: Bool { engine.supportsTransportChanges && (canEditProfile || phase == .connected) }
+    public var canChangeTransport: Bool {
+        engine.supportsTransportChanges && (canEditProfile || (phase == .connected && !companyVPNActive))
+    }
+
+    public var companyVPNActive: Bool { companyVPNStatus.active }
+    public var canConnectCompanyVPN: Bool {
+        phase == .connected && companyVPNSettings != nil && !companyVPNActive && companyLoginAvailable
+    }
+
+    public func saveCompanyVPN(_ settings: CompanyVPNSettings?) throws {
+        guard canEditProfile else { throw CompanyVPNIssue.busy }
+        try engine.saveCompanyVPN(settings)
+        companyVPNSettings = settings
+        companyVPNUnreadable = false
+        companyVPNDraft = CompanyVPNDraft(settings)
+        if notice == .connectionFailed(.companyVPNConfiguration) { notice = nil }
+    }
+
+    public func connectCompanyVPN(keyPassword: String, password: String) throws {
+        defer { syncCompanyVPN() }
+        guard canConnectCompanyVPN, engine.canConnectCompanyVPN else { throw CompanyVPNIssue.unavailable }
+        try engine.connectCompanyVPN(keyPassword: keyPassword, password: password)
+    }
+
+    public func disconnectCompanyVPN() throws {
+        guard phase == .connected, companyVPNActive, companyVPNStatus != .stopping else { return }
+        defer { syncCompanyVPN() }
+        try engine.disconnectCompanyVPN()
+    }
+
+    private func loadCompanyVPN() {
+        do {
+            companyVPNSettings = try engine.companyVPNSettings()
+            companyVPNUnreadable = false
+        } catch {
+            companyVPNSettings = nil
+            companyVPNUnreadable = true
+        }
+        companyVPNDraft = CompanyVPNDraft(companyVPNSettings)
+    }
+
+    private func syncCompanyVPN() {
+        let state = phase.isOnline ? engine.companyVPNStatus : .disconnected
+        if companyVPNStatus != state { companyVPNStatus = state }
+        let available = phase == .connected && companyVPNSettings != nil && !state.active && engine.canConnectCompanyVPN
+        if companyLoginAvailable != available { companyLoginAvailable = available }
+    }
 
     public var canToggleConnection: Bool {
         guard !isBusy else { return false }
@@ -148,6 +203,7 @@ public final class SessionStore {
                 transport = engine.activeTransport
                 phase = .connected
                 connectedSince = .now
+                loadCompanyVPN()
                 apply(snapshot, sampled: true)
                 startPolling()
                 logger.info("Connected")
@@ -155,6 +211,7 @@ public final class SessionStore {
             } catch {
                 let failure = ClientError.wrap(error)
                 phase = engine.requiresCleanup ? .needsRecovery : .disconnected
+                loadCompanyVPN()
                 readSavedSelections()
                 present(.connectionFailed(failure))
                 if phase == .disconnected, failure == .tunnelFailed(.serviceUnavailable) {
@@ -236,6 +293,7 @@ public final class SessionStore {
         generation += 1
         recoveryTask?.cancel()
         pollTask?.cancel()
+        cancelOperations()
         do {
             try engine.disconnect()
         } catch {
@@ -260,9 +318,11 @@ public final class SessionStore {
         let previous = transport
         transport = next
         phase = .switchingTransport
+        clearDownloads()
         operationNotice = nil
         let current = generation
         return Task {
+            defer { if current == generation { syncCompanyVPN() } }
             do {
                 try await engine.setTransport(next)
                 guard current == generation else { return nil }
@@ -365,21 +425,45 @@ public final class SessionStore {
 
     @discardableResult
     public func measureDownload(node: ProxyNode, in group: String) -> Task<ClientError?, Never>? {
-        guard phase == .connected, node.canTestDownload, let id = node.engineID, !isTestingDownload else { return nil }
+        guard phase == .connected, node.canTestDownload, let id = node.engineID, downloadTask == nil,
+              catalog.group(named: group)?.nodes.contains(where: {
+                  $0.engineID == id && $0.name == node.name && $0.canTestDownload
+              }) == true else { return nil }
         downloads[id] = .testing
+        downloadSequence += 1
+        let sequence = downloadSequence
         let current = generation
-        return Task {
+        let task = Task<ClientError?, Never> {
+            let result: Result<Double, ClientError>
             do {
-                let rate = try await engine.measureDownload(node: node, in: group)
-                guard current == generation else { return nil }
+                try Task.checkCancellation()
+                result = .success(try await engine.measureDownload(node: node, in: group))
+            } catch {
+                result = .failure(ClientError.wrap(error))
+            }
+            guard current == generation, sequence == downloadSequence else { return nil }
+            downloadTask = nil
+            guard !Task.isCancelled else {
+                downloads[id] = nil
+                return nil
+            }
+            switch result {
+            case .success(let rate):
                 downloads[id] = .measured(bytesPerSecond: rate)
                 return nil
-            } catch {
-                guard current == generation else { return nil }
+            case .failure(let failure):
                 downloads[id] = .failed
-                return ClientError.wrap(error)
+                return failure
             }
         }
+        downloadTask = task
+        return task
+    }
+
+    private func clearDownloads() {
+        downloadTask?.cancel()
+        downloadTask = nil
+        downloads.removeAll()
     }
 
     @discardableResult
@@ -404,10 +488,51 @@ public final class SessionStore {
         importTask?.cancel()
     }
 
+    public var canAddSubscription: Bool {
+        canEditProfile && !usesStandbyProfile && (!hasProfile || subscriptions.first?.addGroup != nil)
+    }
+
+    public func canRemoveSubscription(_ source: Subscription) -> Bool {
+        canEditProfile && !usesStandbyProfile && !hasRememberedSelections
+            && subscriptions.count > 1 && source.canRemove && subscriptions.contains(source)
+    }
+
     @discardableResult
-    public func saveSubscription(address: String?, minutes: Int, provider: String? = nil) -> Task<ClientError?, Never>? {
-        editProfile(success: .subscriptionSaved(minutes: minutes)) {
-            try await $0.saveSubscription(address: address, minutes: minutes, provider: provider)
+    public func changeSubscription(
+        _ change: SubscriptionChange, confirmingPinReset: Bool = false
+    ) -> Task<ClientError?, Never>? {
+        guard canEditProfile, !usesStandbyProfile else { return nil }
+        switch change {
+        case .add(let address, let minutes):
+            guard canAddSubscription else { return nil }
+            return saveSubscription(address: address, minutes: minutes, source: nil)
+        case .update(let source, let address, let minutes):
+            guard subscriptions.contains(source) else { return nil }
+            let replacement = address == source.address ? nil : address
+            guard replacement == nil || !hasRememberedSelections || confirmingPinReset else { return nil }
+            return saveSubscription(address: replacement, minutes: minutes, source: source)
+        case .remove(let source):
+            guard canRemoveSubscription(source) else { return nil }
+            return editProfile(success: .subscriptionRemoved) { try await $0.changeSubscription(change) }
+        case .policy(let policy):
+            guard let current = subscriptions.first?.autoPolicy, current != policy else { return nil }
+            return editProfile(success: .subscriptionPolicySaved) { try await $0.changeSubscription(change) }
+        }
+    }
+
+    private func saveSubscription(address: String?, minutes: Int, source: Subscription?) -> Task<ClientError?, Never>? {
+        editProfile(success: .subscriptionSaved(minutes: minutes)) { [subscriptions] engine in
+            guard Subscription.refreshRange.contains(minutes) else { throw ClientError.invalidSubscription }
+            if let address {
+                guard Subscription.isValid(address: address) else { throw ClientError.invalidSubscription }
+                guard !subscriptions.contains(where: { $0.address == address }) else { throw ClientError.subscriptionExists }
+            }
+            if let source {
+                try await engine.changeSubscription(.update(source, address: address, minutes: minutes))
+            } else {
+                guard let address else { throw ClientError.invalidSubscription }
+                try await engine.changeSubscription(.add(address: address, minutes: minutes))
+            }
         }
     }
 
@@ -491,10 +616,15 @@ public final class SessionStore {
     }
 
     private func loadProfileDetails() async {
+        profileRead += 1
+        let read = profileRead
         readSavedSelections()
         do {
-            subscriptions = try await engine.subscriptions()
+            let sources = try await engine.subscriptions()
+            guard read == profileRead else { return }
+            subscriptions = sources
         } catch {
+            guard read == profileRead else { return }
             operationNotice = .operationFailed(ClientError.wrap(error))
         }
         await loadSavedCatalog()
@@ -562,6 +692,7 @@ public final class SessionStore {
         case .healthy:
             if notice == .proxyOverridden { notice = nil }
         case .proxyOverridden:
+            if companyLoginAvailable { companyLoginAvailable = false }
             if notice != .proxyOverridden { present(.proxyOverridden) }
         case .engineExited: return end(with: .engineExited)
         case .recoveryLost: return end(with: .recoveryLost)
@@ -597,6 +728,7 @@ public final class SessionStore {
         recoveredAt = nil
         recoveryFault = engine.tunnelFault
         phase = .recoveringTunnel
+        companyLoginAvailable = false
         startPolling()
         recoveryTask = Task {
             let confirmed = await engine.confirmTunnelLoss()
@@ -617,6 +749,7 @@ public final class SessionStore {
                     recoveryFault = nil
                     missedPolls = 0
                     phase = .connected
+                    if companyVPNSettings != nil { try? await readSnapshot(sampled: false) }
                     return
                 } catch {
                     guard current == generation, !Task.isCancelled else { return }
@@ -662,6 +795,7 @@ public final class SessionStore {
     }
 
     private func apply(_ snapshot: EngineSnapshot, sampled: Bool) {
+        syncCompanyVPN()
         if mode != snapshot.mode { mode = snapshot.mode }
         if proxyPort != snapshot.proxyPort { proxyPort = snapshot.proxyPort }
         if standby != snapshot.standby { standby = snapshot.standby }
@@ -697,7 +831,7 @@ public final class SessionStore {
         measurements.removeAll()
         measuringNodes.removeAll()
         refreshingProviders.removeAll()
-        downloads.removeAll()
+        clearDownloads()
         savingSelection = false
     }
 
@@ -723,6 +857,8 @@ public final class SessionStore {
         resetRevisions()
         transport = engine.preferredTransport
         phase = needsRecovery ? .needsRecovery : .disconnected
+        loadCompanyVPN()
+        syncCompanyVPN()
         notice = next
         operationNotice = nil
         if !needsRecovery { Task { await loadSavedCatalog() } }
@@ -737,6 +873,16 @@ public final class SessionStore {
 
     private func publish(_ next: Catalog) {
         catalogVersion += 1
+        if !downloads.isEmpty {
+            let valid = Set(next.groups.flatMap { $0.nodes.compactMap(\.engineID) })
+            for (id, result) in downloads where !valid.contains(id) {
+                if result == .testing {
+                    downloadTask?.cancel()
+                    downloadTask = nil
+                }
+                downloads[id] = nil
+            }
+        }
         if catalog != next { catalog = next }
     }
 

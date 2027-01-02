@@ -82,31 +82,33 @@ class PrivateUdpFixture(GatewayTestCase):
         return engine
 
     @staticmethod
-    def reserve_port(reservation):
+    def reserve_port(reservation, host=LOCAL):
         for attempt in range(8):
-            with socket.socket() as probe:
-                probe.bind((LOCAL, 0))
+            with socket.socket(reservation.family) as probe:
+                probe.bind((host, 0))
                 port = probe.getsockname()[1]
                 try:
-                    reservation.bind((LOCAL, port))
+                    reservation.bind((host, port))
                     return port
                 except OSError as error:
                     if error.errno != errno.EADDRINUSE or attempt == 7:
                         raise
 
-    def gateway(self, *extra, executable=SERVER, port=None):
+    def gateway(self, *extra, executable=SERVER, port=None, ipv6=False):
+        family, host = (socket.AF_INET6, "::1") if ipv6 else (socket.AF_INET, LOCAL)
         quic_only = any(x in extra for x in ("--hysteria2", "--quic-bbr", "--hysteria2-bbr", "--fwp-h3"))
-        with socket.socket(type=socket.SOCK_DGRAM) as reservation:
+        with socket.socket(family, socket.SOCK_DGRAM) as reservation:
             if port is None:
-                port = self.reserve_port(reservation)
+                port = self.reserve_port(reservation, host)
             elif quic_only:
-                reservation.bind((LOCAL, port))
+                reservation.bind((host, port))
             if quic_only:
                 # Allocate the test client while the server's UDP port is still reserved.
-                client = self.ctx.enter_context(socket.socket(type=socket.SOCK_DGRAM))
-                client.connect((LOCAL, port))
+                client = self.ctx.enter_context(socket.socket(family, socket.SOCK_DGRAM))
+                client.connect((host, port))
                 client.settimeout(0.05)
-        command = [executable, "--listen", f"{LOCAL}:{port}",
+        listen = f"[{host}]:{port}" if ipv6 else f"{host}:{port}"
+        command = [executable, "--listen", listen,
                    "--credentials-dir", self.pair / "server", *extra]
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.gateway_process = process
@@ -120,7 +122,7 @@ class PrivateUdpFixture(GatewayTestCase):
             if process.poll() is not None:
                 self.fail(f"gateway exited {process.returncode}: {process.communicate()}")
             try:
-                with verify.dial(port):
+                with socket.create_connection((host, port), timeout=5):
                     return port
             except ConnectionRefusedError:
                 time.sleep(0.02)
@@ -295,7 +297,16 @@ class PrivateUdp(PrivateUdpFixture):
                 stream.sendall(payload)
                 self.assertEqual(stream.recv(1), b"")
 
-    def test_private_client_blocks_local_and_ipv6_before_dial(self):
+    def test_ipv6_datagram_uses_brackets_over_an_ipv4_gateway(self):
+        mock = self.peer()
+        self.engine(mock.port)
+        packet = frame(("2606:4700:4700::1111", 443), b"payload")
+        self.client.sendto(packet, self.relay)
+        self.assertEqual(self.client.recvfrom(4096), (packet, self.relay))
+        self.assertEqual(mock.targets, [b"[2606:4700:4700::1111]:443"])
+        self.assertEqual(mock.packets, [b"payload"])
+
+    def test_private_client_blocks_local_and_reserved_before_dial(self):
         mock = self.peer()
         self.engine(mock.port)
         for dest in [(LOCAL, 443), ("10.0.0.1", 3478), ("printer.local", 443),

@@ -9,13 +9,15 @@ import WidgetKit
 final class SystemAutomation {
     let focus: FocusRouting
     private let session: SessionStore
-    private let publisher = ControlStatePublisher()
+    private let automation: ConnectionAutomation
+    private var publisher: ControlStatePublisher?
 
     init(session: SessionStore) {
         self.session = session
         let focus = FocusRouting(session: session)
         self.focus = focus
         let automation = ConnectionAutomation(session: session)
+        self.automation = automation
         AppDependencyManager.shared.add(dependency: automation)
         AppDependencyManager.shared.add(dependency: focus)
         let control = ConnectionSwitch { isOn in
@@ -26,7 +28,10 @@ final class SystemAutomation {
         AppDependencyManager.shared.add(dependency: control)
     }
 
-    func start() {
+    func start(isolated: Bool) {
+        Task { await automation.start(arguments: CommandLine.arguments) }
+        guard !isolated else { return }
+        publisher = ControlStatePublisher()
         ControlCenter.shared.reloadControls(ofKind: ControlState.kind)
         observeConnection()
         Task {
@@ -46,7 +51,7 @@ final class SystemAutomation {
     }
 
     private func publish(_ isConnected: Bool) {
-        guard publisher.isConnected != isConnected else { return }
+        guard let publisher, publisher.isConnected != isConnected else { return }
         publisher.publish(isConnected)
         ControlCenter.shared.reloadControls(ofKind: ControlState.kind)
     }

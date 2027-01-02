@@ -27,6 +27,14 @@ const IDLE: Duration = Duration::from_secs(300);
 const PARENT_IDLE: Duration = Duration::from_secs(90);
 const MAX_HEADER: u64 = 8192;
 
+fn host_port(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
 enum Target<'a> {
     Web(crate::target::Target<'a>),
     Datagram(&'static datagram::Service),
@@ -243,6 +251,8 @@ mod tests {
                 "CONNECT 127.0.0.1:443 HTTP/1.1\r\nHost: 127.0.0.1:443\r\n",
                 403,
             ),
+            ("CONNECT [::1]:443 HTTP/1.1\r\nHost: [::1]:443\r\n", 403),
+            ("CONNECT ::1:443 HTTP/1.1\r\nHost: ::1:443\r\n", 400),
         ] {
             let (mut client, server) = duplex(512);
             client

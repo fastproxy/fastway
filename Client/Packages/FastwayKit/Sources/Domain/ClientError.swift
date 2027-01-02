@@ -5,14 +5,16 @@ public enum ClientError: Error, Equatable, Sendable {
     case invalidSubscription, engineStartFailed, tunnelAuthorizationRequired, tunnelAuthorizationCancelled, tunnelFailed(TunnelFault), requestFailed(Int)
     case noNetworkService, networkPermissionDenied, networkConfigurationFailed(Int), anotherInstanceRunning
     case savedSelectionUnavailable, savedSelectionLimit, profileRejected(ProfileIssue), subscriptionExists
+    case subscriptionEditFailed
     case companyVPNConfiguration, proxyUnreachable, proxyOverridden, tunnelWithdrawalTimeout, unknown(String)
 
     public var message: String {
         switch self {
         case .invalidProfile: tr("No usable nodes or unsupported configuration fields")
-        case .companyVPNConfiguration: tr("Check your company VPN settings in the AppKit client.")
+        case .companyVPNConfiguration: tr("Review your settings on the Company VPN page.")
         case .profileRejected(let issue): issue.message
-        case .subscriptionExists: tr("This configuration already has a subscription. Edit it instead.")
+        case .subscriptionExists: tr("This subscription address is already in use.")
+        case .subscriptionEditFailed: tr("Couldn’t change the subscription. Edit custom groups in YAML.")
         case .profileTooLarge: tr("Configuration exceeds 20 MB")
         case .missingProfile: tr("No configuration")
         case .missingEngine: tr("Fastway engine missing. Reinstall Fastway.")

@@ -28,6 +28,8 @@ private struct GroupTile: View {
     let chooseNode: () -> Void
 
     var body: some View {
+        let node = group.currentNode
+        let title = node?.label.name ?? (group.current ?? group.pinned).map { NodeLabel($0).name } ?? tr("Not selected")
         Tile {
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -41,13 +43,14 @@ private struct GroupTile: View {
                     Text(title)
                         .font(.system(size: 22, weight: .medium))
                         .lineLimit(1)
+                        .truncationMode(.middle)
                         .help(title)
                         .padding(.top, 6)
                 }
                 .accessibilityElement(children: .combine)
                 Spacer(minLength: 6)
                 HStack(spacing: 6) {
-                    if let value = group.currentNode?.milliseconds {
+                    if let value = node?.milliseconds {
                         let latency = online ? "\(value) ms" : tr("Last \(String(value)) ms")
                         ViewThatFits(in: .horizontal) {
                             if online {
@@ -61,6 +64,12 @@ private struct GroupTile: View {
                         }
                         .monospacedDigit()
                         .layoutPriority(1)
+                    } else if node == nil, let notice = group.missingPinNotice {
+                        Text(notice)
+                            .font(.callout)
+                            .foregroundStyle(Theme.Status.warning)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                     } else {
                         Text(tr("Not tested")).foregroundStyle(Theme.Text.secondary)
                     }
@@ -73,8 +82,6 @@ private struct GroupTile: View {
             }
         }
     }
-
-    private var title: String { group.currentNode?.label.name ?? group.current ?? tr("Not selected") }
 }
 
 private struct SubscriptionTile: View {
@@ -207,8 +214,9 @@ struct ProxyFooter: View {
             if let port = session.proxyPort {
                 localProxy("127.0.0.1:\(port)")
                 Spacer(minLength: 0)
-                if let quality = session.quality, quality.attempts > 0 {
-                    metrics(quality)
+                if session.mode != .direct {
+                    if let quality = session.quality, quality.attempts > 0 { metrics(quality) }
+                    RouteDetailsButton(session: session)
                 }
             }
         }

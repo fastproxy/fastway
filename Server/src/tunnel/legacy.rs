@@ -3,7 +3,10 @@ mod mieru;
 #[path = "../../../Shared/snell.rs"]
 mod snell;
 
-use std::{future::ready, net::Ipv4Addr};
+use std::{
+    future::ready,
+    net::{Ipv4Addr, Ipv6Addr},
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
@@ -75,9 +78,16 @@ fn authority(request: &[u8], protocol: Transport) -> Result<String> {
         (Transport::Mieru, [5, 1, 0, 1, a, b, c, d, port @ ..]) if port.len() == 2 => {
             (Ipv4Addr::new(*a, *b, *c, *d).to_string(), port)
         }
+        (Transport::Mieru, [5, 1, 0, 4, rest @ ..]) if rest.len() == 18 => {
+            let (ip, port) = rest.split_at(16);
+            (Ipv6Addr::from(<[u8; 16]>::try_from(ip)?).to_string(), port)
+        }
         _ => bail!("invalid paired CONNECT request"),
     };
-    Ok(format!("{host}:{}", u16::from_be_bytes([port[0], port[1]])))
+    Ok(super::host_port(
+        &host,
+        u16::from_be_bytes(port.try_into()?),
+    ))
 }
 
 struct Snell<S> {

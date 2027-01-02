@@ -23,7 +23,7 @@ The study ranks paths by the time to complete the same work. Privacy and bandwid
 
 The timing tables use the browser and network stack named in each trial. Android uses a VPN service and an in-process packet relay. To repeat the workload, record the app selection, the actual protocol and whether the browser reused a session. In [phone gateway mode](../Android/README.md#private-gateway), a QUIC transport to the gateway does not carry browser UDP. Confirm whether the browser fell back to TCP before comparing page times.
 
-Before repeating a browser trial on Android, [verify app coverage and the receiving peer](benchmarks.md#android-025-routing-checks). One page can mix direct and proxied resources. Report those paths separately and keep the browser workload distinct from a single bulk download.
+For a repeat trial, hold the browser, entry family, destination family and connection reuse policy constant. A [dual-stack gateway](../deploy/private-proxy.en.md#dual-stack) can change its exit family while the selected node stays the same. Split these trials before comparing page times.
 
 ## Repeat the comparison with current profiles
 

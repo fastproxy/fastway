@@ -2,9 +2,9 @@ import Darwin
 import notify
 
 public enum ControlState {
-    public static let kind = "com.aiomni.fastway.client.connection"
+    public static let kind = "com.aiomni.fastway.connection"
 
-    static var channel: String { "user.uid.\(getuid()).com.aiomni.fastway.client.connected" }
+    static var channel: String { "user.uid.\(getuid()).com.aiomni.fastway.connected" }
 
     public static var isConnected: Bool {
         var token: Int32 = 0

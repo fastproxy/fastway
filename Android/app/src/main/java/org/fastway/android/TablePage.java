@@ -4,10 +4,9 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.os.PersistableBundle;
-import android.text.Editable;
-import android.text.TextUtils;
-import android.text.TextWatcher;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
@@ -31,7 +30,7 @@ import java.util.function.Supplier;
 abstract class TablePage<T> extends Page {
     private final LinearLayout root = column();
     private final LinearLayout toolbar = row();
-    private final LinearLayout unavailable = tile(null);
+    private final View unavailable;
     private final TextView reason = label("", 15);
     private final ListView list = new ListView(host);
     private final RowAdapter adapter = new RowAdapter();
@@ -48,26 +47,24 @@ abstract class TablePage<T> extends Page {
             new ArrayBlockingQueue<>(1), new ThreadPoolExecutor.DiscardOldestPolicy());
     private int generation;
 
-    TablePage(MainActivity host, String hint, String actionTitle) {
+    TablePage(MainActivity host, Navigation.Screen screen, String hint, String actionTitle) {
         super(host);
         int pad = dp(20);
         root.setPadding(pad, dp(8), pad, 0);
         search = input("", hint, 256);
         search.setSaveEnabled(false);
-        search.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-        search.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override public void afterTextChanged(Editable s) { filterChanged(); }
-        });
         LinearLayout.LayoutParams params = flexible();
         params.setMarginEnd(dp(8));
-        toolbar.addView(search, params);
+        toolbar.addView(searchBar(search, this::filterChanged), params);
         action = button(actionTitle, false, v -> onAction());
         toolbar.addView(action, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         add(root, toolbar, 0);
-        list.setDivider(null);
-        list.setDividerHeight(dp(8));
+        list.setBackground(box(R.color.fw_stage_tile, 16));
+        list.setClipToOutline(true);
+        list.setDivider(new InsetDrawable(new ColorDrawable(host.getColor(R.color.fw_separator)),
+                dp(14), 0, dp(14), 0));
+        list.setDividerHeight(1);
+        list.setDrawSelectorOnTop(true);
         list.setItemsCanFocus(true);
         list.addHeaderView(header, null, false);
         list.setAdapter(adapter);
@@ -78,9 +75,8 @@ abstract class TablePage<T> extends Page {
             if (cell.title.getTag() == rows.get(index)) tapped(rows.get(index));
         });
         add(root, list, 8);
-        add(unavailable, reason, 0);
-        add(unavailable, button("返回概览", true, v -> host.overview()), 12);
-        add(root, unavailable, 0);
+        unavailable = emptyState(screen.icon, "暂无" + screen.label, reason, v -> host.overview());
+        root.addView(unavailable, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
         unavailable.setVisibility(View.GONE);
     }
 
@@ -138,10 +134,6 @@ abstract class TablePage<T> extends Page {
     }
 
     final void refreshRows() { adapter.notifyDataSetChanged(); }
-
-    static void display(TextView view, String value) {
-        if (!TextUtils.equals(view.getText(), value)) view.setText(value);
-    }
 
     final void pair(LinearLayout parent, Button first, Button second, int top) {
         LinearLayout line = row();
@@ -214,11 +206,12 @@ abstract class TablePage<T> extends Page {
 
         @Override public View getView(int position, View recycled, ViewGroup parent) {
             if (recycled == null) {
-                LinearLayout card = tile(null);
-                Cell cell = new Cell(title("", 16), label("", 14), label("", 14));
+                LinearLayout card = column();
+                card.setPadding(dp(14), dp(10), dp(14), dp(10));
+                Cell cell = new Cell(title("", 16), label("", 14), label("", 13));
                 add(card, cell.title, 0);
-                add(card, cell.detail, 4);
-                add(card, cell.note, 4);
+                add(card, cell.detail, 2);
+                add(card, cell.note, 2);
                 card.setTag(cell);
                 recycled = card;
             }

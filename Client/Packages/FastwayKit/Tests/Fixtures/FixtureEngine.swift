@@ -6,6 +6,28 @@ public enum FixtureScenario: String, Sendable {
 }
 
 public final class FixtureEngine: EngineService {
+    public var companyVPNStatus = CompanyVPNState.disconnected
+    public var companySettings: CompanyVPNSettings?
+    public var companyFailure: CompanyVPNIssue?
+    public private(set) var companyLoginAttempts = 0
+    public var canConnectCompanyVPN: Bool {
+        isRunning && health == .healthy && companySettings != nil && !companyVPNStatus.active
+    }
+
+    public func companyVPNSettings() throws -> CompanyVPNSettings? { companySettings }
+    public func saveCompanyVPN(_ settings: CompanyVPNSettings?) throws { companySettings = settings }
+
+    public func connectCompanyVPN(keyPassword: String, password: String) throws {
+        companyLoginAttempts += 1
+        if let companyFailure { throw companyFailure }
+        companyVPNStatus = .connecting
+    }
+
+    public func disconnectCompanyVPN() throws {
+        if let companyFailure { throw companyFailure }
+        companyVPNStatus = .stopping
+    }
+
     public var supportsTransportChanges = true
     public var automaticallyRecoverTunnel = true
     public var transportFailure: ClientError?
@@ -98,6 +120,7 @@ public final class FixtureEngine: EngineService {
     public func disconnect() throws {
         if let disconnectFailure { throw disconnectFailure }
         isRunning = false
+        companyVPNStatus = .disconnected
         requiresCleanup = false
         health = .healthy
     }
@@ -143,8 +166,10 @@ public final class FixtureEngine: EngineService {
     public var importDelay = Duration.zero
     public var downloadFailure: ClientError?
     public var downloadRate = 6_250_000.0
+    public var downloadDelay: Duration = .milliseconds(20)
+    public var removedNodeIDs: Set<UInt64> = [] { didSet { revision += 1 } }
     public func measureDownload(node: ProxyNode, in group: String) async throws -> Double {
-        try await Task.sleep(for: .milliseconds(20))
+        try await Task.sleep(for: downloadDelay)
         if let downloadFailure { throw downloadFailure }
         return downloadRate
     }
@@ -162,12 +187,26 @@ public final class FixtureEngine: EngineService {
     }
 
     public var savedProviders = ["example"]
+    public var subscriptionGroup: String? = "AUTO"
+    public var subscriptionFailure: ClientError?
+    public var beforeReturningSubscriptions: (() async throws -> Void)?
+    private var subscriptionPolicy: SubscriptionPolicy = .urlTest
+    private var feeds: [String: (address: String, minutes: Int)] = [:]
     public var savedRefreshFailures: [String: ClientError] = [:]
     public private(set) var savedRefreshRequests: [String] = []
 
     public func subscriptions() async throws -> [Subscription] {
         guard profileName != nil, scenario != .privateServer, scenario != .standby else { return [] }
-        return savedProviders.map { Subscription(name: $0, address: "https://provider.example/nodes.yaml", refreshMinutes: 60) }
+        let sources = savedProviders.map { name in
+            Subscription(
+                name: name, address: feeds[name]?.address ?? "https://provider.example/\(name).yaml",
+                refreshMinutes: feeds[name]?.minutes ?? 60, addGroup: subscriptionGroup,
+                canRemove: subscriptionGroup != nil && savedProviders.count > 1,
+                autoPolicy: subscriptionGroup == nil ? nil : subscriptionPolicy
+            )
+        }
+        try await beforeReturningSubscriptions?()
+        return sources
     }
 
     public func savedCatalog() async throws -> Catalog { makeCatalog() }
@@ -182,8 +221,25 @@ public final class FixtureEngine: EngineService {
         if scenario == .longNames { throw ClientError.proxyUnreachable }
     }
 
-    public func saveSubscription(address: String?, minutes: Int, provider: String?) async throws {
-        profileName = "example.yaml"
+    public func changeSubscription(_ change: SubscriptionChange) async throws {
+        if let subscriptionFailure { throw subscriptionFailure }
+        switch change {
+        case .add(let address, let minutes):
+            if profileName == nil { savedProviders = [] }
+            let name = savedProviders.isEmpty ? "example" : UUID().uuidString
+            savedProviders.append(name)
+            feeds[name] = (address, minutes)
+            profileName = "example.yaml"
+        case .update(let source, let address, let minutes):
+            feeds[source.name] = (address ?? source.address, minutes)
+            if address != nil { rememberedGroups.removeAll() }
+        case .remove(let source):
+            savedProviders.removeAll { $0 == source.name }
+            feeds[source.name] = nil
+        case .policy(let policy):
+            subscriptionPolicy = policy
+        }
+        revision += 1
     }
 
     public func networkIdentity() -> [String]? { identity }
@@ -223,18 +279,24 @@ public final class FixtureEngine: EngineService {
             let node = ProxyNode(name: "203.0.113.10:443", kind: "fastway-mtls", network: "h2", latency: .measured(74), engineID: 1)
             return Catalog(groups: [ProxyGroup(name: "AUTO", kind: "select", current: node.name, nodes: [node])], providers: [])
         }
-        let nodes = (scenario == .longNames ? Self.longNodes : Self.nodes).map { node in
+        let active = (scenario == .longNames ? Self.longNodes : Self.nodes).filter {
+            guard let id = $0.engineID else { return true }
+            return !removedNodeIDs.contains(id)
+        }
+        let nodes = active.map { node in
             untested.contains(node.name)
                 ? ProxyNode(name: node.name, kind: node.kind, network: node.network, latency: .untested, engineID: node.engineID) : node
         }
-        let auto = ProxyGroup(name: "AUTO", kind: "url-test", current: pins["AUTO"] ?? nodes[0].name, pinned: pins["AUTO"], nodes: nodes)
+        let auto = ProxyGroup(name: "AUTO", kind: subscriptionPolicy == .adaptive ? "adaptive" : "url-test", current: pins["AUTO"] ?? nodes.first?.name, pinned: pins["AUTO"], nodes: nodes)
         let openAI = ProxyGroup(
-            name: mediaGroup, kind: "url-test", current: pins[mediaGroup] ?? nodes[4].name, pinned: pins[mediaGroup], nodes: nodes
+            name: mediaGroup, kind: "url-test", current: pins[mediaGroup] ?? nodes.dropFirst(4).first?.name, pinned: pins[mediaGroup], nodes: nodes
         )
         let usage = SubscriptionUsage(used: 184_000_000_000, total: 500_000_000_000, expires: Date(timeIntervalSince1970: 1_805_300_000))
         return Catalog(
             groups: [auto, openAI],
-            providers: [ProviderStatus(name: "example", nodeCount: nodes.count, usage: usage, refreshMinutes: 60)],
+            providers: savedProviders.filter { $0 == "example" || feeds[$0] != nil }.map {
+                ProviderStatus(name: $0, nodeCount: nodes.count, usage: usage, refreshMinutes: feeds[$0]?.minutes ?? 60)
+            },
             standbyUntil: scenario == .standby ? .now + 86_400 * 3 : nil
         )
     }

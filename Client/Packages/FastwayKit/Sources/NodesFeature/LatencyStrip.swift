@@ -47,7 +47,7 @@ struct LatencyStrip: View {
 
     private func key(_ node: ProxyNode, title: String, color: Color) -> some View {
         HStack(spacing: 6) {
-            SlashKey(title, color: color)
+            SlashKey(title, color: color).truncationMode(.middle)
             if let value = node.milliseconds {
                 Text(verbatim: "\(value) ms").foregroundStyle(Theme.Text.primary).fixedSize()
             }

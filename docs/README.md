@@ -7,16 +7,19 @@
 | Platform · 平台 | Install · 安装 | Verify · 验证 |
 | --- | --- | --- |
 | Android 13+, ARM64 | [APK build · 构建 APK](../Android/README.md#build) | [APK and emulator · 包与模拟器](../Android/README.md#verify) |
-| macOS AppKit | [Local package](guide.md#local-installer) · [本机安装包](guide.zh-CN.md#本机安装包) | [TUN recovery](guide.md#tun-recovery) · [隧道恢复](guide.zh-CN.md#tun-自动恢复) |
-| macOS SwiftUI | [Preview](../README.md#swiftui-client-preview) · [发布与升级](releases.zh-CN.md) | [运行模式](macos-client-run-mode.zh-CN.md) · [授权](macos-client-tun-authorization.zh-CN.md) |
+| macOS 26+ · Apple silicon | [Local package](guide.md#local-installer) · [本机安装包](guide.zh-CN.md#本机安装包) | [TUN recovery](guide.md#tun-recovery) · [隧道恢复](guide.zh-CN.md#tun-自动恢复) |
+| SwiftUI | [Build](../README.md#start-on-macos) · [发布与升级](releases.zh-CN.md) | [运行模式](macos-client-run-mode.zh-CN.md) · [授权](macos-client-tun-authorization.zh-CN.md) |
 | Linux | [Core and gateway · 内核与网关](../deploy/linux.md) | [Checks · 本地测试](../AGENTS.md#verify-the-change) |
 
-## Android 0.2.5 · 应用分流与自动直连
+## Routing and upgrades · 选路与升级
 
 [Verify the packaged JNI library · 核对包内原生库](../Android/README.md#check-the-package--核对安装包) · [Mac packet latency](benchmarks.md#packet-worker-comparison-for-android-023) · [Mac 转发延迟](benchmarks.zh-CN.md#android-023-的转发器对照)
 
 | Question · 问题 | English | 简体中文 |
 | --- | --- | --- |
+| Which Mac can run the app? · Mac 系统要求 | [SwiftUI setup](../README.md#start-on-macos) | [安装与迁移](../README.zh-CN.md#在-mac-上开始使用) |
+| Can a gateway use both IP families? · 双栈入口与出口 | [Dual stack](../deploy/private-proxy.en.md#dual-stack) | [双栈配置](../deploy/private-proxy.md#双栈配置) |
+| How do I test before pushing? · 提交前检查 | [Local verification](../AGENTS.md#verify-the-change) | [本地检查与标签发布](releases.zh-CN.md) |
 | How do I select apps and check automatic routes? · 应用分流和国内直连 | [Build 7](../Android/README.md#changes-in-build-7) | [构建 7](../Android/README.md#构建-7-的变化) |
 | Why did a pinned connection go direct? · 固定节点后仍然直连 | [Check the route](guide.md#check-a-phone-connection) | [核对实际线路](guide.zh-CN.md#核对手机上的实际线路) |
 | What changed in the relay and screen-off sampling? · 转发与熄屏采样 | [Build 5](../Android/README.md#changes-in-build-5) | [构建 5](../Android/README.md#构建-5-的变化) |
@@ -46,7 +49,7 @@ To troubleshoot an internal address, check [the company policy](guide.md#where-a
 | Install a VPS · 部署网关 | [First deployment](../deploy/private-proxy.en.md#first-deployment) | [首次部署](../deploy/private-proxy.md#首次部署) |
 | Combine endpoints · 多台网关 | [Separate groups](../deploy/private-proxy.en.md#combine-paired-gateways) | [分组与配对](../deploy/private-proxy.md#组合多台网关) |
 | Use one dedicated listener · 专用监听器 | [FWP pairing](../deploy/privacy.en.md) | [固定隐私模式](../deploy/privacy.md) |
-| Try the SwiftUI client · SwiftUI 客户端 | [Preview build](../README.md#swiftui-client-preview) | [构建与验证](macos-client.zh-CN.md) |
+| Try the SwiftUI client · SwiftUI 客户端 | [Build](../README.md#start-on-macos) | [构建与验证](macos-client.zh-CN.md) |
 | Publish the SwiftUI client · 发布 SwiftUI 客户端 | [Workflow](../.github/workflows/publish-release.yml) | [发布与更新检测](releases.zh-CN.md) |
 | Investigate a disconnect · 排查中断 | [TUN recovery](guide.md#tun-recovery) | [TUN 自动恢复](guide.zh-CN.md#tun-自动恢复) |
 

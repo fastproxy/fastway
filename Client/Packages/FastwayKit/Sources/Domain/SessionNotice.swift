@@ -9,10 +9,11 @@ public enum SessionNotice: Equatable, Sendable {
     case proxyOverridden
     case engineExited, recoveryLost, tunnelLost(TunnelFault?), engineUnresponsive
     case profileImported, subscriptionSaved(minutes: Int), subscriptionRefreshed
+    case subscriptionRemoved, subscriptionPolicySaved
 
     public var isSuccess: Bool {
         switch self {
-        case .profileImported, .subscriptionSaved, .subscriptionRefreshed: true
+        case .profileImported, .subscriptionSaved, .subscriptionRefreshed, .subscriptionRemoved, .subscriptionPolicySaved: true
         default: false
         }
     }
@@ -47,6 +48,8 @@ public enum SessionNotice: Equatable, Sendable {
         case .profileImported: tr("Configuration imported")
         case .subscriptionSaved: tr("Subscription saved")
         case .subscriptionRefreshed: tr("Subscription refreshed")
+        case .subscriptionRemoved: tr("Subscription removed")
+        case .subscriptionPolicySaved: tr("Routing policy saved")
         }
     }
 

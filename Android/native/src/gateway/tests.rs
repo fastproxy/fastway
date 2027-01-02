@@ -31,6 +31,10 @@ fn sign_client(dir: &Path, ca: &CertifiedIssuer<KeyPair>, expires: time::OffsetD
 }
 
 fn pair(port: u16, server_ip: &str, mutual: bool) -> (Gateway, TlsAcceptor) {
+    pair_at(port, "127.0.0.1", &[server_ip], mutual)
+}
+
+fn pair_at(port: u16, gateways: &str, ips: &[&str], mutual: bool) -> (Gateway, TlsAcceptor) {
     let directory = tempdir().unwrap();
     let client_ca = issuer();
     let server_ca = issuer();
@@ -41,7 +45,7 @@ fn pair(port: u16, server_ip: &str, mutual: bool) -> (Gateway, TlsAcceptor) {
     );
     let gateway = Gateway::load(
         directory.path(),
-        "127.0.0.1",
+        gateways,
         [port.into(), 0, 0, 0],
         client.as_bytes(),
         server_ca.pem().as_bytes(),
@@ -61,7 +65,7 @@ fn pair(port: u16, server_ip: &str, mutual: bool) -> (Gateway, TlsAcceptor) {
         builder.with_no_client_auth()
     };
     let key = KeyPair::generate().unwrap();
-    let leaf = CertificateParams::new(vec![server_ip.to_string()])
+    let leaf = CertificateParams::new(ips.iter().map(|ip| ip.to_string()).collect::<Vec<_>>())
         .unwrap()
         .signed_by(&key, &server_ca)
         .unwrap();
@@ -110,6 +114,90 @@ fn repeated_requests_keep_the_key_and_mismatched_or_expired_pairings_fail() {
     assert!(load(dir.path(), &client, &(server.clone() + &server)).is_err());
 }
 
+#[test]
+fn pairing_accepts_one_address_per_family_and_protects_both_gateway_ips() {
+    let (v4, v6) = (
+        "1.1.1.1".parse().unwrap(),
+        "2606:4700:4700::1111".parse().unwrap(),
+    );
+    assert_eq!(gateway_ips("1.1.1.1").unwrap(), (v4, None));
+    assert_eq!(gateway_ips("2606:4700:4700::1111").unwrap(), (v6, None));
+    assert_eq!(
+        gateway_ips("2606:4700:4700::1111, 1.1.1.1").unwrap(),
+        (v6, Some(v4))
+    );
+    for input in [
+        "",
+        "::",
+        "ff02::1",
+        "fe80::1",
+        "::ffff:127.0.0.1",
+        "example.com",
+        "::1,",
+        "[::1]:443",
+        "1.1.1.1,2.2.2.2",
+        "::1,::2",
+        "::1,127.0.0.1,::2",
+    ] {
+        assert!(gateway_ips(input).is_err(), "{input}");
+    }
+    let policy = Policy {
+        address: v4,
+        alternate_ip: Some(v6),
+        expires: watch::channel(SystemTime::now()).0,
+    };
+    for ip in [v4, v6] {
+        assert!(!policy.permits(&Header {
+            remote: SocketAddr::new(ip, 80),
+            ..destination()
+        }));
+    }
+}
+
+#[tokio::test]
+async fn public_ipv6_over_mtls_uses_a_verified_gateway_of_either_family() {
+    for (listen, gateways) in [
+        ("[::1]:0", "::1"),
+        ("[::1]:0", "127.0.0.1,::1"),
+        ("127.0.0.1:0", "::1,127.0.0.1"),
+    ] {
+        let listener = TcpListener::bind(listen).await.unwrap();
+        let (gateway, acceptor) = pair_at(
+            listener.local_addr().unwrap().port(),
+            gateways,
+            &["::1", "127.0.0.1"],
+            true,
+        );
+        let root = tempdir().unwrap();
+        let relay = gateway.start(root.path()).await.unwrap();
+        let authority = "[2606:4700:4700::1111]:443";
+        let target = Header {
+            local: "[fdfe:dcba:9876::1]:50000".parse().unwrap(),
+            remote: authority.parse().unwrap(),
+            domain: None,
+            udp: false,
+        };
+        let (mut app, stream) = duplex(4096);
+        let task = tokio::spawn(relay.relay(target, stream));
+        timeout(Duration::from_secs(4), async {
+            app.write_all(b"request").await.unwrap();
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut tls = acceptor.accept(socket).await.unwrap();
+            read_connect(&mut tls, authority).await;
+            tls.write_all(OK).await.unwrap();
+            let mut bytes = [0; 7];
+            tls.read_exact(&mut bytes).await.unwrap();
+            assert_eq!(&bytes, b"request");
+            tls.write_all(b"success").await.unwrap();
+            app.read_exact(&mut bytes).await.unwrap();
+            assert_eq!(&bytes, b"success");
+        })
+        .await
+        .unwrap();
+        task.abort();
+    }
+}
+
 #[tokio::test]
 async fn unsupported_targets_do_not_dial_the_gateway() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -131,6 +219,23 @@ async fn unsupported_targets_do_not_dial_the_gateway() {
         },
         Header {
             remote: "[::1]:443".parse().unwrap(),
+            ..destination()
+        },
+        Header {
+            remote: "[fdfe:dcba:9876::2]:443".parse().unwrap(),
+            ..destination()
+        },
+        Header {
+            remote: "[::ffff:10.0.0.1]:443".parse().unwrap(),
+            ..destination()
+        },
+        Header {
+            remote: "[2606:4700:4700::1111]:22".parse().unwrap(),
+            ..destination()
+        },
+        Header {
+            remote: "[2606:4700:4700::1111]:443".parse().unwrap(),
+            udp: true,
             ..destination()
         },
         Header {
@@ -235,7 +340,19 @@ async fn read_connect(stream: &mut (impl AsyncRead + Unpin), authority: &str) {
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn packet_fd_routes_virtual_name_over_mtls_and_pipe_eof_stops_worker() {
+    packet_flow(false).await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn packet_fd_routes_native_ipv6_over_mtls() {
+    packet_flow(true).await;
+}
+
+#[cfg(target_os = "macos")]
+async fn packet_flow(native_ipv6: bool) {
     use etherparse::{PacketBuilder, PacketHeaders, TransportHeader};
+    use std::net::Ipv6Addr;
     use std::{
         os::{fd::AsRawFd, unix::net::UnixDatagram},
         thread,
@@ -274,9 +391,19 @@ async fn packet_fd_routes_virtual_name_over_mtls_and_pipe_eof_stops_worker() {
     let n = peer.recv(&mut buf).unwrap();
     let address: [u8; 4] = buf[n - 4..n].try_into().unwrap();
     assert_eq!(&address[..2], &[198, 18]);
+    let ip = || {
+        if native_ipv6 {
+            PacketBuilder::ipv6(
+                "fdfe:dcba:9876::1".parse::<Ipv6Addr>().unwrap().octets(),
+                "2606:4700:4700::1111".parse::<Ipv6Addr>().unwrap().octets(),
+                64,
+            )
+        } else {
+            PacketBuilder::ipv4(LOCAL, address, 64)
+        }
+    };
     frame.clear();
-    PacketBuilder::ipv4(LOCAL, address, 64)
-        .tcp(45555, 443, 42, 32768)
+    ip().tcp(45555, 443, 42, 32768)
         .syn()
         .write(&mut frame, &[])
         .unwrap();
@@ -288,8 +415,7 @@ async fn packet_fd_routes_virtual_name_over_mtls_and_pipe_eof_stops_worker() {
         panic!("missing SYN ACK")
     };
     frame.clear();
-    PacketBuilder::ipv4(LOCAL, address, 64)
-        .tcp(45555, 443, 43, 32768)
+    ip().tcp(45555, 443, 43, 32768)
         .ack(ack.sequence_number.wrapping_add(1))
         .psh()
         .write(&mut frame, b"request")
@@ -298,7 +424,12 @@ async fn packet_fd_routes_virtual_name_over_mtls_and_pipe_eof_stops_worker() {
     timeout(Duration::from_secs(3), async {
         let (socket, _) = listener.accept().await.unwrap();
         let mut tls = acceptor.accept(socket).await.unwrap();
-        read_connect(&mut tls, "tun.example:443").await;
+        let authority = if native_ipv6 {
+            "[2606:4700:4700::1111]:443"
+        } else {
+            "tun.example:443"
+        };
+        read_connect(&mut tls, authority).await;
         tls.write_all(OK).await.unwrap();
         let mut bytes = [0; 7];
         tls.read_exact(&mut bytes).await.unwrap();

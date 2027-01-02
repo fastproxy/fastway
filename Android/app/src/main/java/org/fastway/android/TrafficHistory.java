@@ -65,8 +65,8 @@ final class TrafficHistory {
     boolean hasSamples() { return count != 0; }
     long uploaded() { return available() ? latest.upload : 0; }
     long downloaded() { return available() ? latest.download : 0; }
-    String uploadRate() { return hasSamples() ? Ui.rate(atAge(0).upload) : "—"; }
-    String downloadRate() { return hasSamples() ? Ui.rate(atAge(0).download) : "—"; }
+    float uploadRate() { return hasSamples() ? atAge(0).upload : -1; }
+    float downloadRate() { return hasSamples() ? atAge(0).download : -1; }
     boolean paused() { return pausedAt != null; }
     String timeAgo(int seconds) { return CLOCK.format(pausedAt.minusSeconds(seconds)); }
 

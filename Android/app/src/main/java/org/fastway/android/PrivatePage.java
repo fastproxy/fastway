@@ -22,8 +22,8 @@ import java.util.function.IntConsumer;
 import static org.fastway.android.FastwayVpnService.Route;
 
 final class PrivatePage extends Page {
-    static final String LIMITS = "私人网关仅转发公网 IPv4 的 TCP 80、443。普通 DNS 查询在本机映射，由网关解析域名。"
-            + "SOCKS4 仅接受 IPv4 地址。其他端口、应用 UDP 和 IPv6 均阻止。网关不可用时不会改走直连。";
+    static final String LIMITS = "私人网关仅转发公网 IPv4 和 IPv6 的 TCP 80、443。普通 DNS 查询在本机映射，由网关解析域名。"
+            + "SOCKS4 仅接受 IPv4 地址。其他端口、应用 UDP 和内网地址均阻止。网关不可用时不会改走直连。";
     private static final String LOCAL_DNS = "仅 SOCKS4 测速会使用本机 DNS 解析该域名。";
 
     private enum Mode {
@@ -110,13 +110,11 @@ final class PrivatePage extends Page {
         add(dashboard, tests, 14);
         add(content, dashboard, 0);
 
-        LinearLayout device = tile("本机身份");
-        add(device, title("设备证书", 18), 8);
+        LinearLayout device = tile("设备证书");
         add(device, label("通过证书请求配对，私钥留在本机。配置和订阅不能使用此身份。", 14), 6);
         add(content, device, 14);
 
         LinearLayout network = tile("转发范围");
-        add(network, title("公网 IPv4   ·   TCP", 18), 8);
         add(network, label(LIMITS, 14), 6);
         add(content, network, 14);
         notice.setGravity(Gravity.CENTER);
@@ -145,17 +143,21 @@ final class PrivatePage extends Page {
         Gateway gateway = host.gateway();
         boolean ready = gateway != null;
         boolean active = ready && host.connected() && host.privateMode();
-        address.setText(ready ? gateway.ip + ":" + gateway.port : "未配对");
+        display(address, ready ? gateway.endpoints() : "未配对");
         if (active) lastResult(host, result);
         else if (ready) result.setText("已配对  ·  连接后可切换传输协议");
         else result.setText("配对后可在概览中选择私人网关。");
-        pair.setText(ready ? "编辑配对" : "配对私人网关");
+        if (pair.getTag() == null || !pair.getTag().equals(ready)) {
+            pair.setTag(ready);
+            pair.setText(ready ? "编辑配对" : "配对私人网关");
+            style(pair, !ready);
+        }
         pair.setVisibility(active ? View.GONE : View.VISIBLE);
         select.setVisibility(ready ? View.VISIBLE : View.GONE);
-        select.setText(host.privateMode() ? "返回概览" : "使用此网关");
+        display(select, host.privateMode() ? "返回概览" : "使用此网关");
         enable(select, host.privateMode() || host.editable());
         enable(pair, host.editable());
-        notice.setText(host.editable() ? host.appSummary() : "断开 VPN 后可编辑配对或切换线路。");
+        display(notice, host.editable() ? host.appSummary() : "断开 VPN 后可编辑配对或切换线路。");
 
         JSONObject snapshot = active ? status.optJSONObject("private") : null;
         if (session != host.history.session() || snapshot == null) {
@@ -165,7 +167,7 @@ final class PrivatePage extends Page {
             targets = List.of();
             rows = List.of();
             displayed = List.of();
-            results.removeAllViews();
+            if (results.getChildCount() != 0) results.removeAllViews();
         }
         if (snapshot != null) rows = PrivateProtocol.read(snapshot);
         dashboard.setVisibility(rows.isEmpty() ? View.GONE : View.VISIBLE);
@@ -176,21 +178,21 @@ final class PrivatePage extends Page {
         String id = text(snapshot, "selected");
         PrivateProtocol current = find(id);
         Mode mode = selectedMode(snapshot);
-        selection.setText(host.getString(R.string.transport_selection, mode == null ? text(snapshot, "mode") : mode.title));
-        protocol.setText(current == null ? id : current.label());
+        display(selection, host.getString(R.string.transport_selection, mode == null ? text(snapshot, "mode") : mode.title));
+        display(protocol, current == null ? id : current.label());
         PrivateProtocol negotiated = find(text(snapshot, "negotiated"));
         String transport = current == null ? "" : current.description(gateway) + "\n";
-        detail.setText(host.getString(R.string.transport_negotiated, transport, negotiated == null ? "等待新连接" : negotiated.label()));
-        hint.setText(host.getString(R.string.transport_effect, mode == null ? "" : mode.explain(id)));
+        display(detail, host.getString(R.string.transport_negotiated, transport, negotiated == null ? "等待新连接" : negotiated.label()));
+        display(hint, host.getString(R.string.transport_effect, mode == null ? "" : mode.explain(id)));
         enable(change, !host.busy());
         boolean running = snapshot.optBoolean("running");
         int total = snapshot.optInt("total"), done = snapshot.optInt("completed");
         progress.setVisibility(total > 0 ? View.VISIBLE : View.GONE);
         String state = running ? "已完成" : done < total ? "已停止" : "测速完成";
         String counts = state + "   " + done + " / " + total;
-        if (!counts.contentEquals(progress.getText())) progress.setText(counts);
-        disclosure.setText(host.getString(R.string.transport_test, find("socks4") == null ? "" : LOCAL_DNS));
-        all.setText(running ? "停止测速" : "全部测速");
+        display(progress, counts);
+        display(disclosure, host.getString(R.string.transport_test, find("socks4") == null ? "" : LOCAL_DNS));
+        display(all, running ? "停止测速" : "全部测速");
         compare.setVisibility(running ? View.GONE : View.VISIBLE);
         enable(all, !host.busy());
         enable(compare, !host.busy() && !running);
@@ -328,7 +330,7 @@ final class PrivatePage extends Page {
     private record Reading(String id, String label, Sample latest, boolean selected) {}
 
     private void showResults(String selected) {
-        sort.setText(host.getString(R.string.sort_by, order.title));
+        display(sort, host.getString(R.string.sort_by, order.title));
         List<PrivateProtocol> sorted = new ArrayList<>(rows);
         if (order != Order.ORIGINAL) sorted.sort(Comparator.comparingDouble(order::score).reversed());
         List<Reading> readings = new ArrayList<>();
@@ -340,13 +342,14 @@ final class PrivatePage extends Page {
         results.removeAllViews();
         for (Reading item : readings) {
             LinearLayout cell = column();
-            cell.setBackground(buttonBackground(false));
-            cell.getBackground().setTint(host.getColor(item.selected() ? R.color.fw_selection : R.color.fw_stage_tile));
+            cell.setBackground(box(item.selected() ? R.color.fw_selection : R.color.fw_stage_tile, 12));
+            cell.setForeground(feedback(12));
+            cell.setSelected(item.selected());
             cell.setPadding(dp(10), dp(10), dp(10), dp(10));
             cell.setMinimumHeight(dp(48));
             String name = item.label() + (item.selected() ? "   ·   新连接" : "");
             TextView title = title(name, 16);
-            if (item.selected()) title.setTextColor(host.getColor(R.color.fw_status_success));
+            if (item.selected()) title.setTextColor(host.getColor(R.color.fw_accent));
             add(cell, title, 0);
             if (item.latest() == null) add(cell, label("未测速", 14), 4);
             else sample(cell, item.latest(), 4);

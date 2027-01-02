@@ -11,6 +11,9 @@ use ipnet::IpNet;
 use super::{CompiledProfile, Profile, split_fields, unparenthesize};
 use crate::ruledata::{Domains, Geo, Ips, LocalFiles, RuleSet};
 
+mod ordered;
+pub(crate) use ordered::Rules;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Network {
     Tcp,
@@ -47,10 +50,9 @@ pub(crate) enum Need {
 
 type Decision = Result<bool, Need>;
 
-#[derive(Clone)]
-pub(crate) struct Rule {
+pub(super) struct Rule<'a> {
     predicate: Predicate,
-    pub target: String,
+    pub(super) target: &'a str,
 }
 
 #[derive(Clone)]
@@ -91,12 +93,22 @@ const PATTERN_BYTES: usize = 512 * 1024;
 const CACHE_BYTES: usize = 128 * 1024;
 
 #[derive(Default)]
-pub(super) struct Parser {
+struct Parser {
     patterns: usize,
 }
 
 impl Parser {
-    pub(super) fn rule(&mut self, input: &str) -> Result<Rule> {
+    fn rule<'a>(&mut self, input: &'a str) -> Result<Rule<'a>> {
+        if !input.contains(['(', ')', '[', '\\']) {
+            let mut parts = input.split(',').map(str::trim);
+            if let (Some(kind), Some(value), Some(target), None) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+                && !matches!(target, "" | "no-resolve")
+            {
+                let predicate = Predicate::parse(&[kind, value], false, 0, self)?;
+                return Ok(Rule { predicate, target });
+            }
+        }
         let mut fields = split_fields(input)?;
         let no_resolve = take_no_resolve(&mut fields);
         let target = fields
@@ -104,10 +116,7 @@ impl Parser {
             .filter(|value| !value.is_empty())
             .context("route target is missing")?;
         let predicate = Predicate::parse(&fields, no_resolve, 0, self)?;
-        Ok(Rule {
-            predicate,
-            target: target.to_owned(),
-        })
+        Ok(Rule { predicate, target })
     }
 
     fn process_pattern(&mut self, kind: &str, values: &[&str]) -> Result<ProcessMatch> {
@@ -134,9 +143,9 @@ impl Parser {
     }
 }
 
-impl Rule {
-    #[cfg(test)]
-    pub(super) fn parse(input: &str) -> Result<Self> {
+#[cfg(test)]
+impl<'a> Rule<'a> {
+    pub(super) fn parse(input: &'a str) -> Result<Self> {
         Parser::default().rule(input)
     }
 
@@ -144,7 +153,10 @@ impl Rule {
         self.predicate.evaluate(input, sets, false)
     }
 
-    #[cfg(test)]
+    pub fn needs_resolution(&self) -> bool {
+        self.predicate.needs_resolution()
+    }
+
     pub fn matches(&self, host: &str, port: u16, ip: Option<IpAddr>, resolved: &[IpAddr]) -> bool {
         self.evaluate(
             &Input {
@@ -158,10 +170,6 @@ impl Rule {
             &RuleSets::default(),
         ) == Ok(true)
     }
-
-    pub fn needs_resolution(&self) -> bool {
-        self.predicate.needs_resolution()
-    }
 }
 
 fn take_no_resolve(fields: &mut Vec<&str>) -> bool {
@@ -170,6 +178,20 @@ fn take_no_resolve(fields: &mut Vec<&str>) -> bool {
         return true;
     }
     false
+}
+
+pub(crate) fn rule_parts<'a>(source: &'a str, target: &str) -> (&'a str, &'a str) {
+    let (kind, tail) = source.split_once(',').unwrap_or((source, ""));
+    let tail = match tail.rsplit_once(',') {
+        Some((rest, flag)) if flag.trim() == "no-resolve" => rest,
+        _ => tail,
+    };
+    let payload = tail
+        .trim_end()
+        .strip_suffix(target)
+        .and_then(|rest| rest.trim_end().strip_suffix(','))
+        .map_or("", str::trim);
+    (kind.trim(), payload)
 }
 
 impl Predicate {
@@ -476,8 +498,8 @@ impl CompiledProfile {
             geo.reuse_files(&previous.sets.local_files);
         }
         let mut sets = RuleSets::default();
-        for (i, rule) in self.rules.iter_mut().enumerate() {
-            rule.predicate
+        for (i, predicate) in &mut Arc::make_mut(&mut self.rules).ordered {
+            predicate
                 .bind(&mut geo, &mut |name, geo| {
                     if sets.providers.contains_key(name) {
                         return Ok(());
@@ -501,7 +523,7 @@ impl CompiledProfile {
                     sets.providers.insert(name.to_owned(), data);
                     Ok(())
                 })
-                .with_context(|| format!("rule {} data is invalid", i + 1))?;
+                .with_context(|| format!("rule {} data is invalid", *i + 1))?;
         }
         sets.uses_geo = geo.in_use();
         sets.local_files = geo.local_files();

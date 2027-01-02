@@ -9,20 +9,16 @@ import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
-import android.text.Editable;
 import android.text.TextUtils;
-import android.text.TextWatcher;
 import android.util.LruCache;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.accessibility.AccessibilityNodeInfo;
-import android.view.inputmethod.EditorInfo;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -99,7 +95,12 @@ public final class AppRoutingActivity extends Activity {
             ui.add(page, controls(), 0);
             page.addView(results, new LayoutParams(MATCH_PARENT, 0, 1));
         }
-        ui.add(results, searchBar(), split ? 0 : 14);
+        search = ui.input("", "搜索应用名称或包名", 256);
+        search.setId(android.R.id.input);
+        ui.add(results, ui.searchBar(search, () -> {
+            filter();
+            list.setSelection(0);
+        }), split ? 0 : 14);
         LinearLayout summary = ui.row();
         count = ui.title("", 14);
         status = ui.label("", 14);
@@ -124,6 +125,7 @@ public final class AppRoutingActivity extends Activity {
         list = new ListView(this);
         list.setBackground(ui.box(R.color.fw_stage_tile, 16));
         list.setClipToOutline(true);
+        list.setDrawSelectorOnTop(true);
         list.setDivider(null);
         list.setEmptyView(empty);
         list.setAdapter(adapter);
@@ -162,8 +164,7 @@ public final class AppRoutingActivity extends Activity {
         heading.setAccessibilityHeading(true);
         bar.addView(heading, ui.flexible());
         Button cancel = ui.button("取消", false, v -> finish());
-        cancel.setBackground(null);
-        cancel.setMinimumWidth(0);
+        cancel.setBackground(ui.feedback(12));
         cancel.setTextColor(getColor(R.color.fw_text_secondary));
         LayoutParams spacing = new LayoutParams(WRAP_CONTENT, WRAP_CONTENT);
         spacing.setMarginEnd(ui.dp(6));
@@ -176,18 +177,13 @@ public final class AppRoutingActivity extends Activity {
         save.setMinimumWidth(ui.dp(72));
         bar.addView(save);
         ui.add(panel, bar, 0);
-        segments = ui.row();
-        segments.setBackground(ui.box(R.color.fw_separator, 14));
-        int inset = ui.dp(3);
-        segments.setPadding(inset, inset, inset, inset);
+        segments = ui.segments();
         for (Mode value : Mode.values()) {
-            Button button = ui.button(switch (value) {
+            Button button = ui.choice(switch (value) {
                 case ALL -> "全部应用";
                 case INCLUDE -> "仅选中";
                 case EXCLUDE -> "排除选中";
             }, false, v -> showMode(value));
-            button.setTextSize(15);
-            button.setPadding(inset, 0, inset, 0);
             modes[value.ordinal()] = button;
             segments.addView(button, ui.flexible());
         }
@@ -195,50 +191,6 @@ public final class AppRoutingActivity extends Activity {
         explanation = ui.label("", 14);
         ui.add(panel, explanation, 10);
         return panel;
-    }
-
-    private LinearLayout searchBar() {
-        LinearLayout bar = ui.row();
-        GradientDrawable border = ui.box(R.color.fw_stage_tile, 14);
-        bar.setBackground(border);
-        search = ui.input("", "搜索应用名称或包名", 256);
-        search.setId(android.R.id.input);
-        search.setContentDescription(null);
-        search.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_search, 0, 0, 0);
-        search.setCompoundDrawablePadding(ui.dp(10));
-        search.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-        search.setTextSize(16);
-        search.setHintTextColor(getColor(R.color.fw_text_secondary));
-        search.setBackground(null);
-        search.setPaddingRelative(ui.dp(12), 0, 0, 0);
-        search.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_FULLSCREEN);
-        search.setOnEditorActionListener((v, action, event) -> {
-            getWindow().getInsetsController().hide(WindowInsets.Type.ime());
-            return true;
-        });
-        search.setOnFocusChangeListener((v, focused) -> border.setStroke(ui.dp(1),
-                getColor(focused ? R.color.fw_accent : R.color.fw_separator)));
-        bar.addView(search, ui.flexible());
-        ImageView clear = ui.icon(R.drawable.ic_clear);
-        clear.setContentDescription("清除搜索");
-        clear.setScaleType(ImageView.ScaleType.CENTER);
-        clear.setVisibility(View.GONE);
-        clear.setOnClickListener(v -> {
-            search.getText().clear();
-            search.requestFocus();
-            getWindow().getInsetsController().show(WindowInsets.Type.ime());
-        });
-        bar.addView(clear, ui.dp(48), ui.dp(48));
-        search.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override public void afterTextChanged(Editable text) {
-                clear.setVisibility(text.length() == 0 ? View.GONE : View.VISIBLE);
-                filter();
-                list.setSelection(0);
-            }
-        });
-        return bar;
     }
 
     private static List<App> installed(Context context) {
@@ -285,11 +237,7 @@ public final class AppRoutingActivity extends Activity {
     private void showMode(Mode value) {
         mode = value;
         for (Mode option : Mode.values()) {
-            Button button = modes[option.ordinal()];
-            boolean active = option == mode;
-            button.setSelected(active);
-            button.setBackground(active ? ui.box(R.color.fw_stage_tile, 11) : null);
-            button.setTextColor(getColor(active ? R.color.fw_accent : R.color.fw_text_secondary));
+            modes[option.ordinal()].setSelected(option == mode);
         }
         explanation.setText(switch (mode) {
             case ALL -> "除 Fastway 外，所有应用都使用 VPN。";
@@ -325,9 +273,14 @@ public final class AppRoutingActivity extends Activity {
         Ui.enable(save, !choosing || (apps != null && !loadFailed && !invalid && !selected.isEmpty()));
         status.setTextColor(getColor(invalid ? R.color.fw_status_error :
                 choosing && !selected.isEmpty() ? R.color.fw_accent : R.color.fw_text_secondary));
-        if (invalid) status.setText(search.length() == 0 ? "请移除不可用的应用" : "清空搜索，查看不可用项");
-        else if (!choosing) status.setText("仅预览");
-        else status.setText(selected.isEmpty() ? "请至少选择一项" : getString(R.string.apps_selected, selected.size()));
+        if (invalid) {
+            boolean visible = adapter.visible.stream().anyMatch(app -> app.launcher == null);
+            status.setText(visible ? "请移除不可用的应用" : "清空搜索，查看不可用项");
+        } else if (!choosing) {
+            status.setText("仅预览");
+        } else {
+            status.setText(selected.isEmpty() ? "请至少选择一项" : getString(R.string.apps_selected, selected.size()));
+        }
     }
 
     private Bitmap loadIcon(ResolveInfo launcher) {

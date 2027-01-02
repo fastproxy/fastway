@@ -159,6 +159,16 @@ public struct PrivateServerStatus: Equatable, Sendable {
         mode == .traffic ? Self.pair.contains(id) : selectedID == id
     }
 
+    public var routeName: String {
+        mode == .traffic ? "H2 + WireGuard" : name(of: selectedID)
+    }
+
+    public var routeSummary: String {
+        if mode == .traffic { return routeName }
+        if selectedID != "wireguard" { return routeName + " · mTLS" }
+        return selected?.udpPort.map { routeName + " · UDP \($0)" } ?? routeName
+    }
+
     public var lastTrafficLabel: String? {
         guard mode == .traffic, negotiatedID != nil else { return nil }
         return switch trafficClass {

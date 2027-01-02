@@ -8,8 +8,10 @@ use tokio::{
 };
 
 fn destination(remote: SocketAddr, domain: Option<String>) -> Result<Destination> {
-    let host = domain.unwrap_or_else(|| remote.ip().to_string());
-    Destination::new(&host, remote.port())
+    match domain {
+        Some(host) => Destination::new(&host, remote.port()),
+        None => Destination::from_ip(remote.ip(), remote.port()),
+    }
 }
 
 impl Engine {

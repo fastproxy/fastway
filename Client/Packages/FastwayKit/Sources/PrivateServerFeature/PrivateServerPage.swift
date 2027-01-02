@@ -1,46 +1,89 @@
 import DesignSystem
-import Domain
+public import Domain
 public import Session
 public import SwiftUI
 
 public struct PrivateServerPage: View {
     private let session: SessionStore
-    public init(session: SessionStore) {
+    private let showNodes: (String) -> Void
+
+    public init(session: SessionStore, showNodes: @escaping (String) -> Void) {
         self.session = session
+        self.showNodes = showNodes
     }
 
     public var body: some View {
         Group {
-            if session.phase.isOnline, let server = session.privateServer, let status = server.status {
-                PrivateServerDashboard(session: session, server: server, status: status)
+            if session.phase.isOnline, let server = session.privateServer {
+                ServerContent(session: session, server: server, fallback: placeholder)
+                    .id(ObjectIdentifier(server))
             } else {
                 placeholder
             }
         }
         .navigationTitle(tr("Private Server"))
-        .navigationSubtitle(session.privateServer?.status == nil ? "" : session.currentNode?.name ?? "")
-        .task(id: session.privateServer.map(ObjectIdentifier.init)) {
-            while !Task.isCancelled, let server = session.privateServer {
-                server.refresh()
-                try? await Task.sleep(for: .seconds(1))
-            }
-        }
     }
 
     @ViewBuilder private var placeholder: some View {
         if session.phase.isChanging {
             EmptyState(symbol: "lock.shield", title: session.phase.title)
-        } else if let server = session.privateServer, !server.isUnavailable {
-            EmptyState(
-                symbol: "lock.shield",
-                title: server.issue == nil ? tr("Reading Protocols…") : tr("Status unavailable. Retrying…")
-            )
+        } else if let node = privacyNode {
+            EmptyState(symbol: "lock.shield", title: node.protocolName) {
+                Text(session.mode == .direct
+                    ? tr("Direct mode bypasses the privacy gateway. Choose Rule or Global mode on Overview.")
+                    : tr("Connection details are hidden. If the private connection fails, it won’t switch routes. Explicit direct rules still apply in Rule mode."))
+                    .multilineTextAlignment(.center).frame(maxWidth: 420)
+            }
+        } else if let group = session.catalog.privateGroup {
+            EmptyState(symbol: "server.rack", title: tr("Private gateways are managed by the group")) {
+                VStack(spacing: 12) {
+                    Text(group.kind == "adaptive"
+                        ? tr("Adaptive routing chooses a path for each new connection. Check the current, large transfer and excluded nodes.")
+                        : tr("Choose a gateway or test latency on Nodes."))
+                        .multilineTextAlignment(.center).frame(maxWidth: 420)
+                    Button(tr("Show Nodes")) { showNodes(group.name) }
+                }
+            }
         } else {
             UnsupportedPrivateServer {
                 Button(session.connectionActionTitle) { session.disconnect() }
                     .help(tr("Disconnect to import a local configuration."))
             }
         }
+    }
+
+    private var privacyNode: ProxyNode? {
+        guard session.quality != nil, session.catalog.providers.isEmpty else { return nil }
+        return session.catalog.groups.lazy.compactMap { group in
+            group.nodes.first { $0.kind == "fastway-mtls" && ($0.network == "fwp-wg" || $0.network == "fwp-h3") }
+        }.first
+    }
+}
+
+extension Catalog {
+    public nonisolated var privateGroup: ProxyGroup? {
+        groups.first { $0.nodes.contains { $0.kind == "fastway-mtls" && $0.isAvailable } }
+    }
+}
+
+private struct ServerContent<Fallback: View>: View {
+    let session: SessionStore
+    let server: PrivateServerStore
+    let fallback: Fallback
+
+    var body: some View {
+        Group {
+            if let status = server.status, !status.protocols.isEmpty {
+                PrivateServerDashboard(session: session, server: server, status: status)
+            } else if server.isUnavailable || server.status != nil {
+                fallback
+            } else {
+                EmptyState(symbol: "lock.shield",
+                           title: server.issue == nil ? tr("Reading Protocols…") : tr("Status unavailable. Retrying…"))
+            }
+        }
+        .navigationSubtitle(server.status == nil ? "" : session.currentNode?.name ?? "")
+        .task(id: ObjectIdentifier(server)) { await server.watchStatus() }
     }
 }
 
@@ -86,21 +129,45 @@ private struct PrivateServerDashboard: View {
     let status: PrivateServerStatus
     @State private var tab = Tab.comparison
     @State private var selection: Set<PrivateProtocol.ID> = []
+    @State private var order: [KeyPathComparator<ComparisonRow>] = []
     @State private var historyID: PrivateProtocol.ID?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             headline.padding(.horizontal, Theme.Spacing.page)
             PolicyCard(session: session, server: server, status: status).padding(.horizontal, Theme.Spacing.page)
-            actions.padding(.horizontal, Theme.Spacing.page)
+            VStack(alignment: .leading, spacing: 5) {
+                actions
+                Text(testHelp(includesSOCKS4: status.protocols.contains { $0.id == "socks4" }))
+                    .font(.callout)
+                    .foregroundColor(Theme.Text.secondary)
+            }
+            .padding(.horizontal, Theme.Spacing.page)
             switch tab {
             case .comparison:
-                ComparisonTable(status: status, selection: $selection, showHistory: showHistory)
+                ComparisonTable(status: status, selection: $selection, showHistory: showHistory, order: $order)
             case .history:
                 HistoryTable(item: status.protocols.first { $0.id == shownHistoryID })
             }
         }
         .padding(.top, 12)
+        .onChange(of: status.protocols.map(\.id), initial: true) { _, ids in
+            selection.formIntersection(ids)
+            if selection.isEmpty { selection = Set(ids.filter(status.usesProtocol)) }
+            if let historyID, !ids.contains(historyID) { self.historyID = nil }
+        }
+    }
+
+    private var selectedTab: Binding<Tab> {
+        Binding(get: { tab }, set: { next in
+            guard next != tab else { return }
+            if next == .history {
+                historyID = selection.count == 1 ? selection.first : status.selectedID
+            } else {
+                selection = [shownHistoryID]
+            }
+            tab = next
+        })
     }
 
     private var shownHistoryID: PrivateProtocol.ID { historyID ?? status.selectedID }
@@ -113,8 +180,8 @@ private struct PrivateServerDashboard: View {
     private var headline: some View {
         HStack(alignment: .lastTextBaseline, spacing: 32) {
             VStack(alignment: .leading, spacing: 0) {
-                Text(tr("New Connections")).font(.callout).foregroundStyle(Theme.Text.secondary)
-                Text(status.mode == .traffic ? "H2 + WireGuard" : status.name(of: status.selectedID))
+                Text(tr("New Connections")).font(.callout).foregroundColor(Theme.Text.secondary)
+                Text(status.routeName)
                     .font(.display(44))
                     .tracking(-1)
                     .lineLimit(1)
@@ -132,10 +199,10 @@ private struct PrivateServerDashboard: View {
 
     private func metric(_ title: String, _ value: Double?, unit: String, digits: Int) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.callout).foregroundStyle(Theme.Text.secondary)
+            Text(title).font(.callout).foregroundColor(Theme.Text.secondary)
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 DisplayNumber(number(value, digits: digits), size: 26)
-                Text(unit).foregroundStyle(Theme.Text.secondary)
+                Text(unit).foregroundColor(Theme.Text.secondary)
             }
         }
         .fixedSize()
@@ -145,7 +212,7 @@ private struct PrivateServerDashboard: View {
     private var actions: some View {
         HStack(spacing: 14) {
             SegmentedTabs(
-                tr("View"), selection: $tab, options: [(.comparison, tr("Comparison")), (.history, tr("Test History"))],
+                tr("View"), selection: selectedTab, options: [(.comparison, tr("Comparison")), (.history, tr("Test History"))],
                 help: tr("Last 8 tests per protocol")
             )
             if tab == .history {
@@ -157,12 +224,20 @@ private struct PrivateServerDashboard: View {
             }
             Spacer(minLength: 0)
             if status.isRunning {
-                Text(tr("Completed \(status.completed)/\(status.total)")).monospacedDigit().foregroundStyle(Theme.Text.secondary)
+                Text(tr("Completed \(status.completed)/\(status.total)")).font(.body.monospacedDigit()).foregroundColor(Theme.Text.secondary)
                 Meter(value: status.total == 0 ? 0 : Double(status.completed) / Double(status.total))
                     .frame(width: 160)
                     .accessibilityLabel(tr("Test progress"))
                 Button(tr("Stop Testing"), action: server.cancelComparison).disabled(server.pending != nil)
             } else {
+                if tab == .comparison, status.availableModes.contains(.traffic) {
+                    Button(tr("Test H2 + WireGuard")) {
+                        selection = ["h2", "wireguard"]
+                        server.compare(selection)
+                    }
+                    .disabled(!canAct)
+                    .help(testHelp(includesSOCKS4: false))
+                }
                 Button(tr("Test Selected")) { server.compare(testTargets) }
                     .disabled(testTargets.isEmpty || !canAct)
                     .help(testHelp(includesSOCKS4: testTargets.contains("socks4")))
@@ -178,7 +253,7 @@ private struct PrivateServerDashboard: View {
 
     private func testHelp(includesSOCKS4: Bool) -> String {
         let target = tr("speed.cloudflare.com via the private server · ~1.25 MiB per test")
-        return includesSOCKS4 ? target + "\n" + tr("SOCKS4 uses local DNS.") : target
+        return includesSOCKS4 ? target + " · " + tr("SOCKS4 uses local DNS.") : target
     }
 }
 
@@ -232,7 +307,7 @@ private struct PolicyCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(Theme.Spacing.card)
         .tileSurface()
-        .onChange(of: status.policy) {
+        .onChange(of: status.policy) { _, _ in
             mode = nil
             protocolID = nil
         }
@@ -255,13 +330,14 @@ private struct PolicyCard: View {
         if draft.mode == .manual, draft.protocolID == "socks4" {
             return tr("SOCKS4 · IPv4 addresses only")
         }
+        if session.mode == .global { return tr("Global mode bypasses direct rules.") }
         if session.standby?.state == .active { return tr("Standby route active") }
         return nil
     }
 
     private func fact(_ title: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.callout).foregroundStyle(Theme.Text.secondary)
+            Text(title).font(.callout).foregroundColor(Theme.Text.secondary)
             Text(value).fontWeight(.medium)
         }
         .lineLimit(1)
@@ -271,9 +347,11 @@ private struct PolicyCard: View {
 }
 
 func number(_ value: Double?, digits: Int) -> String {
-    value.map { $0.formatted(.number.precision(.fractionLength(digits))) } ?? "—"
+    guard let value else { return "—" }
+    return value.formatted(.number.precision(.fractionLength(digits)))
 }
 
-func percent(_ value: Double?) -> String {
-    value.map { $0.formatted(.percent.precision(.fractionLength(0))) } ?? "—"
+nonisolated func percent(_ value: Double?) -> String {
+    guard let value else { return "—" }
+    return value.formatted(.percent)
 }

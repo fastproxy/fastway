@@ -60,7 +60,7 @@ impl State {
         if let Some(IpAddr::V6(ip)) = destination.ip
             && let Some(mapped) = ip.to_ipv4_mapped()
         {
-            let canonical = Destination::new(&mapped.to_string(), destination.port)
+            let canonical = Destination::from_ip(mapped.into(), destination.port)
                 .map_err(|_| DialError::Denied)?;
             self.company_policy(tunnel, &canonical, source, network, |_| {})
                 .await?;

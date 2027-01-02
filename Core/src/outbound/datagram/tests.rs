@@ -51,6 +51,27 @@ async fn direct_ignores_foreign_peers_and_preserves_empty_packets() -> Result<()
     .await?
 }
 
+#[tokio::test]
+async fn receive_limits_and_packet_contents_survive_socket_interleaving() -> Result<()> {
+    let sender = UdpSocket::bind("127.0.0.1:0").await?;
+    let first = UdpSocket::bind("127.0.0.1:0").await?;
+    let second = UdpSocket::bind("127.0.0.1:0").await?;
+    timeout(LIMIT, async {
+        sender.send_to(&[7; 4096], first.local_addr()?).await?;
+        let (original, peer) = receive_packet(&first, 4096).await?;
+        assert_eq!(peer, sender.local_addr()?);
+        for payload in [&b"12345"[..], b"", b"abc"] {
+            sender.send_to(payload, second.local_addr()?).await?;
+            let (packet, peer) = receive_packet(&second, 4).await?;
+            assert_eq!(peer, sender.local_addr()?);
+            assert_eq!(&*packet, &payload[..payload.len().min(4)]);
+        }
+        assert_eq!(&*original, &[7; 4096]);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
+}
+
 struct Deny;
 impl SocketProtector for Deny {
     fn protect(&self, _: SocketHandle) -> io::Result<()> {

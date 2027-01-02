@@ -1,5 +1,6 @@
 import AppKit
 import Domain
+import MenuBarFeature
 import Session
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -21,25 +22,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        if !hasVisibleWindows { app.showMain() }
-        return true
+        app.showMain()
+        return false
     }
 
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
-        let session = app.session
-        let title = session.connectionActionTitle
         let menu = NSMenu()
         menu.autoenablesItems = false
-        let item = NSMenuItem(title: title, action: #selector(toggleConnection), keyEquivalent: "")
-        item.target = self
-        item.isEnabled = session.canToggleConnection
-        menu.addItem(item)
+        menu.addItem(StatusItemController.connectionItem(session: app.session))
         return menu
     }
 
     func applicationWillTerminate(_ notification: Notification) { app.automation.stop() }
-
-    @objc private func toggleConnection() { app.session.toggleConnection() }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !isQuitting else { return .terminateLater }

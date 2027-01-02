@@ -9,15 +9,15 @@ public enum CompanyVPNStatus: String, Decodable, Sendable {
     }
 }
 
-package struct CompanyVPNConfiguration: Codable, Equatable, Sendable {
-    package let gateway: String
-    package let username: String
-    package let group: String
-    package let ca: String
-    package let certificate: String
-    package let routes: [String]
+public struct CompanyVPNConfiguration: Codable, Equatable, Sendable {
+    public let gateway: String
+    public let username: String
+    public let group: String
+    public let ca: String
+    public let certificate: String
+    public let routes: [String]
 
-    package init(gateway: String, username: String, group: String, ca: String, certificate: String, routes: [String]) {
+    public init(gateway: String, username: String, group: String, ca: String, certificate: String, routes: [String]) {
         self.gateway = gateway
         self.username = username
         self.group = group
@@ -55,10 +55,10 @@ package struct CompanyVPNConfiguration: Codable, Equatable, Sendable {
 
     func encodedRoutes() throws -> String {
         guard (1...64).contains(routes.count), routes.allSatisfy(Self.validRoute) else {
-            throw FastwayError.companyVPN("请填写 1 到 64 个小写域名后缀或 IPv4 网段，网段须使用网络地址和 /1 到 /32 前缀。")
+            throw FastwayError.companyVPN(.targets)
         }
         let data = try Self.encode(routes)
-        guard data.count <= 4096 else { throw FastwayError.companyVPN("公司目标总长度不能超过 4096 字节。") }
+        guard data.count <= 4096 else { throw FastwayError.companyVPN(.targetsTooLong) }
         return String(decoding: data, as: UTF8.self)
     }
 
@@ -69,7 +69,7 @@ package struct CompanyVPNConfiguration: Codable, Equatable, Sendable {
     func validate() throws {
         guard [gateway, username, group, ca, certificate].allSatisfy(Self.singleLine),
               ![username, group].contains(where: { $0.hasPrefix(" ") || $0.hasPrefix("\t") }) else {
-            throw FastwayError.companyVPN("设置不能包含换行，用户名和认证组开头不能有空格或制表符。")
+            throw FastwayError.companyVPN(.invalidCharacters)
         }
         let authority = gateway.dropFirst(8).prefix { $0 != "/" }
         guard gateway.prefix(8).lowercased() == "https://", !authority.isEmpty,
@@ -78,11 +78,11 @@ package struct CompanyVPNConfiguration: Codable, Equatable, Sendable {
               let url = URLComponents(string: gateway), url.host?.isEmpty == false,
               url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
               url.url != nil, (1...65535).contains(url.port ?? 443) else {
-            throw FastwayError.companyVPN("请使用 HTTPS 网关地址，可含端口和路径，不能含账号、密码、查询或片段。")
+            throw FastwayError.companyVPN(.gateway)
         }
         guard ca.hasPrefix("/"), ["pem", "crt", "cer"].contains((ca as NSString).pathExtension.lowercased()),
               certificate.hasPrefix("/"), ["p12", "pfx"].contains((certificate as NSString).pathExtension.lowercased()) else {
-            throw FastwayError.companyVPN("请选择 PEM 格式的 CA 证书和 P12 或 PFX 客户端证书。")
+            throw FastwayError.companyVPN(.certificates)
         }
         _ = try encodedRoutes()
         _ = try connectCommand(keyPassword: "", password: "")
@@ -91,13 +91,13 @@ package struct CompanyVPNConfiguration: Codable, Equatable, Sendable {
     func connectCommand(keyPassword: String, password: String) throws -> Data {
         guard [keyPassword, password].allSatisfy({ $0.utf8.count <= 512 && Self.singleLine($0) }),
               !keyPassword.hasPrefix(" "), !keyPassword.hasPrefix("\t") else {
-            throw FastwayError.companyVPN("每个密码最多 512 字节且不能含换行，证书密码开头不能有空格或制表符。")
+            throw FastwayError.companyVPN(.passwords)
         }
         var data = try Self.encode([
             "command": "connect", "gateway": gateway, "username": username, "group": group,
             "ca": ca, "certificate": certificate, "keyPassword": keyPassword, "password": password
         ])
-        guard data.count <= 8192 else { throw FastwayError.companyVPN("公司 VPN 登录信息过长。") }
+        guard data.count <= 8192 else { throw FastwayError.companyVPN(.loginTooLong) }
         data.append(10)
         return data
     }
@@ -106,12 +106,12 @@ package struct CompanyVPNConfiguration: Codable, Equatable, Sendable {
 extension ProfileStore {
     var companyVPNURL: URL { directory.appendingPathComponent("company-vpn.json") }
 
-    package func companyVPN() throws -> CompanyVPNConfiguration? {
+    public func companyVPN() throws -> CompanyVPNConfiguration? {
         do {
             let attributes = try FileManager.default.attributesOfItem(atPath: companyVPNURL.path)
             guard attributes[.type] as? FileAttributeType == .typeRegular,
                   let size = attributes[.size] as? Int, size <= 16 * 1024 else {
-                throw FastwayError.companyVPN("公司 VPN 配置无效，请重新保存或移除。")
+                throw FastwayError.companyVPN(.invalidConfiguration)
             }
             let configuration = try JSONDecoder().decode(CompanyVPNConfiguration.self, from: Data(contentsOf: companyVPNURL))
             try configuration.validate()
@@ -119,26 +119,26 @@ extension ProfileStore {
         } catch CocoaError.fileReadNoSuchFile {
             return nil
         } catch {
-            throw FastwayError.companyVPN("无法读取公司 VPN 配置，请重新保存或移除。")
+            throw FastwayError.companyVPN(.unreadable)
         }
     }
 
-    package func saveCompanyVPN(_ configuration: CompanyVPNConfiguration?) throws {
+    public func saveCompanyVPN(_ configuration: CompanyVPNConfiguration?) throws {
         let profile = try lock()
         defer { withExtendedLifetime(profile) {} }
         if let configuration {
             try configuration.validate()
             try writePrivate(CompanyVPNConfiguration.encode(configuration), to: companyVPNURL)
         } else if unlink(companyVPNURL.path) != 0 && errno != ENOENT {
-            throw FastwayError.companyVPN("无法移除公司 VPN 配置。")
+            throw FastwayError.companyVPN(.removal)
         }
     }
 }
 
 @MainActor
-package final class CompanyVPNControl {
-    package let configuration: CompanyVPNConfiguration
-    package private(set) var status = CompanyVPNStatus.disconnected
+public final class CompanyVPNControl {
+    public let configuration: CompanyVPNConfiguration
+    public private(set) var status = CompanyVPNStatus.disconnected
     private var sentRevision: UInt64 = 0
     private let writer: FileHandle
     private var writerFailed = false
@@ -158,14 +158,14 @@ package final class CompanyVPNControl {
         }
     }
 
-    package func observe(_ snapshot: EngineSnapshot) {
+    public func observe(_ snapshot: EngineSnapshot) {
         if snapshot.companyVPNRevision == sentRevision, let next = snapshot.companyVPN {
             status = next
         }
     }
 
     func connect(keyPassword: String, password: String) throws {
-        guard !status.active else { throw FastwayError.companyVPN("公司 VPN 正在使用中。") }
+        guard !status.active else { throw FastwayError.companyVPN(.busy) }
         try send(configuration.connectCommand(keyPassword: keyPassword, password: password), next: .connecting)
     }
 
@@ -175,7 +175,7 @@ package final class CompanyVPNControl {
     }
 
     private func send(_ data: Data, next: CompanyVPNStatus) throws {
-        let failure = FastwayError.companyVPN("无法发送公司 VPN 指令，请断开后重新连接 Fastway。")
+        let failure = FastwayError.companyVPN(.command)
         guard !writerFailed else { throw failure }
         let count = data.withUnsafeBytes { write(writer.fileDescriptor, $0.baseAddress, $0.count) }
         guard count == data.count else {

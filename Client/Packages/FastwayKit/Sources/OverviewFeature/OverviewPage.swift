@@ -76,6 +76,7 @@ private struct Dashboard: View {
     private var route: some View {
         VStack(spacing: Theme.Spacing.card) {
             RouteRail(session: session)
+                .task(id: session.privateServer.map(ObjectIdentifier.init)) { await session.privateServer?.watchStatus() }
             if session.hasProfile {
                 TileRow(session: session, actions: actions).frame(height: 132)
             }

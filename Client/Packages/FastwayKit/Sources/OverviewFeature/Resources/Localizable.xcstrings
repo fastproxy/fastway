@@ -167,6 +167,22 @@
         }
       }
     },
+    "Available Nodes": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可用节点"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可用節點"
+          }
+        }
+      }
+    },
     "Available until %@": {
       "localizations": {
         "zh-Hans": {
@@ -179,6 +195,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "有效期限至 %@"
+          }
+        }
+      }
+    },
+    "Backoff Waits": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退避等待"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退避等待"
           }
         }
       }
@@ -275,6 +307,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "連線方式"
+          }
+        }
+      }
+    },
+    "Connection Quality": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接质量"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "連線品質"
           }
         }
       }
@@ -439,6 +487,22 @@
         }
       }
     },
+    "Final Failures": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最终失败"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最終失敗"
+          }
+        }
+      }
+    },
     "Import Configuration…": {
       "localizations": {
         "zh-Hans": {
@@ -471,6 +535,22 @@
         }
       }
     },
+    "Includes connections recovered by the standby route. QUIC includes authentication. Target connection includes the gateway dialing the destination.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "包含备用线路接替成功的连接。QUIC 包含认证过程。目标连接包含网关连接目标的过程。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "包含備用線路接替成功的連線。QUIC 包含驗證過程。目標連線包含閘道連線至目的地的過程。"
+          }
+        }
+      }
+    },
     "Internet": {
       "localizations": {
         "zh-Hans": {
@@ -483,6 +563,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "網際網路"
+          }
+        }
+      }
+    },
+    "Large Transfers": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "大流量线路"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "大流量線路"
           }
         }
       }
@@ -503,6 +599,38 @@
         }
       }
     },
+    "Last Negotiated": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近协商"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近協商"
+          }
+        }
+      }
+    },
+    "Last Traffic Type": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近流量类型"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近流量類型"
+          }
+        }
+      }
+    },
     "Latency %@ ms": {
       "localizations": {
         "zh-Hans": {
@@ -515,6 +643,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "延遲 %@ ms"
+          }
+        }
+      }
+    },
+    "Latency Tests Passed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "延迟测试成功"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "延遲測試成功"
           }
         }
       }
@@ -583,6 +727,22 @@
         }
       }
     },
+    "Multiplexing enabled": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已启用多路复用"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已啟用多路復用"
+          }
+        }
+      }
+    },
     "Network Settings…": {
       "localizations": {
         "zh-Hans": {
@@ -595,6 +755,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "網路設定…"
+          }
+        }
+      }
+    },
+    "New Connections": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新连接"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新連線"
+          }
+        }
+      }
+    },
+    "New Primary Connections": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主线新建成功"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主線新建成功"
+          }
+        }
+      }
+    },
+    "No Available Route": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无可用线路"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前沒有可用線路"
           }
         }
       }
@@ -691,6 +899,70 @@
           "stringUnit": {
             "state": "translated",
             "value": "概覽"
+          }
+        }
+      }
+    },
+    "Preconnected": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命中预连接"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命中預先連線"
+          }
+        }
+      }
+    },
+    "Preconnected requests don’t count as new connections. Waiting for a retry doesn’t count as a failure.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命中预连接的请求不计入新建连接。等待重试不计为失败。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命中預先連線的請求不計入新建連線。等待重試不計為失敗。"
+          }
+        }
+      }
+    },
+    "Primary Failures by Stage": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主线失败阶段"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主線失敗階段"
+          }
+        }
+      }
+    },
+    "Protocol": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "协议"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通訊協定"
           }
         }
       }
@@ -855,6 +1127,22 @@
         }
       }
     },
+    "Route Details": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "线路详情"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "線路詳情"
+          }
+        }
+      }
+    },
     "Routing Mode": {
       "localizations": {
         "zh-Hans": {
@@ -903,6 +1191,22 @@
         }
       }
     },
+    "Selection": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择策略"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選擇策略"
+          }
+        }
+      }
+    },
     "Standby Route": {
       "localizations": {
         "zh-Hans": {
@@ -915,6 +1219,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "備用線路"
+          }
+        }
+      }
+    },
+    "Standby Takeovers": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备用线路接替"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "備用線路接替"
           }
         }
       }
@@ -983,6 +1303,22 @@
         }
       }
     },
+    "Target Connection": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标连接"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目標連線"
+          }
+        }
+      }
+    },
     "This Mac": {
       "localizations": {
         "zh-Hans": {
@@ -1027,6 +1363,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "最近一分鐘的流量"
+          }
+        }
+      }
+    },
+    "Transport": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "传输方式"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "傳輸方式"
           }
         }
       }
@@ -1143,6 +1495,38 @@
         }
       }
     },
+    "Waiting": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待新连接"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待新連線"
+          }
+        }
+      }
+    },
+    "Waiting for retest": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待自动复测"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待自動複測"
+          }
+        }
+      }
+    },
     "Waiting to Refresh": {
       "localizations": {
         "zh-Hans": {
@@ -1155,6 +1539,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "等待更新"
+          }
+        }
+      }
+    },
+    "Website and Static Assets": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官网和静态资源"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官網和靜態資源"
           }
         }
       }

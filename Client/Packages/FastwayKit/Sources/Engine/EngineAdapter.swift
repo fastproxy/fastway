@@ -1,14 +1,15 @@
 public import Domain
 import FastwayCore
 public import Foundation
-import SystemConfiguration
 
 public final class EngineAdapter: EngineService {
-    private let session: EngineSession
+    let session: EngineSession
     private var client: EngineClient?
     private var previous: FastwayCore.EngineSnapshot?
     private var catalog: (revision: UInt64, value: Catalog)?
     private var epoch = 0
+    private var snapshotRequest = 0
+    private var observedRequest = 0
     private let defaults: UserDefaults
     public let supportsTransportChanges: Bool
 
@@ -157,10 +158,21 @@ public final class EngineAdapter: EngineService {
         try await translated {
             let current = try connected()
             let started = epoch
+            snapshotRequest += 1
+            let request = snapshotRequest
             let next = try await current.snapshot(since: previous)
             guard started == epoch else { throw CancellationError() }
-            return adopt(next)
+            return accept(next, request: request)
         }
+    }
+
+    func accept(_ next: FastwayCore.EngineSnapshot, request: Int) -> Domain.EngineSnapshot {
+        if request <= observedRequest, let previous, let catalog {
+            return Domain.EngineSnapshot(previous, catalog: catalog.value)
+        }
+        observedRequest = request
+        session.companyVPN?.observe(next)
+        return adopt(next)
     }
 
     public func setMode(_ mode: Domain.RoutingMode) async throws {
@@ -223,9 +235,7 @@ public final class EngineAdapter: EngineService {
 
     public func subscriptions() async throws -> [Subscription] {
         try await translated(.subscriptionUnreadable) {
-            try await session.subscriptionSettings().map {
-                Subscription(name: $0.name, address: $0.address, refreshMinutes: $0.refreshMinutes)
-            }
+            try await session.subscriptionSettings().map(Subscription.init)
         }
     }
 
@@ -241,10 +251,20 @@ public final class EngineAdapter: EngineService {
         try await translated { try await connected().refresh(provider: provider) }
     }
 
-    public func saveSubscription(address: String?, minutes: Int, provider: String?) async throws {
-        try await translated(.invalidSubscription) {
-            if provider == nil, try await session.subscriptionSettings().count == 1 { throw ClientError.subscriptionExists }
-            try await session.setSubscription(address: address, minutes: minutes, provider: provider)
+    public func changeSubscription(_ change: SubscriptionChange) async throws {
+        switch change {
+        case .add(let address, let minutes):
+            try await translated(.subscriptionEditFailed) {
+                try await session.addSubscription(address: address, minutes: minutes)
+            }
+        case .update(let source, let address, let minutes):
+            try await translated(.invalidSubscription) {
+                try await session.setSubscription(address: address, minutes: minutes, provider: source.name)
+            }
+        case .remove(let source):
+            try await translated(.subscriptionEditFailed) { try await session.removeSubscription(provider: source.name) }
+        case .policy(let policy):
+            try await translated(.subscriptionEditFailed) { try await session.setAutoPolicy(policy == .adaptive ? .adaptive : .urlTest) }
         }
     }
 
@@ -253,15 +273,7 @@ public final class EngineAdapter: EngineService {
     }
 
     public func networkIdentity() -> [String]? {
-        guard let store = SCDynamicStoreCreate(nil, "Fastway" as CFString, nil, nil),
-              let state = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any],
-              let interface = state["PrimaryInterface"] as? String,
-              let service = state["PrimaryService"] as? String,
-              let address = SCDynamicStoreCopyValue(
-                store, "State:/Network/Interface/\(interface)/IPv4" as CFString
-              ) as? [String: Any],
-              let addresses = address["Addresses"] as? [String], !addresses.isEmpty else { return nil }
-        return [interface, service, state["Router"] as? String ?? ""] + addresses.sorted()
+        PhysicalNetwork.identity()
     }
 
     private func connected() throws -> EngineClient {

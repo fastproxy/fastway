@@ -1,7 +1,6 @@
-import AppKit
+import Foundation
 import Darwin
 import Testing
-@testable import Fastway
 @testable import FastwayCore
 
 private func configuration(gateway: String = "https://127.0.0.1:1/team", username: String = "tester",
@@ -27,101 +26,6 @@ struct CompanyVPNTests {
          "activeCount":0,"uploadTotal":0,"downloadTotal":0,"companyVPN":"\(state)","companyVPNRevision":\(revision)}
         """.utf8)
         return try EngineSnapshot.decode(data, since: prior)
-    }
-
-    @Test(arguments: [false, true]) @MainActor
-    func pageKeepsSelectedTransportAndLocksOnlyTheOtherButton(tun: Bool) async throws {
-        _ = NSApplication.shared
-        let name = UUID().uuidString
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defaults.set(tun, forKey: EngineSession.tunnelPreference)
-        let store = ProfileStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(name))
-        defer {
-            defaults.removePersistentDomain(forName: name)
-            try? FileManager.default.removeItem(at: store.directory)
-        }
-        try importProfile(in: store)
-        try store.saveCompanyVPN(configuration())
-        let tunnel = TestTunnel()
-        let session = EngineSession(store: store, managesSystemProxy: false, makeTunnel: { tunnel })
-        let model = AppModel(session: session, defaults: defaults)
-        let window = FastwayWindow(model: model, onImport: {}, onSpeed: { _ in })
-        model.onChange = { window.update() }
-        defer {
-            model.onChange = nil
-            try? model.finishForQuit()
-        }
-        let root = try #require(window.window?.contentView)
-        func controls(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(controls) }
-        func button(_ title: String) throws -> NSButton {
-            try #require(controls(root).compactMap { $0 as? NSButton }.first { $0.title == title })
-        }
-        func shows(_ text: String) -> Bool {
-            controls(root).compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains(text) }
-        }
-        let current = tun ? "TUN 代理" : "系统代理"
-        let other = tun ? "系统代理" : "TUN 代理"
-        window.activate(.company)
-        #expect(shows("已选方式 · " + current))
-        try button(tun ? "连接 TUN 代理" : "连接系统代理").performClick(nil)
-        let deadline = ContinuousClock.now + .seconds(8)
-        while model.connection == .connecting && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(25))
-        }
-        try #require(model.connection == .connected)
-        #expect(defaults.bool(forKey: EngineSession.tunnelPreference) == tun)
-        if tun { try await session.setTunnelEnabled(true) }
-        window.update()
-        #expect(shows("当前连接 · " + current))
-        let control = try #require(session.companyVPN)
-        let initial = try #require(model.snapshot)
-        let secure = controls(root).compactMap { $0 as? NSSecureTextField }
-        let login = try button("连接公司 VPN")
-        if tun {
-            tunnel.issue = .routeMissing
-            window.update()
-            #expect(!login.isEnabled && secure.allSatisfy { !$0.isEnabled })
-            tunnel.issue = nil
-            window.update()
-        }
-        try #require(login.isEnabled && secure.count == 2 && secure.allSatisfy(\.isEnabled))
-        for field in secure { field.stringValue = "test-only" }
-        login.performClick(nil)
-        #expect(control.status == .connecting && model.usesTunnel == tun)
-        #expect(secure.allSatisfy { !$0.isEnabled && $0.stringValue.isEmpty })
-        control.observe(try update("connected", 1, since: initial))
-        window.activate(.connection)
-        let selected = try button(current)
-        let blocked = try button(other)
-        #expect(selected.isEnabled && selected.toolTip == "断开 Fastway 和公司 VPN")
-        #expect(!blocked.isEnabled && blocked.toolTip?.contains("请先断开公司 VPN") == true)
-        #expect(blocked.accessibilityHelp() == blocked.toolTip)
-        let menu = NSMenu()
-        AppController(model: model).populateStatusMenu(menu)
-        let item = try #require(menu.item(withTitle: "TUN 模式"))
-        #expect(!item.isEnabled && item.toolTip == blocked.toolTip)
-        model.toggleConnection(usingTunnel: !tun)
-        #expect(model.connection == .connected && model.usesTunnel == tun)
-        window.activate(.company)
-        if tun {
-            control.observe(try update("networkChanged", 1, since: initial))
-            window.update()
-            #expect(shows("重新登录公司 VPN") && shows("重新输入密码"))
-            #expect(model.canChangeTransport && secure.allSatisfy { $0.stringValue.isEmpty && $0.isEnabled })
-            try button("连接公司 VPN").performClick(nil)
-            control.observe(try update("connectedNoDNS", 2, since: initial))
-            window.update()
-        }
-        try button("断开公司 VPN").performClick(nil)
-        #expect(control.status == .stopping && !model.canChangeTransport)
-        #expect(shows(current + "将保持连接"))
-        #expect(model.connection == .connected && model.usesTunnel == tun && !tunnel.stopped)
-        window.activate(.connection)
-        try button(current).performClick(nil)
-        while model.connection == .disconnecting && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(25))
-        }
-        #expect(model.connection == .disconnected && !session.isRunning)
     }
 
     @Test @MainActor
@@ -248,45 +152,4 @@ struct CompanyVPNTests {
         #expect(control.status == .disconnected)
     }
 
-    @Test @MainActor
-    func pageFitsMinimumWindowAndClearsBothSecureFieldsWhenLeaving() throws {
-        _ = NSApplication.shared
-        let store = ProfileStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
-        defer { try? FileManager.default.removeItem(at: store.directory) }
-        let model = AppModel(session: EngineSession(store: store, managesSystemProxy: false))
-        let window = FastwayWindow(model: model, onImport: {}, onSpeed: { _ in })
-        let host = try #require(window.window)
-        let original = host.frame
-        defer { host.setFrame(original, display: false) }
-        window.activate(.company)
-        #expect([Page.settings.shortcut, Page.server.shortcut, Page.company.shortcut] == ["5", "6", "7"])
-        host.setFrame(NSRect(origin: original.origin, size: host.minSize), display: false)
-        let root = try #require(host.contentView)
-        root.layoutSubtreeIfNeeded()
-        func controls(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(controls) }
-        let all = controls(root)
-        let fields = all.compactMap { $0 as? NSTextField }
-        let secure = fields.compactMap { $0 as? NSSecureTextField }
-        #expect(secure.count == 2)
-        for field in secure { #expect(!field.isEnabled) }
-        for (label, value) in ["VPN 网关": configuration().gateway, "CA 证书": configuration().ca,
-                              "客户端证书": configuration().certificate, "公司目标": "corp.example， 10.42.0.0/16"] {
-            let field = try #require(fields.first { $0.accessibilityLabel() == label })
-            #expect(field.isEnabled)
-            #expect(field.frame.width > 160)
-            #expect(root.bounds.contains(field.convert(field.bounds, to: root)))
-            field.stringValue = value
-        }
-        let buttons = all.compactMap { $0 as? NSButton }
-        for title in ["保存配置", "移除配置…", "连接公司 VPN"] {
-            let button = try #require(buttons.first { $0.title == title })
-            #expect(button.frame.width >= button.intrinsicContentSize.width)
-            #expect(root.bounds.contains(button.convert(button.bounds, to: root)))
-        }
-        try #require(buttons.first { $0.title == "保存配置" }).performClick(nil)
-        #expect(try store.companyVPN()?.routes == configuration().routes)
-        for field in secure { field.stringValue = "test-password" }
-        window.activate(.connection)
-        #expect(secure.allSatisfy { $0.stringValue.isEmpty })
-    }
 }

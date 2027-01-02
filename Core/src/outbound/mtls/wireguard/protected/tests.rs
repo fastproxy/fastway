@@ -1,11 +1,9 @@
 use super::*;
-use crate::outbound::Destination;
+use crate::outbound::mtls::Endpoints;
 use anyhow::Context;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rustls::{
-    ClientConfig, RootCertStore, ServerConfig,
-    crypto::ring,
-    pki_types::{PrivatePkcs8KeyDer, ServerName},
+    ClientConfig, RootCertStore, ServerConfig, crypto::ring, pki_types::PrivatePkcs8KeyDer,
     server::WebPkiClientVerifier,
 };
 use std::{
@@ -40,8 +38,10 @@ fn pair(remote: SocketAddr, server_ip: &str, mtls: bool) -> Result<(Setup, TlsAc
             PrivatePkcs8KeyDer::from(client.signing_key.serialize_der()).into(),
         )?;
     let control = Control {
-        address: Destination::new(&remote.ip().to_string(), remote.port())?,
-        server_name: ServerName::IpAddress(remote.ip().into()),
+        endpoints: Endpoints {
+            primary: remote,
+            alternate: None,
+        },
         tls: Arc::new(client_tls),
         pinned: None,
         #[cfg(feature = "mobile")]
@@ -91,10 +91,15 @@ fn native(remote: SocketAddr) -> Result<Config> {
 #[tokio::test]
 async fn protected_client_sends_only_after_tls_and_udp_confirmation_and_closes_with_control()
 -> Result<()> {
-    let control = TcpListener::bind((LOCAL, 0)).await?;
+    verify_carrier("127.0.0.1").await?;
+    verify_carrier("::1").await
+}
+
+async fn verify_carrier(ip: &str) -> Result<()> {
+    let control = TcpListener::bind((ip, 0)).await?;
     let remote = control.local_addr()?;
     let peer = UdpSocket::bind(remote).await?;
-    let (setup, tls) = pair(remote, "127.0.0.1", true)?;
+    let (setup, tls) = pair(remote, ip, true)?;
     let protected = Arc::new(Protected(AtomicUsize::new(0)));
     let dialer = Arc::new(TransportDialer::system()?.with_socket_protector(protected.clone()));
     let server = async {

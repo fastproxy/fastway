@@ -10,29 +10,35 @@ public final class TrafficDisplay {
 
     public init() {}
 
-    public var isPaused: Bool { frozen != nil }
+    public func isPaused(for session: SessionStore) -> Bool {
+        frozen != nil && frozen?.connectedSince == session.connectedSince
+    }
 
     public func togglePause(session: SessionStore) {
-        frozen = !isPaused && session.phase.isOnline ? TrafficReadings(session) : nil
+        frozen = !isPaused(for: session) && session.phase.isOnline ? TrafficReadings(session) : nil
     }
 
     public func resume() { frozen = nil }
 
     func readings(for session: SessionStore) -> TrafficReadings {
-        frozen ?? TrafficReadings(session)
+        if let frozen, isPaused(for: session) { return frozen }
+        return TrafficReadings(session)
     }
 }
 
 struct TrafficReadings {
+    let connectedSince: Date?
     let samples: [TrafficSample]
     let counters: TrafficCounters
-    let latency: Int?
+    let route: ProxyNode?
+    var latency: Int? { route?.milliseconds }
     let date: Date
 
     init(_ session: SessionStore) {
+        connectedSince = session.connectedSince
         samples = session.traffic.samples
         counters = session.traffic.counters
-        latency = session.currentNode?.milliseconds
+        route = session.currentNode
         date = samples.last?.date ?? .now
     }
 }

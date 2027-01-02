@@ -2,14 +2,14 @@ use std::{
     collections::HashSet,
     fs::{self, File, Metadata},
     io::{BufRead, BufReader, ErrorKind, Read},
-    net::Ipv4Addr,
+    net::{IpAddr, SocketAddr},
     os::unix::fs::MetadataExt,
     path::Path,
 };
 
 use anyhow::{Context, Result, bail, ensure};
 
-use socket2::{Domain, Socket, Type};
+use socket2::Type;
 
 use super::{PROGRAM, Plan};
 
@@ -149,9 +149,30 @@ fn endpoints(plan: &Plan) -> Vec<(Endpoint, &'static str)> {
     entries
 }
 
+fn proc_address(raw: &str, ipv6: bool) -> Result<IpAddr> {
+    // /proc/net/tcp6 and udp6 print four native-endian 32-bit words.
+    ensure!(
+        raw.len() == if ipv6 { 32 } else { 8 } && raw.is_ascii(),
+        SOCKETS
+    );
+    let word = |s| {
+        u32::from_str_radix(s, 16)
+            .map(u32::to_ne_bytes)
+            .context(SOCKETS)
+    };
+    if !ipv6 {
+        return Ok(word(raw)?.into());
+    }
+    let mut address = [0; 16];
+    for (i, dest) in address.chunks_exact_mut(4).enumerate() {
+        dest.copy_from_slice(&word(&raw[8 * i..8 * i + 8])?);
+    }
+    Ok(address.into())
+}
+
 fn listeners(
     root: &Path,
-    mut visit: impl FnMut(Endpoint, Option<Ipv4Addr>, u64) -> Result<()>,
+    mut visit: impl FnMut(Endpoint, IpAddr, u64) -> Result<()>,
 ) -> Result<()> {
     for name in ["tcp", "udp", "tcp6", "udp6"] {
         let ipv6 = name.ends_with('6');
@@ -190,15 +211,7 @@ fn listeners(
             let inode = fields.nth(5).context(SOCKETS)?.parse().context(SOCKETS)?;
             let (addr, port) = local.split_once(':').context(SOCKETS)?;
             let port = u16::from_str_radix(port, 16).context(SOCKETS)?;
-            let ip = if ipv6 {
-                None
-            } else {
-                Some(Ipv4Addr::from(
-                    u32::from_str_radix(addr, 16)
-                        .context(SOCKETS)?
-                        .to_ne_bytes(),
-                ))
-            };
+            let ip = proc_address(addr, ipv6)?;
             let endpoint = if tcp {
                 Endpoint::Tcp(port)
             } else {
@@ -215,8 +228,8 @@ pub(super) fn preflight(plan: &Plan, running: Option<&Plan>) -> Result<()> {
     if let Some(old) = running
         && old.listen.ip() != plan.listen.ip()
     {
-        let addr = std::net::SocketAddrV4::new(*plan.listen.ip(), 0);
-        Socket::new(Domain::IPV4, Type::STREAM, None)?
+        let addr = SocketAddr::new(plan.listen.ip(), 0);
+        crate::listener_socket(addr, Type::STREAM)?
             .bind(&addr.into())
             .with_context(|| format!("Cannot bind the requested address {}.", addr.ip()))?;
     }
@@ -229,12 +242,8 @@ pub(super) fn preflight(plan: &Plan, running: Option<&Plan>) -> Result<()> {
             Endpoint::Tcp(port) => (Type::STREAM, port),
             Endpoint::Udp(port) => (Type::DGRAM, port),
         };
-        let socket = Socket::new(Domain::IPV4, kind, None)?;
-        if kind == Type::STREAM {
-            socket.set_reuse_address(true)?;
-        }
-        let addr = std::net::SocketAddrV4::new(*plan.listen.ip(), port);
-        socket
+        let addr = SocketAddr::new(plan.listen.ip(), port);
+        crate::listener_socket(addr, kind)?
             .bind(&addr.into())
             .with_context(|| format!("Cannot bind {addr}."))?;
     }
@@ -308,7 +317,7 @@ fn inspect(root: &Path, program: &Path, pid: u32, plan: &Plan) -> Result<Vec<Wor
             return Ok(());
         }
         ensure!(
-            ip == Some(*plan.listen.ip())
+            ip == plan.listen.ip()
                 && guarded.contains(&inode)
                 && seen.insert(inode)
                 && owners.next().is_none(),
@@ -452,6 +461,19 @@ mod tests {
             ),
         )?;
         assert!(check_available(root, &endpoints(&plan)).is_err());
+        let ipv6 = Plan {
+            listen: "[::1]:443".parse()?,
+            ..plan.clone()
+        };
+        fs::write(root.join("10/cmdline"), ipv6.argv().join("\0") + "\0")?;
+        verify(&ipv6)?;
+        let wrong = Plan {
+            listen: "[::]:443".parse()?,
+            ..plan.clone()
+        };
+        fs::write(root.join("10/cmdline"), wrong.argv().join("\0") + "\0")?;
+        assert!(verify(&wrong).is_err());
+        fs::write(root.join("10/cmdline"), plan.argv().join("\0") + "\0")?;
         fs::write(root.join("net/tcp"), format!("{HEADER}{TCP}"))?;
         assert!(verify(&plan).is_err());
         fs::write(root.join("net/tcp6"), HEADER)?;

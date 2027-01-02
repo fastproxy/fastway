@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+unset CDPATH
 
 cd "$(dirname "$0")/.."
 case "${1:-release}" in
@@ -20,19 +21,24 @@ xcodegen generate --quiet
 app="$PWD/.build/xcode/Build/Products/$configuration/Fastway.app"
 rm -rf "$app"
 xcodebuild -project FastwayClient.xcodeproj -scheme Fastway -configuration "$configuration" \
-    -destination 'generic/platform=macOS' -derivedDataPath .build/xcode \
+    -destination 'generic/platform=macOS' -derivedDataPath .build/xcode ARCHS=arm64 \
     CODE_SIGN_IDENTITY="${SIGNING_IDENTITY:--}" ${version_options[@]+"${version_options[@]}"} -quiet build
 
-for binary in Fastway FastwayRecovery FastwayScript fastway-core fastway-tunnel; do
-    test -x "$app/Contents/MacOS/$binary"
+extension="$app/Contents/PlugIns/FastwayControls.appex"
+for item in "$app" "$extension"; do
+    test "$(plutil -extract LSMinimumSystemVersion raw "$item/Contents/Info.plist")" = 26.0
 done
-test -d "$app/Contents/PlugIns/FastwayControls.appex"
-if [[ "$configuration" == release || "${FASTWAY_BUNDLE_RULES:-0}" == 1 ]]; then
+for tool in "$app"/Contents/MacOS/{Fastway,FastwayRecovery,FastwayScript,fastway-core,fastway-tunnel} "$extension/Contents/MacOS/FastwayControls"; do
+    test -x "$tool"
+    test "$(lipo -archs "$tool")" = arm64
+    vtool -show-build "$tool" | grep -Eq '^[[:space:]]*minos 26\.0$' || { echo "Unexpected target in $tool" >&2; exit 1; }
+done
+if [[ "$configuration" == Release || "${FASTWAY_BUNDLE_RULES:-0}" == 1 ]]; then
     for file in geoip.dat geosite.dat geoip-LICENSE domain-list-community-LICENSE NOTICE.txt; do
         test -s "$app/Contents/Resources/Rules/$file"
     done
 fi
-if [[ "$configuration" == release ]]; then
+if [[ "$configuration" == Release ]]; then
     test -s "$app/Contents/Resources/ThirdParty.txt"
     if exposed="$(LC_ALL=C grep -rlaF -e "$HOME/" -e "${PWD%/Client}/" "$app")"; then
         printf 'error: these files contain local build paths:\n%s\n' "$exposed" >&2

@@ -69,6 +69,14 @@
 
 熄屏空闲时测了三段，每段 24 秒。0.2.2 的 Fastway 主线程分别被调度 24、25、24 次，0.2.3 三段均为零。调度次数只能反映线程活动。实际续航和公网速度需要在手机及所用网络上另测。
 
+## 双栈验证
+
+使用发布版内核和网关，在[本地测试环境](../AGENTS.md#verify-the-change)运行下列命令。[测试对端](../Tests/Integration/test_private_dual_stack.py)只在回环地址接收连接。核对证书拒绝、备用地址尝试和实际收到目标的对端。分别记录入口和目标的地址族，报告中不写真实 IP 或证书路径。
+
+```sh
+python3 -B -m unittest discover -s Tests/Integration -p 'test_private_dual_stack.py' -v
+```
+
 ## 测量延迟前先验证公司选路
 
 [公司 VPN 测试](../Tests/Integration/test_company_vpn.py)验证实际路径与会话行为。整套用例的运行时间包含证书生成和模拟故障，不能用来估算吞吐。
@@ -199,6 +207,20 @@ swiftc -swift-version 6 -package-name Fastway -O -parse-as-library Sources/Fastw
     Tests/Integration/SnapshotBenchmark.swift -o "$samples/decode"
 "$samples/decode" "$samples"
 ```
+
+### 启动、控制请求和套接字内存
+
+在仓库根目录运行 [measure_control.py](../Tests/Integration/measure_control.py)，传入两个发布版内核。每次启动独立进程，每轮交替执行顺序。每行 JSON 对应一个版本、一种负载和一轮测量。保持规则数据、硬件和文件描述符上限一致。舍弃第零轮。若缺少样本、进程异常退出或有请求出错，不使用该组结果。比较其余各轮的中位数和范围。
+
+```sh
+python3 -B Tests/Integration/measure_control.py "$OLD_CORE" "$NEW_CORE" --rounds 9
+python3 -B Tests/Integration/measure_control.py "$OLD_CORE" "$NEW_CORE" \
+    --workload json yaml --rounds 2 --stress 90
+```
+
+JSON 和 YAML 使用相同的 200 个节点、6 个策略组和 20,001 条规则。启动计时到内核就绪为止。首次状态计时包含解码完整响应。单次控制请求计时到收到完整正文为止，随后才校验结果。每个接口先预热两次，记录随后九次读取的中位数。额外的压力读取在计时结束后执行。
+
+TCP 测试保持 128 条并发连接，逐条核验接收端标记。UDP 测试保持 192 个关联，每个关联与回环接收端核对四次往返数据，关闭后等待连接记录消失。RSS 通过 `ps` 在指定时刻读取，单位为 KiB，包含共享页和分配器保留的内存。它不能反映峰值，也不能证明没有内存泄漏。
 
 ## 本地回环转发吞吐
 

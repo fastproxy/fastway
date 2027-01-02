@@ -1,5 +1,5 @@
 use std::{
-    net::{IpAddr, SocketAddrV4},
+    net::SocketAddrV4,
     sync::{LazyLock, OnceLock},
 };
 
@@ -23,7 +23,7 @@ use crate::{
 
 static SERVICE: LazyLock<Destination> = LazyLock::new(|| {
     let addr = wire::SERVICE.parse::<SocketAddrV4>().unwrap();
-    Destination::new(&addr.ip().to_string(), addr.port()).unwrap()
+    Destination::from_ip((*addr.ip()).into(), addr.port()).unwrap()
 });
 
 // UDP bursts must not use the TCP carrier's stream slots or congestion window.
@@ -64,8 +64,10 @@ impl PrivatePeers {
             _ => None,
         };
         let permitted = match target.ip {
-            Some(IpAddr::V4(ip)) => wire::public(ip),
-            Some(IpAddr::V6(_)) => false,
+            Some(ip) => {
+                wire::public_ip(ip)
+                    && (ip.is_ipv4() || peer.is_none_or(|p| p.kind != Transport::Socks4))
+            }
             None => {
                 peer.is_none_or(|p| p.kind != Transport::Socks4) && wire::valid_domain(&target.host)
             }
@@ -118,7 +120,7 @@ impl PrivatePeers {
             _ => bail!("unavailable private UDP transport"),
         };
         wire::check_version(&mut stream).await?;
-        let address = format!("{}:{}", target.host, target.port);
+        let address = super::authority(target);
         ensure!(
             address.len() <= wire::MAX_AUTHORITY,
             "private UDP destination too long"

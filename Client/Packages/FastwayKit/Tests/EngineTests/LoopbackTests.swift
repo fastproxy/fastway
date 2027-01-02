@@ -40,12 +40,18 @@ struct LoopbackTests {
         await #expect(throws: ClientError.companyVPNConfiguration) { _ = try await engine.connect() }
         #expect(!engine.isRunning && !engine.requiresCleanup)
 
-        try """
-        {"gateway":"https://127.0.0.1:1","username":"","group":"","ca":"/synthetic/ca.pem",
-         "certificate":"/synthetic/client.p12","routes":["corp.test","10.55.0.0/24"]}
-        """.write(to: settings, atomically: true, encoding: .utf8)
+        let company = CompanyVPNSettings(
+            gateway: "https://127.0.0.1:1", username: "", group: "", ca: "/synthetic/ca.pem",
+            certificate: "/synthetic/client.p12", routes: ["corp.test", "10.55.0.0/24"]
+        )
+        try engine.saveCompanyVPN(company)
         let initial = try await engine.connect()
         defer { try? engine.disconnect() }
+        #expect(try engine.companyVPNSettings() == company)
+        #expect(throws: CompanyVPNIssue.busy) { try engine.saveCompanyVPN(nil) }
+        #expect(throws: CompanyVPNIssue.passwords) { try engine.connectCompanyVPN(keyPassword: " ", password: "") }
+        _ = try await engine.snapshot()
+        #expect(engine.canConnectCompanyVPN && engine.companyVPNStatus == .disconnected)
         let client = try Self.python("""
         import http.client
         for host, expected in [('wiki.corp.test', 403), ('10.55.0.8', 403), ('public.test', 200)]:
@@ -132,7 +138,7 @@ struct LoopbackTests {
         let port = try #require(UInt16(String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)))
         let address = "http://127.0.0.1:\(port)/subscription"
         let engine = EngineAdapter(isolatedDirectory: folder)
-        try await engine.saveSubscription(address: address, minutes: 15, provider: nil)
+        try await engine.changeSubscription(.add(address: address, minutes: 15))
         let settings = try await engine.subscriptions()
         let provider = try #require(settings.first)
         #expect(provider.address == address)

@@ -2,7 +2,7 @@
 
 Use this procedure for one local H2 node. Fastway runs WireGuard in userspace behind its existing proxy and TUN. The device uses the selected physical uplink and its own WireGuard keys. Keep the original H2 pairing in place.
 
-For a Mac TUN comparison, keep the WireGuard peer, MTU and destination rule fixed. Check that the selected path actually reaches the peer. The [packet benchmark](../../docs/benchmarks.md#packet-worker-comparison-for-android-023) covers the local worker alone. Android subscription rules do not configure this Mac profile.
+A native WireGuard peer has one endpoint, which may use IPv4 or IPv6. Traffic inside this tunnel still uses IPv4. The setup below assumes an IPv4 uplink. For two authenticated entry addresses on one TLS node, see [dual stack](../private-proxy.en.md#dual-stack).
 
 | Profile | UDP 51821 | Next step |
 | --- | --- | --- |

@@ -1,4 +1,5 @@
 import Domain
+import FastwayRules
 import Fixtures
 import Foundation
 import Session
@@ -217,6 +218,59 @@ struct SessionStoreTests {
         #expect(await task.value == nil)
         #expect(!asked && !store.isImporting && store.canEditProfile)
         #expect(store.profileName == "example.yaml" && store.operationNotice == nil)
+    }
+
+    @Test(arguments: [true, false])
+    func launchReadCannotReplaceAnImportedProfileOrItsNotice(failed: Bool) async throws {
+        let engine = FixtureEngine()
+        var pending: CheckedContinuation<Void, Never>?
+        engine.beforeReturningSubscriptions = {
+            await withCheckedContinuation { pending = $0 }
+            if failed { throw ClientError.subscriptionUnreadable }
+        }
+        let store = makeStore(engine)
+        let starting = Task { await store.start() }
+        defer { pending?.resume() }
+        try await eventually { pending != nil }
+        engine.beforeReturningSubscriptions = nil
+        engine.savedProviders = ["replacement"]
+        let edit = try #require(store.importProfile(URL(filePath: "/tmp/updated.yaml")) { _ in true })
+        #expect(await edit.value == nil)
+        pending?.resume()
+        pending = nil
+        await starting.value
+        #expect(store.subscriptions.map(\.name) == ["replacement"])
+        #expect(store.operationNotice == .profileImported)
+    }
+
+    @Test func switchingTransportAndRemovingNodesInvalidateDownloads() async throws {
+        let engine = FixtureEngine()
+        let store = makeStore(engine)
+        await store.start()
+        _ = await store.connect()?.value
+        defer { try? store.prepareForQuit() }
+        let nodes = try #require(store.catalog.defaultGroup?.nodes.filter(\.canTestDownload))
+        let first = try #require(nodes.first?.engineID)
+        _ = await store.measureDownload(node: nodes[0], in: "AUTO")?.value
+        engine.downloadDelay = .seconds(30)
+        let old = try #require(store.measureDownload(node: nodes[1], in: "AUTO"))
+        _ = await store.setTransport(.tunnel)?.value
+        #expect(old.isCancelled && store.downloads.isEmpty)
+        #expect(await old.value == nil)
+        engine.downloadDelay = .zero
+        _ = await store.measureDownload(node: nodes[0], in: "AUTO")?.value
+        _ = await store.measureDownload(node: nodes[1], in: "AUTO")?.value
+        #expect(store.downloads.count == 2)
+        engine.removedNodeIDs = [first]
+        try await eventually { store.downloads[first] == nil }
+        #expect(store.downloads.count == 1)
+        #expect(store.measureDownload(node: nodes[0], in: "AUTO") == nil)
+        engine.downloadDelay = .seconds(30)
+        let removing = try #require(store.measureDownload(node: nodes[2], in: "AUTO"))
+        engine.removedNodeIDs.insert(try #require(nodes[2].engineID))
+        try await eventually { removing.isCancelled }
+        #expect(await removing.value == nil)
+        #expect(!store.isTestingDownload && store.downloads.count == 1)
     }
 
     @Test func onlyOneDownloadRunsAndDisconnectingDropsItsResult() async throws {

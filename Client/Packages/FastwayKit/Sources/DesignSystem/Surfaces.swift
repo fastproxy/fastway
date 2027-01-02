@@ -13,8 +13,8 @@ public struct StageBackground: View {
         ZStack {
             LinearGradient(colors: [Theme.Stage.top, Theme.Stage.bottom], startPoint: .top, endPoint: .bottom)
             if contrast != .increased {
-                band(from: 0.10, to: 0.34, opacity: 0.55)
-                band(from: 0.38, to: 0.44, opacity: 0.4)
+                band(from: 0.10, to: 0.34, opacity: 0.18)
+                band(from: 0.38, to: 0.44, opacity: 0.10)
             }
         }
         .clipped()
@@ -153,7 +153,7 @@ public struct FactRow: View {
 
     public var body: some View {
         HStack(spacing: 12) {
-            Text(title).lineLimit(1)
+            Text(title).lineLimit(1).truncationMode(.middle).help(title)
             Spacer(minLength: 0)
             Text(value).foregroundStyle(Theme.Text.secondary).lineLimit(1).truncationMode(.middle).help(value)
         }

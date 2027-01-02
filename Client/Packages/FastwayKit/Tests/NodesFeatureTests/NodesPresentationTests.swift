@@ -1,4 +1,5 @@
 import CoreFoundation
+import DesignSystem
 import Domain
 import Foundation
 @testable import NodesFeature
@@ -22,7 +23,7 @@ struct NodesPresentationTests {
     }
 
     @Test func nodeRowsAreReusedUntilTheFilterSortOrNodeDataChanges() {
-        let cache = NodeRowsCache()
+        @ObservationIgnored let cache = NodeRowsCache()
         let nodes = [other, current]
         let initial = cache.rows(for: nodes, query: "", order: NodeRows.latencyOrder)
         #expect(cache.rows(for: nodes, query: "", order: NodeRows.latencyOrder) === initial)
@@ -32,6 +33,18 @@ struct NodesPresentationTests {
         let updated = ProxyNode(name: current.name, kind: "trojan", latency: .measured(104))
         #expect(cache.rows(for: [other, updated], query: "Tokyo", order: byName).rows == [updated])
         #expect(cache.rows(for: [], query: "Tokyo", order: byName).byLatency.isEmpty)
+    }
+
+    @Test func originalOrderAndActivePrivateProtocolFollowTheVisibleRoute() {
+        let gateway = ProxyNode(name: "Gateway", kind: "fastway-mtls", network: "h2", latency: .measured(18))
+        let nodes = [other, gateway, current]
+        let original = NodeRows(nodes, query: "", order: [])
+        #expect(original.rows == nodes)
+        #expect(original.byLatency == [gateway, current, other])
+        @ObservationIgnored let cache = NodeRowsCache()
+        let matching = cache.rows(for: nodes, query: "wireguard", order: [], route: "H2 + WireGuard")
+        #expect(matching.rows == [gateway])
+        #expect(cache.rows(for: nodes, query: "wireguard", order: [], route: nil).rows.isEmpty)
     }
 
     @Test func latencySummaryUsesAllFilteredMeasurementsRegardlessOfTableOrder() {
@@ -52,6 +65,8 @@ struct NodesPresentationTests {
         let pinned = ProxyGroup(
             name: "AUTO", kind: "url-test", current: current.name, pinned: current.name, nodes: [current, other]
         )
+        #expect(automatic.missingPinNotice == nil)
+        #expect(pinned.missingPinNotice == nil)
         #expect(automatic.canChoose(current))
         #expect(!automatic.canRestoreAutomatic)
         #expect(pinned.canRestoreAutomatic)
@@ -62,8 +77,16 @@ struct NodesPresentationTests {
     @Test func aMissingPinnedNodeDoesNotPreventRestoringTheGroup() {
         let group = ProxyGroup(name: "AUTO", kind: "url-test", current: "Old", pinned: "Old", nodes: [other])
         #expect(group.currentNode == nil)
+        #expect(group.missingPinNotice != nil)
         #expect(group.canRestoreAutomatic)
         #expect(group.canChoose(other))
+    }
+
+    @Test func aMissingPinNoticeClearsWhenTheUnmeasuredNodeReturns() {
+        let untested = ProxyNode(name: "Offline", kind: "trojan", latency: .untested)
+        let group = ProxyGroup(name: "AUTO", kind: "url-test", current: nil, pinned: untested.name, nodes: [untested])
+        #expect(group.currentNode == nil)
+        #expect(group.missingPinNotice == nil)
     }
 
     @Test func aManualGroupOnlyOffersAnotherAvailableNode() {

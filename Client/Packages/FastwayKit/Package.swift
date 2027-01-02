@@ -8,10 +8,12 @@ let strict: [SwiftSetting] = [
 ]
 let interface = strict + [.defaultIsolation(MainActor.self)]
 
-func feature(_ name: String) -> Target {
+let rules: Target.Dependency = .product(name: "FastwayRules", package: "Fastway")
+
+func feature(_ name: String, adding: [Target.Dependency] = []) -> Target {
     .target(
         name: name,
-        dependencies: ["Domain", "Session", "DesignSystem"],
+        dependencies: ["Domain", "Session", "DesignSystem"] + adding,
         resources: [.process("Resources")],
         swiftSettings: interface
     )
@@ -20,17 +22,22 @@ func feature(_ name: String) -> Target {
 let package = Package(
     name: "FastwayKit",
     defaultLocalization: "en",
-    platforms: [.macOS("27.0")],
+    platforms: [.macOS("26.0")],
     products: [
         .library(name: "FastwayKit", targets: [
             "Domain", "Engine", "Updates", "Session", "DesignSystem", "OverviewFeature", "TrafficFeature", "NodesFeature",
-            "RulesFeature", "PrivateServerFeature", "SettingsFeature", "MenuBarFeature", "Automation", "ControlState"
+            "RulesFeature", "PrivateServerFeature", "CompanyVPNFeature", "SettingsFeature", "MenuBarFeature", "Automation", "ControlState"
         ]),
         .library(name: "ControlState", targets: ["ControlState"])
     ],
     dependencies: [.package(name: "Fastway", path: "../../..")],
     targets: [
-        .target(name: "Domain", resources: [.process("Resources")], swiftSettings: strict),
+        .target(
+            name: "Domain",
+            dependencies: [rules],
+            resources: [.process("Resources")],
+            swiftSettings: strict
+        ),
         .target(
             name: "Engine",
             dependencies: ["Domain", .product(name: "FastwayCore", package: "Fastway")],
@@ -44,14 +51,25 @@ let package = Package(
         feature("OverviewFeature"),
         feature("TrafficFeature"),
         feature("NodesFeature"),
-        feature("RulesFeature"),
+        feature("RulesFeature", adding: [rules]),
         feature("PrivateServerFeature"),
+        feature("CompanyVPNFeature"),
         feature("SettingsFeature"),
         feature("MenuBarFeature"),
         .target(name: "Fixtures", dependencies: ["Domain"], path: "Tests/Fixtures", swiftSettings: interface),
-        .testTarget(name: "SessionTests", dependencies: ["Session", "Domain", "Fixtures"], swiftSettings: interface),
-        .testTarget(name: "NodesFeatureTests", dependencies: ["NodesFeature", "Domain"], swiftSettings: interface),
-        .testTarget(name: "RulesFeatureTests", dependencies: ["RulesFeature", "Domain"], swiftSettings: interface),
+        .testTarget(name: "MenuBarFeatureTests", dependencies: ["MenuBarFeature", "Session", "Domain", "Fixtures"], swiftSettings: interface),
+        .testTarget(
+            name: "DesktopFeatureTests",
+            dependencies: [
+                "Domain", "Fixtures", "Session", "DesignSystem", "OverviewFeature", "NodesFeature", "TrafficFeature",
+                "PrivateServerFeature", "CompanyVPNFeature", "RulesFeature", "SettingsFeature"
+            ],
+            swiftSettings: interface
+        ),
+        .testTarget(name: "DesignSystemTests", dependencies: ["DesignSystem"], swiftSettings: interface),
+        .testTarget(name: "SessionTests", dependencies: ["Session", "Domain", "Fixtures", rules], swiftSettings: interface),
+        .testTarget(name: "NodesFeatureTests", dependencies: ["NodesFeature", "Domain", "DesignSystem"], swiftSettings: interface),
+        .testTarget(name: "RulesFeatureTests", dependencies: ["RulesFeature", "Domain", rules], swiftSettings: interface),
         .testTarget(
             name: "TrafficFeatureTests", dependencies: ["TrafficFeature", "Session", "Domain", "DesignSystem", "Fixtures"],
             swiftSettings: interface

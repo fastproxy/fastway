@@ -22,6 +22,13 @@ public final class PrivateServerStore {
 
     isolated deinit { task?.cancel() }
 
+    public func watchStatus() async {
+        while !Task.isCancelled, !isUnavailable {
+            refresh()
+            try? await Task.sleep(for: .seconds(1))
+        }
+    }
+
     public func refresh() {
         guard task == nil, !isUnavailable else { return }
         run(.status)
@@ -52,7 +59,7 @@ public final class PrivateServerStore {
             return
         }
         let ordered = status.protocols.map(\.id).filter(ids.contains)
-        guard !ordered.isEmpty else { return }
+        guard !ordered.isEmpty, ordered.count == ids.count else { return }
         submit(.compare(ordered))
     }
 

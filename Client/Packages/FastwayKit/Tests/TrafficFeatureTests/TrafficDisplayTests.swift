@@ -37,11 +37,30 @@ struct TrafficDisplayTests {
         }
     }
 
+    @Test func aMenuBarReconnectDiscardsPausedReadingsEvenWithoutAWindow() async throws {
+        let session = SessionStore(engine: FixtureEngine(), pollInterval: .seconds(60))
+        let display = TrafficDisplay()
+        await session.start()
+        _ = await session.connect()?.value
+        defer { try? session.prepareForQuit() }
+        display.togglePause(session: session)
+        let old = try #require(display.frozen)
+        _ = await session.disconnect()?.value
+        _ = await session.connect()?.value
+        #expect(!display.isPaused(for: session))
+        let live = display.readings(for: session)
+        #expect(live.connectedSince != old.connectedSince)
+        #expect(live.connectedSince == session.connectedSince)
+        #expect(live.counters == session.traffic.counters)
+        display.togglePause(session: session)
+        #expect(display.isPaused(for: session))
+    }
+
     @Test func pausedReadingsSurviveNavigationAndKeepCountersAndLatencyTogether() async throws {
         let session = SessionStore(engine: FixtureEngine(), pollInterval: .seconds(60))
         let display = TrafficDisplay()
         display.togglePause(session: session)
-        #expect(!display.isPaused)
+        #expect(!display.isPaused(for: session))
 
         await session.start()
         _ = await session.connect()?.value

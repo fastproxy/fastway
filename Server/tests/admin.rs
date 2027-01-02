@@ -107,7 +107,7 @@ fn managed_gateway() {
     gateway.run("doctor", 1);
     gateway.ok("preflight --unified --listen 127.0.0.1:1443 --multi-port 18443");
     gateway.ok("identity request --out device");
-    gateway.ok("identity issue --ip 127.0.0.1 --client-csr device/client.csr --out pair");
+    gateway.ok("identity issue --ip 127.0.0.1 --alternate-ip ::1 --client-csr device/client.csr --out pair");
     let key = gateway.dir.join("pair/server/server.key");
     let saved = key.with_extension("saved");
     fs::rename(&key, &saved).unwrap();
@@ -222,6 +222,18 @@ fn managed_gateway() {
     installed.ok("restart");
     installed.ok("config set --unified --workers 2 --no-udp");
     assert_eq!(installed.ok("config show")["udp_ports"], Value::Null);
+    installed.ok("config set --listen [::]:1443");
+    assert_eq!(installed.ok("verify")["listen"], "[::]:1443");
+    for listener in [
+        "127.0.0.1:1443",
+        "[::1]:1443",
+        "127.0.0.1:18443",
+        "[::1]:18443",
+    ] {
+        std::net::TcpStream::connect(listener).unwrap();
+    }
+    installed.ok("config set --listen 127.0.0.1:1443");
+    installed.ok("verify");
 
     assert_eq!(
         installed.ok("logs --lines 2")["logs"]

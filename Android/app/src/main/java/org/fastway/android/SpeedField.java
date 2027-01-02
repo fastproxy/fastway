@@ -13,9 +13,13 @@ import android.view.ViewConfiguration;
 import java.util.function.IntConsumer;
 
 final class SpeedField extends View {
+    private static final float LEAN = 250f / 420;
     private static final float[] SCALE = {1, 1.2f, 1.6f, 2, 2.4f, 4, 6, 8, 10};
     private final int idle, data, control, grid, text;
-    private final ArgbEvaluator blend = new ArgbEvaluator();
+    private record Bar(int download, int edge, int upload) {}
+    private Bar[] colors = new Bar[0];
+    private TrafficHistory paused;
+    private int range;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final float dp;
     private TrafficHistory.Window window;
@@ -37,8 +41,25 @@ final class SpeedField extends View {
         paint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12, metrics));
     }
 
+    private Bar[] colors(int span) {
+        Bar[] bars = new Bar[span];
+        ArgbEvaluator blend = new ArgbEvaluator();
+        for (int i = 0; i < span; i++) {
+            float near = Math.max(0, 1 - (span - 1 - i) * 60f / span / 46f);
+            float focus = (float) Math.pow(near, 2.4);
+            bars[i] = new Bar((int) blend.evaluate(focus, idle, data),
+                    (int) blend.evaluate(Math.min(1, 2 * focus), control, data),
+                    (int) blend.evaluate(near, idle, control));
+        }
+        return bars;
+    }
+
     void display(TrafficHistory history, int seconds) {
+        if (history == paused && seconds == range) return;
+        paused = history.paused() ? history : null;
+        range = seconds;
         window = history.hasSamples() ? history.window(seconds) : null;
+        if (window != null && colors.length != window.counts().length) colors = colors(window.counts().length);
         if (history.paused()) {
             left = history.timeAgo(seconds);
             middle = history.timeAgo(seconds / 2);
@@ -62,6 +83,7 @@ final class SpeedField extends View {
     }
 
     void highlight(int index) {
+        if (selection == index) return;
         selection = index;
         invalidate();
     }
@@ -69,7 +91,7 @@ final class SpeedField extends View {
     private void inspectAt(float x, float y) {
         if (window == null || spacing <= 0) return;
         int last = window.counts().length - 1;
-        int index = Math.round((x + y * Stage.LEAN - origin) / spacing);
+        int index = Math.round((x + y * LEAN - origin) / spacing);
         index = Math.min(last, Math.max(0, index));
         int previous = window.nearest(index, -1);
         int next = window.nearest(index, 1);
@@ -131,10 +153,10 @@ final class SpeedField extends View {
         float width = getWidth(), height = getHeight();
         if (window == null) {
             float h = Math.min(Math.max(24 * dp, height * .14f), width * .5f);
-            float step = (width - h * Stage.LEAN) / (60 - .38f);
+            float step = (width - h * LEAN) / (60 - .38f);
             canvas.save();
-            canvas.translate(h * Stage.LEAN, (height - h) / 2);
-            canvas.skew(-Stage.LEAN, 0);
+            canvas.translate(h * LEAN, (height - h) / 2);
+            canvas.skew(-LEAN, 0);
             paint.setColor(idle);
             for (int i = 0; i < 60; i++)
                 canvas.drawRect(i * step, 0, (i + .62f) * step, h, paint);
@@ -154,13 +176,13 @@ final class SpeedField extends View {
         if (available < 12 * dp || width < 32 * dp) return;
         float combined = 1 + highUp / peak;
         float plot = Math.min(available - Math.min(28 * dp, available / 2),
-                Math.min(available, width * .42f / Stage.LEAN) / combined);
+                Math.min(available, width * .42f / LEAN) / combined);
         float lower = Math.max(Math.min(28 * dp, available / 2), plot * highUp / peak);
         float baseline = (available + plot - lower) / 2;
-        float inset = (lower + 3 * dp) * Stage.LEAN;
-        float step = (width - inset - plot * Stage.LEAN) / (span - .38f);
+        float inset = (lower + 3 * dp) * LEAN;
+        float step = (width - inset - plot * LEAN) / (span - .38f);
         spacing = step;
-        origin = inset + .31f * step + baseline * Stage.LEAN;
+        origin = inset + .31f * step + baseline * LEAN;
 
         paint.setColor(grid);
         for (int i = -3; i <= 3; i++) {
@@ -169,7 +191,7 @@ final class SpeedField extends View {
         }
         canvas.save();
         canvas.translate(inset, baseline);
-        canvas.skew(-Stage.LEAN, 0);
+        canvas.skew(-LEAN, 0);
         if (selection >= 0 && selection < span) {
             paint.setColor(control);
             paint.setAlpha(65);
@@ -177,19 +199,18 @@ final class SpeedField extends View {
                     (selection + .81f) * step, lower, paint);
         }
         for (int i = 0; i < span; i++) {
-            float near = Math.max(0, 1 - (span - 1 - i) * 60f / span / 46f);
-            float focus = (float) Math.pow(near, 2.4);
+            Bar bar = colors[i];
             float x = i * step, end = (i + .62f) * step;
             float top = -Math.max(3.5f * dp, down[i] / peak * plot);
-            paint.setColor(i == selection ? data : (int) blend.evaluate(focus, idle, data));
+            paint.setColor(i == selection ? data : bar.download);
             canvas.drawRect(x, top, end, -dp, paint);
             if (down[i] > 0) {
-                paint.setColor((int) blend.evaluate(Math.min(1, 2 * focus), control, data));
+                paint.setColor(bar.edge);
                 canvas.drawRect(x, top, end, top + 2.5f * dp, paint);
             }
             if (up[i] > 0) {
                 float bottom = 3 * dp + up[i] / peak * plot;
-                paint.setColor(i == selection ? text : (int) blend.evaluate(near, idle, control));
+                paint.setColor(i == selection ? text : bar.upload);
                 canvas.drawRect(x, 3 * dp, end, bottom, paint);
                 paint.setColor(control);
                 canvas.drawRect(x, Math.max(3 * dp, bottom - 2 * dp), end, bottom, paint);

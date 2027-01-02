@@ -1,25 +1,60 @@
 public import AppKit
+import Observation
 import DesignSystem
 import Domain
-import Observation
 public import Session
 
+public struct MenuBarPage {
+    let title: String
+    let symbol: String
+    let isCompanyVPN: Bool
+    let open: () -> Void
+
+    public init(title: String, symbol: String, isCompanyVPN: Bool, open: @escaping () -> Void) {
+        self.title = title
+        self.symbol = symbol
+        self.isCompanyVPN = isCompanyVPN
+        self.open = open
+    }
+}
+
+public enum SubscriptionCommand {
+    case add, edit
+
+    public init?(session: SessionStore) {
+        if session.canAddSubscription {
+            self = .add
+        } else if session.canEditProfile, !session.usesStandbyProfile, session.onlySubscription != nil {
+            self = .edit
+        } else {
+            return nil
+        }
+    }
+}
+
 public struct MenuBarActions {
+    let pages: [MenuBarPage]
+    let companyTitle: () -> String?
     let openMain: () -> Void
     let openNodes: (String) -> Void
     let openSettings: () -> Void
+    let openSubscriptions: () -> Void
     let addSubscription: () -> Void
     let importProfile: () -> Void
     let showUpdate: () -> Void
 
     public init(
-        openMain: @escaping () -> Void, openNodes: @escaping (String) -> Void, openSettings: @escaping () -> Void,
-        addSubscription: @escaping () -> Void, importProfile: @escaping () -> Void,
+        openMain: @escaping () -> Void, pages: [MenuBarPage], companyTitle: @escaping () -> String?,
+        openNodes: @escaping (String) -> Void, openSettings: @escaping () -> Void,
+        openSubscriptions: @escaping () -> Void, addSubscription: @escaping () -> Void, importProfile: @escaping () -> Void,
         showUpdate: @escaping () -> Void
     ) {
         self.openMain = openMain
+        self.pages = pages
+        self.companyTitle = companyTitle
         self.openNodes = openNodes
         self.openSettings = openSettings
+        self.openSubscriptions = openSubscriptions
         self.addSubscription = addSubscription
         self.importProfile = importProfile
         self.showUpdate = showUpdate
@@ -55,6 +90,10 @@ public final class StatusItemController: NSObject, NSMenuDelegate {
         }
     }
 
+    private var companyTitle: String? {
+        session.phase == .connected ? actions.companyTitle() : nil
+    }
+
     private func update() {
         guard preferences.displaysMenuBarItem else {
             if let item { NSStatusBar.system.removeStatusItem(item) }
@@ -78,8 +117,9 @@ public final class StatusItemController: NSObject, NSMenuDelegate {
                 MenuBarGlyph.image(isConnected: next.isConnected, isChanging: next.isChanging)
             }
         }
-        button.toolTip = "Fastway, \(session.connectionTitle)"
-        let label = ["Fastway", session.connectionTitle, next.rate?.text].compactMap(\.self).joined(separator: ", ")
+        let title = ["Fastway", session.connectionTitle, companyTitle].compactMap(\.self).joined(separator: ", ")
+        if button.toolTip != title { button.toolTip = title }
+        let label = [title, next.rate?.text].compactMap(\.self).joined(separator: ", ")
         if button.accessibilityLabel() != label { button.setAccessibilityLabel(label) }
     }
 
@@ -99,17 +139,30 @@ public final class StatusItemController: NSObject, NSMenuDelegate {
         menu.removeAllItems()
         addConnection(to: menu)
         addTransport(to: menu)
+        addTunnelHistory(to: menu)
         addRouting(to: menu)
         addGroups(to: menu)
         menu.addItem(.separator())
         menu.addItem(menuItem(tr("Open Fastway"), action: actions.openMain))
+        for page in actions.pages {
+            let title = page.isCompanyVPN ? companyTitle ?? page.title : page.title
+            let item = menuItem(title, action: page.open)
+            item.image = NSImage(systemSymbolName: page.symbol, accessibilityDescription: nil)
+            menu.addItem(item)
+        }
         if let release = updates.available {
             menu.addItem(menuItem(tr("Update to \(release.version.description)…"), action: actions.showUpdate))
         }
         menu.addItem(menuItem(tr("Settings…"), key: ",", action: actions.openSettings))
-        if let port = session.proxyPort {
-            menu.addItem(menuItem(tr("Copy Terminal Proxy Command")) { Pasteboard.copy(ShellCommand.proxy(port: port)) })
+        if session.hasProfile {
+            menu.addItem(menuItem(tr("Manage Subscriptions…"), action: actions.openSubscriptions))
         }
+        menu.addItem(menuItem(tr("Show Download Speed"), isOn: preferences.showsMenuBarRate) { [preferences] in
+            preferences.showsMenuBarRate.toggle()
+        })
+        menu.addItem(menuItem(tr("Copy Terminal Proxy Command"), isEnabled: session.proxyPort != nil) { [session] in
+            if let port = session.proxyPort { Pasteboard.copy(ShellCommand.proxy(port: port)) }
+        })
         menu.addItem(.separator())
         menu.addItem(menuItem(tr("Quit Fastway"), key: "q") { NSApp.terminate(nil) })
     }
@@ -117,7 +170,7 @@ public final class StatusItemController: NSObject, NSMenuDelegate {
     private func addConnection(to menu: NSMenu) {
         let phase = session.phase
         let status = if phase == .connected, session.standby?.state != .active, let start = session.connectedSince {
-            tr("Connected, \(DurationText.since(start, now: .now))")
+            tr("Connected, \(DurationText.since(start, now: Date()))")
         } else {
             session.connectionTitle
         }
@@ -127,15 +180,29 @@ public final class StatusItemController: NSObject, NSMenuDelegate {
             if let fault = session.recoveryFault { menu.addItem(menuItem(fault.message, isEnabled: false) {}) }
             menu.addItem(menuItem(ConnectionPhase.recoveryWarning, isEnabled: false) {})
         }
-        guard session.hasProfile || phase == .needsRecovery else {
-            menu.addItem(menuItem(tr("Add Subscription…"), isEnabled: session.canEditProfile, action: actions.addSubscription))
+        if session.isImporting {
+            menu.addItem(menuItem(tr("Cancel Import")) { [session] in session.cancelImport() })
+        } else {
             menu.addItem(menuItem(tr("Import Configuration…"), isEnabled: session.canEditProfile, action: actions.importProfile))
-            return
         }
-        menu.addItem(menuItem(session.connectionActionTitle, isEnabled: session.canToggleConnection) { [session] in
-            guard session.phase == phase else { return }
+        if session.hasProfile || phase == .needsRecovery {
+            menu.addItem(Self.connectionItem(session: session))
+        } else {
+            menu.addItem(menuItem(tr("Add Subscription…"), isEnabled: session.canAddSubscription, action: actions.addSubscription))
+        }
+        if let standby = session.standby, standby.state == .active {
+            menu.addItem(menuItem(tr("Standby connections: \(standby.activeCount)"), isEnabled: false) {})
+        }
+    }
+
+    public static func connectionItem(session: SessionStore) -> NSMenuItem {
+        let phase = session.phase
+        let started = session.connectedSince
+        return menuItem(session.connectionActionTitle, isOn: phase == .connected, isEnabled: session.canToggleConnection) {
+            guard session.canToggleConnection, session.connectedSince == started,
+                  session.phase == phase || (phase == .connected && session.phase == .recoveringTunnel) else { return }
             session.toggleConnection()
-        })
+        }
     }
 
     private func addTransport(to menu: NSMenu) {
@@ -147,11 +214,27 @@ public final class StatusItemController: NSObject, NSMenuDelegate {
                 transport.title, isOn: session.transport == transport, isEnabled: session.canChangeTransport
             ) { [session] in session.setTransport(transport) })
         }
-        guard session.transport == .tunnel else { return }
         menu.addItem(menuItem(
             tr("Automatically Recover TUN"), isOn: session.automaticallyRecoverTunnel,
             isEnabled: session.canChangeTransport || session.phase == .recoveringTunnel
         ) { [session] in session.automaticallyRecoverTunnel.toggle() })
+    }
+
+    private func addTunnelHistory(to menu: NSMenu) {
+        let events = session.tunnelLog
+        let title = tr("TUN History")
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.isEnabled = !events.isEmpty
+        let history = NSMenu(title: title)
+        history.autoenablesItems = false
+        for event in events {
+            let time = DateFormatter.localizedString(from: event.date, dateStyle: .short, timeStyle: .medium)
+            let row = menuItem("\(time)  \(event.title)", isEnabled: false) {}
+            row.toolTip = event.reason
+            history.addItem(row)
+        }
+        item.submenu = history
+        menu.addItem(item)
     }
 
     private func addRouting(to menu: NSMenu) {
@@ -172,7 +255,8 @@ public final class StatusItemController: NSObject, NSMenuDelegate {
 
     private func groupItem(_ group: ProxyGroup) -> NSMenuItem {
         let root = NSMenuItem(title: group.name, action: nil, keyEquivalent: "")
-        root.subtitle = group.currentNode?.label.name ?? group.current
+        let current = group.currentNode?.label.name ?? group.current
+        root.subtitle = current
         let menu = NSMenu(title: group.name)
         menu.autoenablesItems = false
         if group.allowsAutomatic {
@@ -189,9 +273,24 @@ public final class StatusItemController: NSObject, NSMenuDelegate {
             menu.addItem(.separator())
             menu.addItem(.sectionHeader(title: tr("Nodes")))
         }
-        let shown = group.nodes.sorted { $0.latencyOrder < $1.latencyOrder }.prefix(30)
+        let sorted = group.nodes.sorted { $0.latencyOrder < $1.latencyOrder }
+        let shown = sorted.prefix(30)
         for node in shown { menu.addItem(nodeItem(node, in: group)) }
         if let current = group.currentNode, !shown.contains(current) { menu.addItem(nodeItem(current, in: group)) }
+        let remaining = sorted.dropFirst(shown.count).filter { $0.name != group.current }
+        if !remaining.isEmpty {
+            let more = NSMenuItem(title: tr("More Nodes"), action: nil, keyEquivalent: "")
+            let submenu = NSMenu(title: more.title)
+            submenu.autoenablesItems = false
+            let loader = NodeMenuLoader { [weak self] menu in
+                guard let self else { return }
+                for node in remaining { menu.addItem(nodeItem(node, in: group)) }
+            }
+            more.representedObject = loader
+            submenu.delegate = loader
+            more.submenu = submenu
+            menu.addItem(more)
+        }
         menu.addItem(.separator())
         menu.addItem(menuItem(tr("Show All in Nodes")) { [actions] in actions.openNodes(group.name) })
         root.submenu = menu
@@ -207,11 +306,21 @@ public final class StatusItemController: NSObject, NSMenuDelegate {
         if let value = node.milliseconds {
             item.badge = NSMenuItemBadge(string: "\(value) ms")
             item.image = MenuLatencyImage.image(milliseconds: value)
-            item.preferredImageVisibility = .visible
+            if #available(macOS 27, *) { item.preferredImageVisibility = .visible }
         } else if node.latency == .timedOut {
             item.badge = NSMenuItemBadge(string: tr("Timed Out"))
         }
         return item
+    }
+}
+
+private final class NodeMenuLoader: NSObject, NSMenuDelegate {
+    let populate: (NSMenu) -> Void
+
+    init(_ populate: @escaping (NSMenu) -> Void) { self.populate = populate }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu.numberOfItems == 0 { populate(menu) }
     }
 }
 

@@ -8,10 +8,8 @@ import re
 import subprocess
 import sys
 import tempfile
-import time
 
 app = Path(sys.argv[1]) / "Contents"
-architectures = {"arm64", "x86_64"} if sys.argv[2] == "universal" else {sys.argv[2]}
 metadata = plistlib.loads((app / "Info.plist").read_bytes())
 minimum = tuple(map(int, metadata["LSMinimumSystemVersion"].split(".")))
 executables = app / "MacOS"
@@ -24,19 +22,28 @@ def require(condition, message):
         raise SystemExit(message)
 
 
+require(metadata["CFBundleIdentifier"] == "com.aiomni.fastway", "Wrong Fastway app identifier")
+require(minimum == (26, 0), "Expected a macOS 26.0 deployment target")
 require({f.name for f in executables.iterdir()} == tools, "Unexpected executable list")
-for name in tools:
-    path = executables / name
-    slices = subprocess.check_output(["lipo", "-archs", str(path)], text=True).split()
-    require(set(slices) == architectures, f"Unexpected architecture for {name}")
-    for arch in slices:
-        info = subprocess.check_output(["vtool", "-arch", arch, "-show-build", str(path)], text=True)
-        # Rust may use the older deployment command for x86_64. Restrict
-        # "version" to that command so a linker version cannot pass this check.
-        minos = re.findall(r"(?:platform\s+MACOS\s+minos|"
-                           r"cmd LC_VERSION_MIN_MACOSX\s+cmdsize \d+\s+version)\s+(\d+)\.(\d+)", info)
-        require(minos and all((int(major), int(minor)) <= minimum for major, minor in minos),
-                f"Incompatible deployment version for {name} ({arch})")
+extension = app / "PlugIns/FastwayControls.appex/Contents"
+control = plistlib.loads((extension / "Info.plist").read_bytes())
+require(control["CFBundleIdentifier"] == "com.aiomni.fastway.controls", "Wrong Control Center identifier")
+for key in ["LSMinimumSystemVersion", "CFBundleShortVersionString", "CFBundleVersion"]:
+    require(control[key] == metadata[key], f"Inconsistent {key} between app and extension")
+for path in [*(executables / name for name in tools), extension / "MacOS/FastwayControls"]:
+    slices = subprocess.check_output(["lipo", "-archs", path], text=True).split()
+    require(slices == ["arm64"], f"Unexpected architecture for {path.name}")
+    info = subprocess.check_output(["vtool", "-show-build", path], text=True)
+    require(re.findall(r"platform\s+MACOS\s+minos\s+(\d+\.\d+)", info) == ["26.0"],
+            f"Incompatible deployment version for {path.name}")
+features = ["Domain", "MenuBarFeature", "NodesFeature", "OverviewFeature", "PrivateServerFeature",
+            "RulesFeature", "SettingsFeature", "TrafficFeature", "CompanyVPNFeature"]
+for language in ["zh-Hans", "zh-Hant"]:
+    for folder in [resources, *(resources / f"FastwayKit_{feature}.bundle/Contents/Resources" for feature in features)]:
+        require((folder / f"{language}.lproj/Localizable.strings").stat().st_size > 0, f"Missing {language} in {folder}")
+for name in ["Fastway.icns", "Assets.car", "FastwayKit_DesignSystem.bundle/Contents/Resources/Assets.car",
+             "FastwayKit_DesignSystem.bundle/Contents/Resources/Connect.mp4"]:
+    require((resources / name).stat().st_size > 0, f"Missing UI resource {name}")
 notices = (resources / "ThirdParty.txt").read_text(encoding="utf-8")
 require(not re.search(r"^(?:ssr-client-rs|socks5-impl|tun2proxy) ", notices, re.M), "Unexpected legacy dependency")
 require(all(crate in notices for crate in ("maxminddb ", "ipstack ", "kisaseed ")),
@@ -48,13 +55,6 @@ for asset in ["geoip.dat", "geosite.dat", "geoip-LICENSE", "domain-list-communit
     expected = (resources / "Rules/NOTICE.txt").read_text(encoding="utf-8")
     digest = hashlib.sha256((resources / "Rules" / asset).read_bytes()).hexdigest()
     require(digest in expected, f"Incorrect rule asset {asset}")
-
-if architectures == {"x86_64"} and os.uname().machine == "arm64":
-    # Cold Rosetta translation can exceed the import check's time budget.
-    started = time.monotonic()
-    version = subprocess.check_output([executables / "fastway-core", "--version"], timeout=90)
-    require(version.startswith(b"fastway-core "), "Cannot run Intel core under Rosetta")
-    print(f"Intel core startup under Rosetta took {time.monotonic() - started:.3f} s", flush=True)
 
 with tempfile.TemporaryDirectory() as folder:
     config = Path(folder) / "example.json"

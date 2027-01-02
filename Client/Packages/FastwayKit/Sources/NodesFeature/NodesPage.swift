@@ -22,7 +22,7 @@ public struct NodesPage: View {
     @Binding private var isSearching: Bool
     @State private var downloadCandidate: ProxyNode?
     @State private var tableWidth: CGFloat = 0
-    @FocusState private var isSearchFocused: Bool
+    @State private var confirmsClear = false
     @AppStorage("nodes.showsInspector") private var showsInspector = true
 
     public init(session: SessionStore, display: NodesDisplay, group: Binding<String?>, isSearching: Binding<Bool>) {
@@ -35,17 +35,18 @@ public struct NodesPage: View {
     public var body: some View {
         Group {
             if let group = session.catalog.group(named: requestedGroup) ?? session.catalog.defaultGroup {
-                content(group)
+                content(group, route: session.privateServer?.status?.routeSummary)
             } else {
                 EmptyState(symbol: "server.rack", title: tr("No Nodes"))
             }
         }
         .navigationTitle(tr("Nodes"))
+        .task(id: session.privateServer.map(ObjectIdentifier.init)) { await session.privateServer?.watchStatus() }
     }
 
-    private func content(_ group: ProxyGroup) -> some View {
+    private func content(_ group: ProxyGroup, route: String?) -> some View {
         let nodes = group.nodes.map { $0.tested(session.downloads) }
-        let list = display.cache.rows(for: nodes, query: display.query, order: display.order)
+        let list = display.cache.rows(for: nodes, query: display.query, order: display.order, route: route)
         return VStack(spacing: 0) {
             if list.rows.isEmpty {
                 emptyState(nodes: nodes)
@@ -54,40 +55,36 @@ public struct NodesPage: View {
                     list: list, current: group.currentNode, selectedID: display.selection,
                     measurement: session.measurements[group.name], isLive: session.phase.isOnline
                 )
-                table(list.rows, group: group)
+                table(list.rows, group: group, route: route)
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { tableWidth = $0 }
             }
         }
         .navigationSubtitle(subtitle(total: nodes.count, shown: list.rows.count))
-        .toolbar { toolbar(group) }
-        .searchable(text: $display.query, placement: .toolbar, prompt: tr("Name, protocol, or transport"))
-        .searchFocused($isSearchFocused)
-        .task(id: isSearching) {
-            guard isSearching else { return }
-            isSearchFocused = true
-            isSearching = false
+        .toolbar {
+            groupPicker(group)
+            ToolbarSpacer(.fixed)
+            toolbarActions(group)
         }
+        .pageSearch(text: $display.query, isSearching: $isSearching, prompt: tr("Name, protocol, or transport"))
         .inspector(isPresented: $showsInspector) {
             NodeInspector(
                 session: session, group: group, node: nodes.first { $0.id == (display.selection ?? group.current) },
-                testDownload: { downloadCandidate = $0 }
+                route: route, testDownload: { downloadCandidate = $0 }
             )
             .inspectorColumnWidth(min: 230, ideal: 236, max: 320)
         }
-        .confirmationDialog(
-            downloadCandidate.map { tr("Test the download speed of “\($0.label.name)”?") } ?? "",
-            item: $downloadCandidate
-        ) { node in
-            Button(tr("Test Download")) { session.measureDownload(node: node, in: group.name) }
-            Button(tr("Cancel"), role: .cancel) {}
-        } message: { _ in
-            Text(tr("Fastway requests 1 MiB from speed.cloudflare.com through this node only, which uses subscription data. The current node and routing don’t change."))
+        .confirmDownload(candidate: $downloadCandidate) { node in
+            session.measureDownload(node: node, in: group.name)
         }
-        .onChange(of: group.name) { display.selection = nil }
+        .onChange(of: group.name) { _, _ in
+            display.selection = nil
+            display.query = ""
+            downloadCandidate = nil
+        }
         .onDisappear { downloadCandidate = nil }
     }
 
-    private func table(_ rows: [ProxyNode], group: ProxyGroup) -> some View {
+    private func table(_ rows: [ProxyNode], group: ProxyGroup, route: String?) -> some View {
         let showsDownloads = !session.downloads.isEmpty
         let isCompact = showsDownloads && tableWidth < 620
         var columns: [DataColumn<ProxyNode>] = [
@@ -100,7 +97,7 @@ public struct NodesPage: View {
         }
         return DataList(rows, columns: columns, selection: .single($display.selection), order: $display.order) { node in
             NodeName(node: node, group: group, isLive: session.phase.isOnline)
-            NodeProtocol(node: node, showsTransport: !isCompact)
+            NodeProtocol(node: node, showsTransport: !isCompact, route: route)
             LatencyCell(node: node, isMeasuring: session.measuringNodes.contains(node.name), showsGauge: !isCompact)
             if showsDownloads { DownloadCell(result: node.download) }
         }
@@ -129,7 +126,7 @@ public struct NodesPage: View {
         ]
     }
 
-    @ToolbarContentBuilder private func toolbar(_ group: ProxyGroup) -> some ToolbarContent {
+    @ToolbarContentBuilder private func groupPicker(_ group: ProxyGroup) -> some ToolbarContent {
         ToolbarItem {
             Picker(tr("Group"), selection: Binding(get: { group.name }, set: { requestedGroup = $0 })) {
                 ForEach(session.catalog.groups) { Text($0.name).tag($0.name) }
@@ -137,11 +134,38 @@ public struct NodesPage: View {
             .help(tr("Group"))
             .disabled(session.catalog.groups.count < 2)
         }
-        ToolbarSpacer(.fixed)
-        ToolbarItem { action(group) }
-        ToolbarSpacer(.fixed)
+    }
+
+    @ToolbarContentBuilder private func toolbarActions(_ group: ProxyGroup) -> some ToolbarContent {
         ToolbarItem {
-            Button(tr("Inspector"), systemImage: "sidebar.trailing") { showsInspector.toggle() }
+            Menu {
+                Button(tr("Original Order")) { display.order = [] }
+                Button(tr("Latency")) { display.order = NodeRows.latencyOrder }
+                Button(tr("Name")) { display.order = [KeyPathComparator(\.name)] }
+                if !session.downloads.isEmpty {
+                    Button(tr("Download")) { display.order = [KeyPathComparator(\.downloadOrder)] }
+                }
+            } label: {
+                Label(tr("Sort Nodes"), systemImage: "arrow.up.arrow.down")
+            }
+            .help(tr("Sort Nodes"))
+        }
+        ToolbarItem {
+            if session.phase == .disconnected && session.hasRememberedSelections {
+                Button { confirmsClear = true } label: { Label(tr("Clear Selections"), systemImage: "pin.slash") }
+                    .disabled(!session.canEditProfile || session.savingSelection)
+                    .help(tr("Clear Selections"))
+                    .alert(isPresented: $confirmsClear) {
+                        Alert(title: Text(tr("Clear remembered nodes for all groups?")),
+                              message: Text(tr("The next connection will use the configuration’s selections.")),
+                              primaryButton: .destructive(Text(tr("Clear Selections")), action: session.clearRememberedSelections),
+                              secondaryButton: .cancel(Text(tr("Cancel"))))
+                    }
+            }
+        }
+        ToolbarItem { action(group) }
+        ToolbarItem {
+            Button { showsInspector.toggle() } label: { Label(tr("Inspector"), systemImage: "sidebar.trailing") }
                 .help(showsInspector ? tr("Hide Inspector") : tr("Show Inspector"))
         }
     }
@@ -154,10 +178,10 @@ public struct NodesPage: View {
                 .help(tr("Connect to choose or test nodes."))
         } else if session.measurements[group.name] != nil {
             let title = tr("Stop Testing \(group.name)")
-            Button(title, systemImage: "stop.fill") { session.cancelMeasurement(group: group.name) }.help(title)
+            Button { session.cancelMeasurement(group: group.name) } label: { Label(title, systemImage: "stop.fill") }.help(title)
         } else {
             let title = tr("Test All Nodes in \(group.name)")
-            Button(title, systemImage: "speedometer") { session.measure(group: group.name) }
+            Button { session.measure(group: group.name) } label: { Label(title, systemImage: "speedometer") }
                 .help(session.phase == .connected ? title : tr("Connect to choose or test nodes."))
                 .disabled(session.phase != .connected || group.nodes.isEmpty)
         }
@@ -179,14 +203,14 @@ public struct NodesPage: View {
 }
 
 final class NodeRowsCache {
-    private var latest: (nodes: [ProxyNode], query: String, order: [KeyPathComparator<ProxyNode>], rows: NodeRows)?
+    private var latest: (nodes: [ProxyNode], query: String, order: [KeyPathComparator<ProxyNode>], route: String?, rows: NodeRows)?
 
-    func rows(for nodes: [ProxyNode], query: String, order: [KeyPathComparator<ProxyNode>]) -> NodeRows {
-        if let latest, latest.query == query, latest.order == order, latest.nodes == nodes {
+    func rows(for nodes: [ProxyNode], query: String, order: [KeyPathComparator<ProxyNode>], route: String? = nil) -> NodeRows {
+        if let latest, latest.query == query, latest.order == order, latest.route == route, latest.nodes == nodes {
             return latest.rows
         }
-        let rows = NodeRows(nodes, query: query, order: order)
-        latest = (nodes, query, order, rows)
+        let rows = NodeRows(nodes, query: query, order: order, route: route)
+        latest = (nodes, query, order, route, rows)
         return rows
     }
 }
@@ -199,9 +223,11 @@ final class NodeRows {
     let missing: Int
     let overflow: Int
 
-    init(_ nodes: [ProxyNode], query: String, order: [KeyPathComparator<ProxyNode>]) {
+    init(_ nodes: [ProxyNode], query: String, order: [KeyPathComparator<ProxyNode>], route: String? = nil) {
         let term = query.trimmingCharacters(in: .whitespaces)
-        let matches = term.isEmpty ? nodes : nodes.filter { $0.matches(term) }
+        let matches = term.isEmpty ? nodes : nodes.filter {
+            $0.matches(term) || ($0.kind == "fastway-mtls" && route?.localizedCaseInsensitiveContains(term) == true)
+        }
         if order == Self.latencyOrder {
             rows = matches.sorted { $0.latencyOrder < $1.latencyOrder }
             byLatency = rows
@@ -245,25 +271,26 @@ private struct NodeName: View {
             RegionBadge(region: node.label.region, isCurrent: isCurrent && isLive)
             Text(node.label.name)
                 .fontWeight(.medium)
-                .foregroundStyle(node.isAvailable ? Theme.Text.primary : Theme.Text.tertiary)
+                .foregroundColor(node.isAvailable ? Theme.Text.primary : Theme.Text.tertiary)
                 .lineLimit(1)
+                .truncationMode(.middle)
                 .help(node.name)
             if let mark {
                 Label(mark.title, systemImage: mark.symbol)
                     .labelStyle(.iconOnly)
                     .font(.callout)
-                    .foregroundStyle(isLive ? Theme.accent : Theme.Text.secondary)
+                    .foregroundColor(isLive ? Theme.accent : Theme.Text.secondary)
                     .help(mark.title)
             }
             if node.isExcluded && isLive && node.name != group.pinned {
                 Text(tr("Temporarily Excluded"))
                     .font(.callout)
-                    .foregroundStyle(Theme.Status.warning)
+                    .foregroundColor(Theme.Status.warning)
                     .lineLimit(1)
                     .help(tr("Recent connections through this node failed. A successful latency test restores it."))
             }
-            if node.name == group.separateBulk { Text(tr("Large Transfers")).font(.callout).foregroundStyle(Theme.Text.secondary).lineLimit(1) }
-            if node.name == group.separateWebsite { Text(tr("Website")).font(.callout).foregroundStyle(Theme.Text.secondary) }
+            if node.name == group.separateBulk { Text(tr("Large Transfers")).font(.callout).foregroundColor(Theme.Text.secondary).lineLimit(1) }
+            if node.name == group.separateWebsite { Text(tr("Website")).font(.callout).foregroundColor(Theme.Text.secondary) }
         }
     }
 
@@ -284,25 +311,29 @@ private struct RegionBadge: View {
         Group {
             if let region { Text(region).font(.display(11)) } else { Image(systemName: "globe").font(.callout) }
         }
-        .foregroundStyle(isCurrent ? Theme.Text.onAccent : Theme.Text.secondary)
+        .foregroundColor(isCurrent ? Theme.Text.onAccent : Theme.Text.secondary)
         .frame(width: 32, height: 20)
-        .background(isCurrent ? Theme.accentFill : Theme.separator.opacity(0.55), in: .rect(cornerRadius: Theme.Radius.segment))
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.segment)
+            .fill(isCurrent ? Theme.accentFill : Theme.separator.opacity(0.55)))
     }
 }
 
 private struct NodeProtocol: View {
     let node: ProxyNode
     let showsTransport: Bool
+    let route: String?
+
+    private var activeRoute: String? { node.kind == "fastway-mtls" ? route : nil }
 
     var body: some View {
         HStack(spacing: 6) {
-            Text(node.protocolName).foregroundStyle(Theme.Text.secondary)
-            if showsTransport, node.network != nil {
-                Text(node.transportName).font(.callout).foregroundStyle(Theme.Text.tertiary)
+            Text(activeRoute ?? node.protocolName).foregroundColor(Theme.Text.secondary)
+            if showsTransport, activeRoute == nil, node.network != nil {
+                Text(node.transportName).font(.callout).foregroundColor(Theme.Text.tertiary)
             }
         }
         .lineLimit(1)
-        .help([node.protocolName, node.network == nil ? nil : node.transportName].compactMap { $0 }.joined(separator: "\n"))
+        .help([activeRoute, node.protocolName, node.network == nil ? nil : node.transportName].compactMap { $0 }.joined(separator: "\n"))
     }
 }
 
@@ -322,7 +353,7 @@ struct LatencyCell: View {
             case .measured(let value):
                 HStack(spacing: 10) {
                     if showsGauge { LatencyGauge(milliseconds: value) }
-                    Text(verbatim: "\(value) ms").fontWeight(.medium).monospacedDigit().foregroundStyle(Theme.Text.primary)
+                    Text(verbatim: "\(value) ms").fontWeight(.medium).font(.body.monospacedDigit()).foregroundColor(Theme.Text.primary)
                         .frame(minWidth: showsGauge ? 58 : 0, alignment: .trailing)
                 }
             case .timedOut: StatusLabel(tr("Timed Out"), tone: .warning)
@@ -342,8 +373,20 @@ struct DownloadCell: View {
         case .testing:
             ProgressView().controlSize(.mini).accessibilityLabel(tr("Testing…"))
         case .failed: StatusLabel(tr("Failed"), tone: .warning)
-        case .measured(let rate): CellText(ScaledQuantity.rate(rate).text).fontWeight(.medium)
+        case .measured(let rate): CellText(ScaledQuantity.rate(rate).text).font(.body.weight(.medium))
         case nil: CellText("—", isMuted: true)
         }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func confirmDownload(candidate: Binding<ProxyNode?>, start: @escaping (ProxyNode) -> Void) -> some View {
+        let title = candidate.wrappedValue.map { tr("Test the download speed of “\($0.label.name)”?") } ?? ""
+        let message = Text(tr("Fastway requests 1 MiB from speed.cloudflare.com through this node only, which uses subscription data. The current node and routing don’t change."))
+        confirmationDialog(title, item: candidate) { node in
+            Button(tr("Test Download")) { start(node) }
+            Button(tr("Cancel"), role: .cancel) {}
+        } message: { _ in message }
     }
 }

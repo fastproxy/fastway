@@ -5,6 +5,7 @@ struct OpenPageIntent: OpenIntent {
     static let description = IntentDescription("Opens a page in Fastway.")
     static var parameterSummary: some ParameterSummary { Summary("Open \(\.$target)") }
     static var supportedModes: IntentModes { .foreground }
+    @available(macOS 27, *)
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
 
     @Parameter(title: "Page") var target: PageOption

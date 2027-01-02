@@ -1,4 +1,5 @@
 import Domain
+import FastwayRules
 import Foundation
 public import Observation
 
@@ -8,7 +9,7 @@ public final class RulesDisplay {
     var shown: RuleSnapshot?
     @ObservationIgnored let selection = RuleSelection()
     @ObservationIgnored private var cached: RuleSnapshot?
-    @ObservationIgnored private var pending: (version: Int, task: Task<RuleSnapshot, Never>)?
+    @ObservationIgnored private var pending: (version: Int, task: Task<RuleSnapshot, any Error>)?
 
     public init() {}
 
@@ -16,20 +17,40 @@ public final class RulesDisplay {
         cached?.version == version ? cached : nil
     }
 
-    func load(_ lines: [String], version: Int) async -> RuleSnapshot {
+    public func discardOldSnapshots(currentVersion: Int) {
+        if let pending, pending.version != currentVersion {
+            pending.task.cancel()
+            self.pending = nil
+        }
+        if cached?.version != currentVersion { cached = nil }
+        if let shown, shown.version != currentVersion {
+            self.shown = nil
+            selection.ids.removeAll()
+        }
+    }
+
+    func load(_ lines: [String], version: Int) async throws -> RuleSnapshot {
+        try Task.checkCancellation()
+        discardOldSnapshots(currentVersion: version)
         if let cached = snapshot(for: version) { return cached }
-        let task: Task<RuleSnapshot, Never>
-        if let pending, pending.version == version {
+        let task: Task<RuleSnapshot, any Error>
+        if let pending {
             task = pending.task
         } else {
-            task = Task.detached { RuleSnapshot(version: version, index: RuleIndex(lines)) }
+            task = Task.detached(priority: .userInitiated) {
+                let index = try RuleIndex(lines, checkCancellation: Task.checkCancellation)
+                try Task.checkCancellation()
+                return try RuleSnapshot(version: version, index: index)
+            }
             pending = (version, task)
         }
-        let snapshot = await task.value
-        if pending?.version == version {
+        let snapshot = try await task.value
+        if pending?.task == task {
             cached = snapshot
             pending = nil
         }
+        guard cached === snapshot else { throw CancellationError() }
+        try Task.checkCancellation()
         return snapshot
     }
 }
@@ -40,17 +61,17 @@ nonisolated final class RuleSnapshot: Sendable {
     let query: RuleQuery
     let results: RuleResults
 
-    init(version: Int, index: RuleIndex, query: RuleQuery = RuleQuery()) {
+    init(version: Int, index: RuleIndex, query: RuleQuery = RuleQuery()) throws {
         self.version = version
         self.index = index
         var applied = query
         applied.version = version
         self.query = applied
-        results = RuleResults(index: index, query: query)
+        results = try RuleResults(index: index, query: query, checkCancellation: Task.checkCancellation)
     }
 
-    @concurrent func filtered(by query: RuleQuery) async -> RuleSnapshot {
-        RuleSnapshot(version: version, index: index, query: query)
+    @concurrent func filtered(by query: RuleQuery) async throws -> RuleSnapshot {
+        try RuleSnapshot(version: version, index: index, query: query)
     }
 }
 
@@ -79,8 +100,15 @@ nonisolated struct RuleResults: Sendable {
     let distribution: RuleDistribution
 
     init(index: RuleIndex, query: RuleQuery) {
-        rows = index.filtered(query: query.text, kind: query.kind, target: query.target)
-        suggestedText = rows.isEmpty ? Self.suggestion(in: index, query: query) : nil
+        self.init(index: index, query: query, checkCancellation: {})
+    }
+
+    init(index: RuleIndex, query: RuleQuery, checkCancellation: () throws -> Void) rethrows {
+        rows = try index.filtered(query: query.text, kind: query.kind, target: query.target,
+                                  checkCancellation: checkCancellation)
+        suggestedText = rows.isEmpty
+            ? try Self.suggestion(in: index, query: query, checkCancellation: checkCancellation) : nil
+        try checkCancellation()
         distribution = RuleDistribution(rows)
     }
 
@@ -102,7 +130,8 @@ nonisolated struct RuleResults: Sendable {
         return ids.sorted().compactMap { position(of: $0) }.map { rows[$0].raw }.joined(separator: "\n")
     }
 
-    private static func suggestion(in index: RuleIndex, query: RuleQuery) -> String? {
+    private static func suggestion(in index: RuleIndex, query: RuleQuery,
+                                   checkCancellation: () throws -> Void) rethrows -> String? {
         guard query.kind == nil || query.kind == "DOMAIN-SUFFIX" else { return nil }
         let host = query.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard (5...253).contains(host.utf8.count) else { return nil }
@@ -113,9 +142,11 @@ nonisolated struct RuleResults: Sendable {
                       && label.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" }
               }) else { return nil }
         var candidate: String?
-        for rule in index.rules where rule.kind == "DOMAIN-SUFFIX" && (query.target == nil || rule.target == query.target) {
+        for rule in index.rules {
+            if rule.number.isMultiple(of: 256) { try checkCancellation() }
+            guard rule.kind == "DOMAIN-SUFFIX", query.target == nil || rule.target == query.target else { continue }
             let suffix = rule.condition.lowercased()
-            guard suffix.contains("."), host.hasSuffix("." + suffix), suffix.count > (candidate?.count ?? 0) else { continue }
+            guard host.hasSuffix("." + suffix), suffix.contains("."), suffix.count > (candidate?.count ?? 0) else { continue }
             candidate = suffix
         }
         return candidate

@@ -164,6 +164,22 @@
         }
       }
     },
+    "Company VPN": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公司 VPN"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公司 VPN"
+          }
+        }
+      }
+    },
     "Connect": {
       "localizations": {
         "zh-Hans": {
@@ -707,6 +723,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "打開${target}"
+          }
+        }
+      }
+    },
+    "Open Fastway": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 Fastway"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打開 Fastway"
           }
         }
       }

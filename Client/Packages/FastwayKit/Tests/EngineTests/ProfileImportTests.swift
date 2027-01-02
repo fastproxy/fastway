@@ -83,8 +83,9 @@ struct ProfileImportTests {
         try (proxies + provider).write(to: source, atomically: true, encoding: .utf8)
         try await engine.importProfile(source, script: nil) { _ in true }
         let saved = try Data(contentsOf: store.profileURL)
-        await #expect(throws: ClientError.subscriptionExists) {
-            try await engine.saveSubscription(address: "http://127.0.0.1:9/other.yaml", minutes: 60, provider: nil)
+        #expect(try await engine.subscriptions().first?.addGroup == nil)
+        await #expect(throws: ClientError.subscriptionEditFailed) {
+            try await engine.changeSubscription(.add(address: "http://127.0.0.1:9/other.yaml", minutes: 60))
         }
         #expect(try Data(contentsOf: store.profileURL) == saved)
     }

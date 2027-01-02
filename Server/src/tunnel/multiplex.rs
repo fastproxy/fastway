@@ -245,6 +245,7 @@ mod tests {
                 StatusCode::BAD_REQUEST,
             ),
             (Request::connect("127.0.0.1:443"), StatusCode::FORBIDDEN),
+            (Request::connect("[::1]:443"), StatusCode::FORBIDDEN),
         ] {
             let mut sender = sender.clone().ready().await?;
             let request = request.version(Version::HTTP_2).body(())?;

@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
-use bytes::{Bytes, BytesMut};
-use std::{net::SocketAddr, sync::Mutex};
+use bytes::{BufMut, Bytes, BytesMut};
+use std::{cell::Cell, io, net::SocketAddr, sync::Mutex};
 use tokio::net::{TcpStream, UdpSocket};
 use xray_proxy::{inbound::SocksAccount, outbound as socks, shadowsocks};
 use xray_routing::{Network, Target, TargetAddr};
@@ -179,6 +179,46 @@ async fn connected(destination: &Destination, egress: &Egress) -> Result<UdpSock
     Ok(socket)
 }
 
+const UDP_BUFFER_SIZE: usize = 1 << 16;
+
+thread_local! {
+    static RECEIVE_BUFFER: Cell<BytesMut> = Cell::new(BytesMut::new());
+}
+
+pub(crate) struct ReceivedPacket(BytesMut);
+
+impl std::ops::Deref for ReceivedPacket {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Drop for ReceivedPacket {
+    fn drop(&mut self) {
+        self.0.clear();
+        RECEIVE_BUFFER.set(std::mem::take(&mut self.0));
+    }
+}
+
+pub(crate) async fn receive_packet(
+    socket: &UdpSocket,
+    capacity: usize,
+) -> io::Result<(ReceivedPacket, SocketAddr)> {
+    loop {
+        socket.readable().await?;
+        let mut packet = ReceivedPacket(RECEIVE_BUFFER.take());
+        packet.0.reserve(UDP_BUFFER_SIZE);
+        let mut buffer = (&mut packet.0).limit(capacity);
+        match socket.try_recv_buf_from(&mut buffer) {
+            Ok((_, peer)) => return Ok((packet, peer)),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 #[async_trait]
 impl Datagram for UdpSocket {
     async fn send(&self, payload: &[u8]) -> Result<()> {
@@ -190,9 +230,8 @@ impl Datagram for UdpSocket {
     }
 
     async fn recv(&self) -> Result<Bytes> {
-        let mut buf = BytesMut::with_capacity(65536);
-        self.recv_buf(&mut buf).await?;
-        Ok(buf.freeze())
+        let (buf, _) = receive_packet(self, UDP_BUFFER_SIZE).await?;
+        Ok(Bytes::copy_from_slice(&buf))
     }
 }
 
@@ -257,16 +296,14 @@ impl Datagram for Socks {
     }
 
     async fn recv(&self) -> Result<Bytes> {
-        let mut buf = BytesMut::with_capacity(socks::MAX_SOCKS_UDP_DATAGRAM_LENGTH + 1);
         let mut control = [0u8];
         loop {
-            buf.clear();
-            let (n, peer) = tokio::select! {
+            let (buf, peer) = tokio::select! {
                 biased;
                 _ = self.control.peek(&mut control) => bail!("SOCKS UDP association closed"),
-                packet = self.socket.recv_buf_from(&mut buf) => packet?,
+                packet = receive_packet(&self.socket, socks::MAX_SOCKS_UDP_DATAGRAM_LENGTH + 1) => packet?,
             };
-            if n <= socks::MAX_SOCKS_UDP_DATAGRAM_LENGTH
+            if buf.len() <= socks::MAX_SOCKS_UDP_DATAGRAM_LENGTH
                 && buf.starts_with(&[0, 0])
                 && let Ok(packet) = socks::decode_socks5_udp_reply(self.relay, peer, &buf)
                 && accepts(&self.target, &packet.target)
@@ -291,10 +328,9 @@ impl Datagram for Shadowsocks {
     }
 
     async fn recv(&self) -> Result<Bytes> {
-        let mut buf = BytesMut::with_capacity(shadowsocks::MAX_UDP_WIRE_LENGTH + 1);
         loop {
-            buf.clear();
-            self.socket.recv_buf(&mut buf).await?;
+            let (buf, _) =
+                receive_packet(&self.socket, shadowsocks::MAX_UDP_WIRE_LENGTH + 1).await?;
             if let Ok((source, payload)) = self.session.lock().unwrap().decode(&buf)
                 && accepts(&self.target, &source)
             {

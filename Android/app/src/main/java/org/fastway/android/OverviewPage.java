@@ -9,6 +9,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.LinearLayout.LayoutParams;
@@ -29,19 +30,73 @@ import static org.fastway.android.FastwayVpnService.Route;
 import static org.fastway.android.FastwayVpnService.State;
 
 final class OverviewPage extends Page {
+    private final FrameLayout root = new FrameLayout(host);
+    private Page current;
+
+    OverviewPage(MainActivity host) { super(host); }
+
+    @Override View view() { return root; }
+
+    @Override void update(JSONObject snapshot) {
+        State state = FastwayVpnService.state();
+        boolean welcome = !snapshot.optBoolean("configured") && host.gateway() == null
+                && (state == State.IDLE || state == State.FAILED);
+        if (welcome && !snapshot.has("configured")) return;
+        if (current == null || welcome != (current instanceof Welcome)) {
+            root.removeAllViews();
+            current = welcome ? new Welcome(host) : new OverviewDashboard(host);
+            root.addView(current.view(), MATCH_PARENT, MATCH_PARENT);
+        }
+        current.update(snapshot);
+    }
+
+    private static final class Welcome extends Page {
+        private final LinearLayout content = column();
+        private final ScrollView root = scroll(content);
+        private final Button subscribe = button("添加订阅", true, v -> host.addSubscription());
+        private final Button file = button("导入配置", false, v -> host.pickProfile());
+        private final Button pair = button("配对私人网关", false, v -> host.pair());
+
+        Welcome(MainActivity host) {
+            super(host);
+            int pad = dp(24);
+            content.setPadding(pad, pad, pad, pad);
+            content.setGravity(Gravity.CENTER);
+            content.addView(icon(R.mipmap.ic_launcher), dp(96), dp(96));
+            add(content, title("Fastway", 36), 14, WRAP_CONTENT);
+            TextView hint = label("选择一种方式设置 VPN", 16);
+            hint.setGravity(Gravity.CENTER);
+            add(content, hint, 6);
+            int width = dp(252);
+            add(content, subscribe, 32, width);
+            add(content, file, 12, width);
+            pair.setBackground(feedback(12));
+            pair.setTextColor(host.getColor(R.color.fw_text_secondary));
+            add(content, pair, 6, width);
+        }
+
+        @Override View view() { return root; }
+
+        @Override void update(JSONObject snapshot) {
+            boolean editable = host.editable();
+            enable(subscribe, editable);
+            enable(file, editable);
+            enable(pair, editable);
+        }
+    }
+}
+
+final class OverviewDashboard extends Page {
     private enum Mode {
         RULE("规则", "rule"), GLOBAL("全局", "global"), DIRECT("直连", "direct");
         final String label, value;
         Mode(String label, String value) { this.label = label; this.value = value; }
     }
 
-    private final LinearLayout page = column();
-    private final ScrollView root = scroll(page);
-    private final LinearLayout welcome = column(), dashboard = column(), controls = row();
+    private final LinearLayout dashboard = column();
+    private final ScrollView root = scroll(dashboard);
+    private final LinearLayout controls = segments();
     private final LinearLayout rail = row(), highlights = column();
-    private final Button addSource = button("添加订阅", true, v -> host.addSubscription());
-    private final Button chooseFile = button("导入配置", false, v -> host.pickProfile());
-    private final Button pair = button("配对私人网关", false, v -> host.pair());
     private final Button connect = button("连接", true, v -> host.toggle());
     private final Button switcher = button("", false, v ->
             host.chooseRoute(host.privateMode() ? Route.PROFILE : Route.PRIVATE));
@@ -62,22 +117,10 @@ final class OverviewPage extends Page {
     private boolean direct, privateRoute;
     private final View[] links = new View[3];
 
-    OverviewPage(MainActivity host) {
+    OverviewDashboard(MainActivity host) {
         super(host);
         int pad = dp(20);
-        page.setPadding(pad, dp(4), pad, pad);
-        welcome.setGravity(Gravity.CENTER);
-        welcome.addView(icon(R.drawable.fastway), dp(124), dp(124));
-        add(welcome, title("Fastway", 40), 10, WRAP_CONTENT);
-        int width = dp(230);
-        add(welcome, addSource, 30, width);
-        add(welcome, chooseFile, 10, width);
-        pair.setBackground(null);
-        pair.setTextColor(host.getColor(R.color.fw_text_secondary));
-        pair.setTextSize(14);
-        add(welcome, pair, 8, width);
-        page.addView(welcome, new LayoutParams(MATCH_PARENT, 0, 1));
-        add(page, dashboard, 0);
+        dashboard.setPadding(pad, dp(4), pad, pad);
 
         LinearLayout top = row(), text = column();
         add(text, source, 0);
@@ -86,15 +129,12 @@ final class OverviewPage extends Page {
         connect.setMinWidth(dp(94));
         top.addView(connect);
         add(dashboard, top, 0);
-        controls.setBackground(box(R.color.fw_separator, 14));
-        controls.setPadding(dp(3), dp(3), dp(3), dp(3));
         for (Mode mode : Mode.values()) {
-            Button item = button(mode.label, false, v -> changeMode(mode));
-            item.setTextSize(15);
+            Button item = choice(mode.label, false, v -> changeMode(mode));
             modeButtons[mode.ordinal()] = item;
             controls.addView(item, flexible());
         }
-        add(dashboard, controls, 16);
+        add(dashboard, controls, 12);
         domestic.setGravity(Gravity.CENTER);
         add(dashboard, domestic, 8);
         headline.setMaxLines(1);
@@ -110,6 +150,7 @@ final class OverviewPage extends Page {
         add(privateTile, endpoint, 6);
         add(privateTile, privateResult, 6);
         add(privateTile, quality, 6);
+        privateTile.setForeground(feedback(16));
         privateTile.setOnClickListener(v -> host.show(Navigation.Screen.PRIVATE));
         add(dashboard, privateTile, 16);
         add(dashboard, limits, 12);
@@ -124,13 +165,6 @@ final class OverviewPage extends Page {
         boolean chosenPrivate = host.privateMode();
         boolean configured = snapshot.optBoolean("configured");
         State state = FastwayVpnService.state();
-        boolean showWelcome = !configured && host.gateway() == null && (state == State.IDLE || state == State.FAILED);
-        welcome.setVisibility(showWelcome && snapshot.has("configured") ? VISIBLE : GONE);
-        dashboard.setVisibility(showWelcome ? GONE : VISIBLE);
-        if (showWelcome) {
-            for (Button item : new Button[]{addSource, chooseFile, pair}) enable(item, host.editable());
-            return;
-        }
         boolean online = state == State.ACTIVE;
         boolean routeChanged = privateRoute != chosenPrivate;
         privateRoute = chosenPrivate;
@@ -145,19 +179,15 @@ final class OverviewPage extends Page {
         for (Mode item : Mode.values()) {
             Button button = modeButtons[item.ordinal()];
             boolean selected = mode.equals(item.value);
-            if (button.isSelected() != selected || button.getTag() == null) {
-                button.setSelected(selected);
-                button.setTag(item);
-                button.setBackground(selected ? box(R.color.fw_stage_tile, 11) : null);
-                button.setTextColor(host.getColor(selected ? R.color.fw_accent : R.color.fw_text_secondary));
-            }
+            button.setSelected(selected);
             enable(button, host.live() && !host.busy());
             if (selected) button.setAlpha(1);
         }
         String notice = privateRoute ? "" : text(snapshot, "warning");
-        warning.setText(notice);
+        display(warning, notice);
         warning.setVisibility(notice.isEmpty() ? GONE : VISIBLE);
-        field.display(host.history, 60);
+        field.setVisibility(online ? VISIBLE : GONE);
+        if (online) field.display(host.history, 60);
         JSONArray currentGroups = snapshot.optJSONArray("groups"), currentProviders = snapshot.optJSONArray("providers");
         boolean nextDirect = !privateRoute && mode.equals("direct");
         if (groups != currentGroups || providers != currentProviders || changed || routeChanged) {
@@ -178,20 +208,20 @@ final class OverviewPage extends Page {
         highlights.setVisibility(privateRoute ? GONE : VISIBLE);
         if (privateRoute) {
             Gateway gateway = host.gateway();
-            endpoint.setText(gateway == null ? "需要重新配对" : gateway.ip + ":" + gateway.port);
+            display(endpoint, gateway == null ? "需要重新配对" : gateway.endpoints());
             PrivatePage.lastResult(host, privateResult);
             quality(online ? snapshot.optJSONObject("quality") : null);
         }
-        switcher.setText(privateRoute ? (configured ? "切换到配置与订阅" : "添加配置与订阅") : "切换到私人网关");
+        display(switcher, privateRoute ? (configured ? "切换到配置与订阅" : "添加配置与订阅") : "切换到私人网关");
         switcher.setVisibility((privateRoute && !host.editable()) || (!privateRoute && host.gateway() == null) ? GONE : VISIBLE);
         enable(switcher, host.editable());
-        coverage.setText(host.getString(R.string.app_coverage, host.appSummary()));
+        display(coverage, host.getString(R.string.app_coverage, host.appSummary()));
     }
 
     private void updateConnection(JSONObject snapshot) {
         boolean online = phase == State.ACTIVE;
         boolean stop = online || phase == State.STARTING || phase == State.RECOVERING || phase == State.BLOCKED;
-        source.setText(privateRoute ? "私人网关" : array(snapshot, "subscriptions").length() > 0 ? "订阅 VPN" : "本地配置");
+        display(source, privateRoute ? "私人网关" : array(snapshot, "subscriptions").length() > 0 ? "订阅 VPN" : "本地配置");
         long seconds = Math.max(0, SystemClock.elapsedRealtime() - FastwayVpnService.since()) / 1000;
         status.setText(online ? String.format(Locale.ROOT, "●  已连接  %02d:%02d:%02d",
                 seconds / 3600, seconds / 60 % 60, seconds % 60) : "●  系统 VPN");
@@ -201,15 +231,14 @@ final class OverviewPage extends Page {
             case FAILED, BLOCKED -> R.color.fw_status_error;
             default -> R.color.fw_status_processing;
         }));
-        connect.setText(phase == State.STARTING ? "取消" : stop || phase == State.STOPPING ? "断开" : "连接");
+        display(connect, phase == State.STARTING ? "取消" : stop || phase == State.STOPPING ? "断开" : "连接");
         if (connect.getTag() != phase) {
             connect.setTag(phase);
-            connect.setBackground(buttonBackground(!stop));
-            connect.setTextColor(host.getColor(stop ? R.color.fw_accent : R.color.fw_text_on_accent));
+            style(connect, !stop);
         }
         enable(connect, stop || host.editable());
         if (online) {
-            String down = host.history.hasSamples() ? host.history.downloadRate() : "0 KB/s";
+            String down = host.history.hasSamples() ? rate(host.history.downloadRate()) : "0 KB/s";
             SpannableString value = new SpannableString(down);
             int split = down.indexOf(' ');
             if (split > 0) {
@@ -217,7 +246,7 @@ final class OverviewPage extends Page {
                 value.setSpan(new ForegroundColorSpan(host.getColor(R.color.fw_text_secondary)), split, down.length(), 0);
             }
             headline.setText(value);
-            detail.setText(host.getString(R.string.up_rate, host.history.uploadRate()));
+            detail.setText(host.getString(R.string.up_rate, rate(host.history.uploadRate())));
         } else {
             headline.setText(switch (phase) {
                 case STARTING -> "正在连接";
@@ -285,6 +314,7 @@ final class OverviewPage extends Page {
         } else if (sources.length() == 0) {
             LinearLayout card = tile("本地配置");
             add(card, title(array(snapshot, "rules").length() + " 条规则", 19), 5);
+            card.setForeground(feedback(16));
             card.setOnClickListener(v -> host.show(Navigation.Screen.RULES));
             add(highlights, card, 14);
         }
@@ -315,6 +345,7 @@ final class OverviewPage extends Page {
         choose.setTextColor(host.getColor(R.color.fw_accent));
         info.addView(choose);
         add(card, info, 9);
+        card.setForeground(feedback(16));
         card.setOnClickListener(v -> host.showNodes(name));
         add(highlights, card, 14);
     }
@@ -347,13 +378,14 @@ final class OverviewPage extends Page {
         } else {
             add(card, label(data == null ? "暂无缓存" : data.optInt("nodes") + " 个节点", 14), 6);
         }
+        card.setForeground(feedback(16));
         card.setOnClickListener(v -> host.showSubscription(name));
         add(highlights, card, 14);
     }
 
     private void route() {
         rail.removeAllViews();
-        int[] icons = {R.drawable.device, R.drawable.fastway, R.drawable.server, R.drawable.globe};
+        int[] icons = {R.drawable.device, R.mipmap.ic_launcher, R.drawable.server, R.drawable.globe};
         String[] names = {"本机", "Fastway", railNode.isEmpty() ? "默认节点" : railNode, "互联网"};
         for (int i = 0; i < icons.length; i++) {
             if (direct && i == 2) continue;
@@ -375,7 +407,7 @@ final class OverviewPage extends Page {
             if (i < links.length) {
                 View link = links[i] = new View(host);
                 link.setPivotX(0);
-                LayoutParams line = new LayoutParams(0, dp(3), 1);
+                LayoutParams line = new LayoutParams(0, dp(2), 1);
                 line.bottomMargin = dp(22);
                 rail.addView(link, line);
             }

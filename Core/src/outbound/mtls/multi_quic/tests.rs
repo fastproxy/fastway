@@ -1,4 +1,4 @@
-use std::{io, net::Ipv4Addr};
+use std::io;
 
 use anyhow::Context;
 use bytes::Bytes;
@@ -35,7 +35,7 @@ fn masque_peer() -> Result<(Endpoint, Client)> {
     Ok((endpoint, Client::masque(remote, identity)?))
 }
 
-fn pair(ip: &str, require_client: bool, alpn: &[u8]) -> Result<(Endpoint, SocketAddrV4, Identity)> {
+fn pair(ip: &str, require_client: bool, alpn: &[u8]) -> Result<(Endpoint, Endpoints, Identity)> {
     let gateway = rcgen::generate_simple_self_signed(vec![ip.into()])?;
     let device = rcgen::generate_simple_self_signed(vec!["device.test".into()])?;
     let identity = Identity {
@@ -65,8 +65,16 @@ fn pair(ip: &str, require_client: bool, alpn: &[u8]) -> Result<(Endpoint, Socket
     let mut transport = TransportConfig::default();
     transport.max_idle_timeout(Some(Duration::from_secs(300).try_into()?));
     config.transport_config(Arc::new(transport));
-    let endpoint = Endpoint::server(config, "127.0.0.1:0".parse()?)?;
-    let remote = SocketAddrV4::new(Ipv4Addr::LOCALHOST, endpoint.local_addr()?.port());
+    let bind = if ip == "::1" {
+        "[::1]:0"
+    } else {
+        "127.0.0.1:0"
+    };
+    let endpoint = Endpoint::server(config, bind.parse()?)?;
+    let remote = Endpoints {
+        primary: endpoint.local_addr()?,
+        alternate: None,
+    };
     Ok((endpoint, remote, identity))
 }
 
@@ -577,7 +585,7 @@ async fn cancelled_connect_udp_retires_only_future_reuse_without_replaying_the_t
 #[tokio::test]
 async fn connect_udp_multiplexes_native_packets_and_observes_control_close() -> Result<()> {
     let (server, client) = masque_peer()?;
-    let remote = client.remote;
+    let remote = client.endpoints.primary;
     let gateway = async {
         let connection = server.accept().await.unwrap().await?;
         let mut http = h3::server::builder()
@@ -655,6 +663,51 @@ async fn connect_udp_multiplexes_native_packets_and_observes_control_close() -> 
         assert!(a.send(b"late").await.is_err());
         b.send(b"next").await?;
         assert_eq!(b.recv().await?, b"ok"[..]);
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(CONNECT, async { tokio::try_join!(run, gateway) }).await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn connect_udp_uses_verified_alternate_and_escaped_ipv6_literal() -> Result<()> {
+    let (server, mut endpoints, identity) = pair("::1", true, b"h3")?;
+    let addr = endpoints.primary;
+    let stalled = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, addr.port()))?;
+    endpoints.primary = stalled.local_addr()?;
+    endpoints.alternate = Some(addr.ip());
+    let client = Client::masque(endpoints, identity)?;
+    let gateway = async {
+        let connection = server.accept().await.unwrap().await?;
+        let mut http = h3::server::builder()
+            .enable_extended_connect(true)
+            .enable_datagram(true)
+            .build::<_, Bytes>(h3_quinn::Connection::new(connection.clone()))
+            .await?;
+        let (request, mut stream) = http.accept().await?.unwrap().resolve_request().await?;
+        assert_eq!(request.uri().authority().unwrap(), &addr.to_string());
+        assert_eq!(
+            request.uri().path(),
+            "/.well-known/masque/udp/2606%3A4700%3A4700%3A%3A1111/443/"
+        );
+        stream
+            .send_response(
+                http::Response::builder()
+                    .header("capsule-protocol", "?1")
+                    .body(())?,
+            )
+            .await?;
+        assert_eq!(connection.read_datagram().await?, b"\x00\x00test"[..]);
+        connection.send_datagram(Bytes::from_static(b"\x00\x00ok"))?;
+        connection.closed().await;
+        Ok::<_, anyhow::Error>(())
+    };
+    let run = async move {
+        let network = Arc::new(TransportDialer::system()?);
+        let target = Destination::new("2606:4700:4700::1111", 443)?;
+        let stream = client.connect_udp(&target, &network).await?;
+        stream.send(b"test").await?;
+        assert_eq!(stream.recv().await?, b"ok"[..]);
         Ok::<_, anyhow::Error>(())
     };
     timeout(CONNECT, async { tokio::try_join!(run, gateway) }).await??;

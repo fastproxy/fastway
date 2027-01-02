@@ -5,7 +5,7 @@ use fastway_tunnel::{TcpRelay, wire::Header};
 use rustls::{RootCertStore, pki_types::CertificateDer, sign::CertifiedKey};
 use std::{
     io,
-    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+    net::{IpAddr, SocketAddr},
     path::Path,
     sync::{
         Arc,
@@ -29,7 +29,8 @@ pub(crate) struct Gateway {
 
 #[derive(Clone)]
 pub(crate) struct Policy {
-    address: Ipv4Addr,
+    address: IpAddr,
+    alternate_ip: Option<IpAddr>,
     expires: watch::Sender<SystemTime>,
 }
 
@@ -66,6 +67,23 @@ fn certificate(bytes: &[u8]) -> Result<CertificateDer<'static>> {
     Ok(pem.contents.into())
 }
 
+fn gateway_ips(input: &str) -> Result<(IpAddr, Option<IpAddr>)> {
+    let parse = |value: &str| -> Result<IpAddr> {
+        let ip: IpAddr = value.trim().parse()?;
+        ensure!(private_udp::gateway_ip(ip), "invalid gateway address");
+        Ok(ip)
+    };
+    let (first, second) = match input.split_once(',') {
+        Some((first, second)) => (parse(first)?, Some(parse(second)?)),
+        None => (parse(input)?, None),
+    };
+    ensure!(
+        second.is_none_or(|ip| ip.is_ipv4() != first.is_ipv4()),
+        "expected one address per family"
+    );
+    Ok((first, second))
+}
+
 impl Gateway {
     pub fn load(
         directory: &Path,
@@ -74,14 +92,11 @@ impl Gateway {
         client: &[u8],
         ca: &[u8],
     ) -> Result<Self> {
-        let ip: Ipv4Addr = ip.parse()?;
+        let (ip, alternate_ip) = gateway_ips(ip)?;
         let [port, multi, quic, hy2] = ports;
-        ensure!(
-            port > 0 && !ip.is_multicast() && !ip.is_unspecified() && !ip.is_broadcast(),
-            "invalid endpoint"
-        );
+        ensure!(port > 0, "invalid port");
         let optional = |n: i32| (n != 0).then(|| u16::try_from(n)).transpose();
-        let address = SocketAddrV4::new(ip, port.try_into()?);
+        let address = SocketAddr::new(ip, port.try_into()?);
         let (multi, quic, hy2) = (optional(multi)?, optional(quic)?, optional(hy2)?);
         ensure!(multi != Some(address.port()), "duplicate TCP port");
         if quic.is_some() || hy2.is_some() {
@@ -101,10 +116,12 @@ impl Gateway {
         let (expires, _) = watch::channel(validity);
         let policy = Policy {
             address: ip,
+            alternate_ip,
             expires: expires.clone(),
         };
         let pairing = Pairing {
             address,
+            alternate_ip,
             multi,
             quic,
             hy2,
@@ -166,14 +183,17 @@ impl Policy {
     }
 
     fn permits(&self, header: &Header) -> bool {
-        let SocketAddr::V4(remote) = header.remote else {
-            return false;
-        };
+        let remote = header.remote;
         !header.udp
             && matches!(remote.port(), 80 | 443)
             && match &header.domain {
                 Some(name) => private_udp::valid_domain(name),
-                None => private_udp::public(*remote.ip()) && *remote.ip() != self.address,
+                None => {
+                    let ip = remote.ip();
+                    private_udp::public_ip(ip)
+                        && ip != self.address
+                        && Some(ip) != self.alternate_ip
+                }
             }
     }
 }

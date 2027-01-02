@@ -1,6 +1,5 @@
-import AppKit
+import Foundation
 import Testing
-@testable import Fastway
 @testable import FastwayCore
 
 @Suite(.serialized)
@@ -76,22 +75,6 @@ struct ScriptImportTests {
         } catch FastwayError.invalidProfile(let detail) {
             #expect(detail.contains("超时"))
         }
-    }
-
-    @Test func scriptOptInAndConfirmation() throws {
-        _ = NSApplication.shared
-        let option = AppController.scriptOption()
-        #expect(option.state == .off)
-        option.performClick(nil)
-        #expect(option.state == .on)
-        #expect(AppController.scriptOption().state == .off)
-        let preview = try JSONDecoder().decode(ImportPreview.self, from:
-            Data(#"{"warnings":["skipped"],"proxies":3,"groups":2,"rules":1}"#.utf8))
-        let confirmation = AppController.confirmation(preview, scripted: true)
-        #expect(confirmation.informativeText.contains("skipped"))
-        #expect(confirmation.informativeText.contains("3 个节点"))
-        #expect(confirmation.informativeText.contains("不会再次运行脚本"))
-        #expect(confirmation.buttons.map(\.title) == ["导入", "取消"])
     }
 
     @Test func snapshotRequiresExplicitOptInAndRetainsSourceDirectory() async throws {
@@ -188,8 +171,7 @@ struct ScriptImportTests {
         #expect(!files.contains { $0.hasPrefix("import-") })
     }
 
-    @Test func cancelFromStatusMenuPreservesPreviousProfile() async throws {
-        _ = NSApplication.shared
+    @Test func cancellingAnImportPreservesPreviousProfile() async throws {
         let root = try folder()
         defer { try? FileManager.default.removeItem(at: root) }
         let yaml = root.appendingPathComponent("本地.yaml")
@@ -198,19 +180,11 @@ struct ScriptImportTests {
         try Data("function main(){ while(true){} }".utf8).write(to: script)
         let store = ProfileStore(directory: root.appendingPathComponent("store"))
         try store.importProfile(data: Data(profile.utf8), selectedURL: root.appendingPathComponent("previous.yaml"))
-        let model = AppModel(session: EngineSession(store: store, managesSystemProxy: false))
-        let controller = AppController(model: model)
-        model.importProfile(yaml, script: script)
-        let menu = NSMenu()
-        controller.populateStatusMenu(menu)
-        let cancel = try #require(menu.item(withTitle: "取消导入"))
-        menu.performActionForItem(at: menu.index(of: cancel))
-        let deadline = ContinuousClock.now + .seconds(4)
-        while model.profileBusy && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        #expect(model.canChangeProfile)
-        #expect(model.message == nil)
+        let session = EngineSession(store: store, managesSystemProxy: false)
+        let task = Task { try await session.importProfile(yaml, script: script) }
+        try await Task.sleep(for: .milliseconds(50))
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
         #expect(store.name == "previous.yaml")
         #expect(try Data(contentsOf: store.profileURL) == Data(profile.utf8))
     }

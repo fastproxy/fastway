@@ -12,7 +12,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    config::Mode,
+    config::{CompiledProfile, Mode, rule_parts},
     private_transport::Transport,
     state::{State, Versions},
 };
@@ -94,8 +94,15 @@ async fn authorize(
     next.run(request).await
 }
 
-async fn status(Extract(state): Extract<Arc<State>>) -> Json<crate::state::Snapshot> {
-    Json(state.snapshot(Versions::default()))
+fn snapshot_json(value: impl Serialize) -> Response {
+    match serde_json::to_vec(&value) {
+        Ok(bytes) => ([(header::CONTENT_TYPE, "application/json")], bytes).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn status(Extract(state): Extract<Arc<State>>) -> Response {
+    snapshot_json(state.snapshot(Versions::default()))
 }
 
 async fn private_status(Extract(state): Extract<Arc<State>>) -> Response {
@@ -184,8 +191,8 @@ async fn cancel_private(Extract(state): Extract<Arc<State>>) -> Response {
 async fn updates(
     Extract(state): Extract<Arc<State>>,
     Query(versions): Query<Versions>,
-) -> Json<crate::state::Snapshot> {
-    Json(state.snapshot(versions))
+) -> Response {
+    snapshot_json(state.snapshot(versions))
 }
 
 async fn version() -> Json<Value> {
@@ -365,27 +372,46 @@ async fn refresh_rules(
     )
 }
 
-async fn rules(Extract(runtime): Extract<Arc<State>>) -> Json<Value> {
-    let profile = runtime.profile();
-    let rules: Vec<_> = profile
-        .profile
-        .rules
-        .iter()
-        .zip(&profile.rules)
-        .enumerate()
-        .map(|(index, (source, rule))| rule_description(index, source, &rule.target))
-        .collect();
-    Json(json!({"rules":rules}))
+#[derive(Serialize)]
+struct RuleList {
+    #[serde(serialize_with = "describe_rules")]
+    rules: Arc<CompiledProfile>,
 }
 
-fn rule_description(index: usize, source: &str, target: &str) -> Value {
-    let (kind, rest) = source.split_once(',').unwrap_or((source, ""));
-    let tail = rest.strip_suffix(",no-resolve").unwrap_or(rest);
-    let payload = tail
-        .strip_suffix(target)
-        .and_then(|value| value.strip_suffix(','))
-        .unwrap_or_default();
-    json!({"index": index, "type": kind, "payload": payload, "proxy": target})
+fn describe_rules<S: serde::Serializer>(
+    profile: &CompiledProfile,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    struct Description<'a> {
+        index: usize,
+        r#type: &'a str,
+        payload: &'a str,
+        proxy: &'a str,
+    }
+    serializer.collect_seq(
+        profile
+            .profile
+            .rules
+            .iter()
+            .enumerate()
+            .map(|(index, source)| {
+                let proxy = profile.rules.target(index);
+                let (kind, payload) = rule_parts(source, proxy);
+                Description {
+                    index,
+                    r#type: kind,
+                    payload,
+                    proxy,
+                }
+            }),
+    )
+}
+
+async fn rules(Extract(runtime): Extract<Arc<State>>) -> Response {
+    snapshot_json(RuleList {
+        rules: runtime.profile(),
+    })
 }
 
 async fn group(Extract(runtime): Extract<Arc<State>>, Path(name): Path<String>) -> Response {
@@ -431,8 +457,8 @@ async fn provider_node_probe(
     }
 }
 
-async fn connections(Extract(runtime): Extract<Arc<State>>) -> Json<Value> {
-    Json(runtime.stats.connections())
+async fn connections(Extract(runtime): Extract<Arc<State>>) -> Response {
+    snapshot_json(runtime.stats.connection_snapshot())
 }
 
 async fn close_connection(

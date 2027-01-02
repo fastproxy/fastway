@@ -52,7 +52,14 @@ public protocol EngineService: AnyObject {
     func savedCatalog() async throws -> Catalog
     func refreshSavedCatalog(provider: String) async throws -> Catalog
     func refresh(provider: String) async throws
-    func saveSubscription(address: String?, minutes: Int, provider: String?) async throws
+    func changeSubscription(_ change: SubscriptionChange) async throws
+
+    var companyVPNStatus: CompanyVPNState { get }
+    var canConnectCompanyVPN: Bool { get }
+    func companyVPNSettings() throws -> CompanyVPNSettings?
+    func saveCompanyVPN(_ settings: CompanyVPNSettings?) throws
+    func connectCompanyVPN(keyPassword: String, password: String) throws
+    func disconnectCompanyVPN() throws
 
     func privateServer(_ request: PrivateServerRequest) async throws -> PrivateServerStatus
     func networkIdentity() -> [String]?

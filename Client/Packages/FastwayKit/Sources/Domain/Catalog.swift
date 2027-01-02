@@ -160,6 +160,15 @@ public struct ProxyGroup: Identifiable, Equatable, Sendable {
 
     public var id: String { name }
     public var currentNode: ProxyNode? { nodes.first { $0.name == current } }
+    public var missingPinNotice: String? {
+        guard let pinned, !nodes.contains(where: { $0.name == pinned }) else { return nil }
+        return tr("Pinned Node Missing")
+    }
+
+    public var hasNoAdaptiveRoute: Bool {
+        kind == "adaptive" && pinned == nil && (current == nil || current == "REJECT")
+    }
+
     public var allowsAutomatic: Bool { kind != "select" || pinned != nil }
     public var separateWebsite: String? { pinned == nil && website != current ? website : nil }
     public var separateBulk: String? { pinned == nil && bulk != current ? bulk : nil }
@@ -235,6 +244,25 @@ public struct Catalog: Equatable, Sendable {
     public var defaultGroup: ProxyGroup? { group(named: "AUTO") ?? groups.first }
     public func group(named name: String?) -> ProxyGroup? { groups.first { $0.name == name } }
 
+    public var nodeHealth: (count: Int, available: Int, tested: Int, passed: Int) {
+        var unique = Set<UInt64>(), available = Set<UInt64>(), tested = Set<UInt64>(), passed = Set<UInt64>()
+        for group in groups {
+            for node in group.nodes {
+                guard let id = node.engineID else { continue }
+                unique.insert(id)
+                if node.isAvailable { available.insert(id) }
+                switch node.latency {
+                case .measured:
+                    tested.insert(id)
+                    passed.insert(id)
+                case .timedOut: tested.insert(id)
+                default: break
+                }
+            }
+        }
+        return (unique.count, available.count, tested.count, passed.count)
+    }
+
     public var featuredGroups: [ProxyGroup] {
         guard let first = defaultGroup else { return [] }
         let others = groups.filter { $0.name != first.name }
@@ -243,15 +271,36 @@ public struct Catalog: Equatable, Sendable {
     }
 }
 
+public enum SubscriptionPolicy: Sendable {
+    case urlTest, adaptive
+}
+
+public enum SubscriptionChange: Sendable {
+    case add(address: String, minutes: Int)
+    case update(Subscription, address: String?, minutes: Int)
+    case remove(Subscription)
+    case policy(SubscriptionPolicy)
+}
+
 public struct Subscription: Identifiable, Equatable, Sendable {
     public let name: String
     public let address: String
     public let refreshMinutes: Int
 
-    public init(name: String, address: String, refreshMinutes: Int) {
+    public let addGroup: String?
+    public let canRemove: Bool
+    public let autoPolicy: SubscriptionPolicy?
+
+    public init(
+        name: String, address: String, refreshMinutes: Int,
+        addGroup: String? = nil, canRemove: Bool = false, autoPolicy: SubscriptionPolicy? = nil
+    ) {
         self.name = name
         self.address = address
         self.refreshMinutes = refreshMinutes
+        self.addGroup = addGroup
+        self.canRemove = canRemove
+        self.autoPolicy = autoPolicy
     }
 
     public var id: String { name }

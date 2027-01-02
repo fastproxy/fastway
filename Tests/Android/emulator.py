@@ -70,7 +70,7 @@ class Emulator:
         stack.callback(self.adb, "reverse", "--remove", endpoint)
         return port
 
-    def find(self, label, *, package=PACKAGE, resource=None, password=False):
+    def find(self, label, *, package=PACKAGE, resource=None, password=False, enabled=True):
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             xml = self.shell("""
@@ -84,7 +84,7 @@ class Emulator:
             if package not in (PACKAGE, DOCUMENTS) and not any("Fastway" in n.get("text", "") for n in nodes):
                 continue
             for node in nodes:
-                if node.get("package") != package or node.get("enabled") != "true":
+                if node.get("package") != package or node.get("enabled") != str(enabled).lower():
                     continue
                 if password:
                     if node.get("password") == "true" and node.get("class") == "android.widget.EditText":

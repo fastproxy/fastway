@@ -205,7 +205,7 @@ public final class FastwayVpnService extends VpnService {
 
     private String activeMessage() {
         if (sampling && GeneralSettings.speed(this) && HISTORY.hasSamples()) {
-            return getString(R.string.live_speed, HISTORY.downloadRate(), HISTORY.uploadRate());
+            return getString(R.string.live_speed, Ui.rate(HISTORY.downloadRate()), Ui.rate(HISTORY.uploadRate()));
         }
         return route == Route.PRIVATE ? "私人网关 · 仅 TCP 80 和 443" : "配置与订阅 · " + AppRouting.summary(this);
     }
@@ -312,10 +312,8 @@ public final class FastwayVpnService extends VpnService {
             }
             problem = "无法创建 VPN 接口。请检查系统 VPN 授权。";
             Builder builder = new Builder().setSession("Fastway").setMtu(1500).setBlocking(false)
-                    .addAddress("198.19.255.254", 32).addDnsServer("198.18.0.1").addRoute("0.0.0.0", 0);
-            if (source == Route.PROFILE) {
-                builder.addAddress("fdfe:dcba:9876::1", 128).addRoute("::", 0);
-            }
+                    .addAddress("198.19.255.254", 32).addDnsServer("198.18.0.1").addRoute("0.0.0.0", 0)
+                    .addAddress("fdfe:dcba:9876::1", 128).addRoute("::", 0);
             AppRouting.apply(FastwayVpnService.this, builder);
             if (cancelled) return;
             try (ParcelFileDescriptor tun = builder.establish()) {

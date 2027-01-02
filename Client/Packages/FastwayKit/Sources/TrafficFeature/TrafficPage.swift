@@ -55,10 +55,10 @@ public struct TrafficPage: View {
                 ToolbarSpacer(.fixed)
                 ToolbarItem {
                     Button(
-                        display.isPaused ? tr("Resume Display") : tr("Pause Display"),
-                        systemImage: display.isPaused ? "play" : "pause"
+                        display.isPaused(for: session) ? tr("Resume Display") : tr("Pause Display"),
+                        systemImage: display.isPaused(for: session) ? "play" : "pause"
                     ) { display.togglePause(session: session) }
-                        .help(display.isPaused ? tr("Resume Display") : tr("Pause Display"))
+                        .help(display.isPaused(for: session) ? tr("Resume Display") : tr("Pause Display"))
                         .disabled(!session.phase.isOnline)
                 }
             }
@@ -78,6 +78,19 @@ private struct TrafficContent: View {
         )
         return VStack(spacing: 0) {
             headline(readings)
+            HStack(spacing: 10) {
+                if let since = readings.connectedSince {
+                    Text(tr("Connected for \(DurationText.since(since, now: readings.date))"))
+                    Divider().frame(height: 12)
+                }
+                Text(tr("\(readings.counters.activeConnections) active connections"))
+                Spacer()
+            }
+            .font(.callout)
+            .foregroundStyle(Theme.Text.secondary)
+            .monospacedDigit()
+            .padding(.horizontal, Theme.Spacing.page)
+            .padding(.top, 6)
             SpeedField(phase: .live, window: window, below: 68, showsGrid: true, text: text(readings, range: range))
                 .padding(.top, 10)
             HStack(spacing: 20) {
@@ -101,13 +114,18 @@ private struct TrafficContent: View {
             reading(tr("Upload"), symbol: "arrow.up", color: Theme.Text.tertiary) {
                 RateNumber(sample?.upload ?? 0, size: 34, unitSize: 14, spacing: 8)
             }
-            if let latency = readings.latency {
+            if let route = readings.route {
                 reading(tr("Route Latency"), symbol: "timer", color: Theme.Text.tertiary) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        DisplayNumber(String(latency), size: 34)
-                        Text(verbatim: "ms").font(.display(14)).foregroundStyle(Theme.Text.secondary)
+                    if let latency = route.milliseconds {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            DisplayNumber(String(latency), size: 34)
+                            Text(verbatim: "ms").font(.display(14)).foregroundStyle(Theme.Text.secondary)
+                        }
+                    } else {
+                        Text(route.latency == .timedOut ? tr("Timed Out") : "—").font(.title2)
                     }
                 }
+                .help(route.name)
             }
             Spacer(minLength: 0)
         }
@@ -144,7 +162,7 @@ private struct TrafficContent: View {
     private func text(_ readings: TrafficReadings, range: TrafficRange) -> SpeedFieldText {
         let download = ScaledQuantity.rate(readings.samples.last?.download ?? 0).text
         let upload = ScaledQuantity.rate(readings.samples.last?.upload ?? 0).text
-        let pausedAt = display.frozen?.date
+        let pausedAt = display.isPaused(for: session) ? readings.date : nil
         var caption = range.aggregation
         if let pausedAt {
             let time = pausedAt.formatted(date: .omitted, time: .standard)

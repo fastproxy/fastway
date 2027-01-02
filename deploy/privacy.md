@@ -2,7 +2,7 @@
 
 [English](privacy.en.md) · [客户端指南](../docs/guide.zh-CN.md) · [测量方法](../docs/benchmarks.zh-CN.md#固定隐私模式)
 
-[Android 配对](private-proxy.md#配对-android-手机)后，检查当前使用的是私人网关，测试应用也在接管范围内。标准订阅的自动直连仅适用于配置模式。两种模式下，排除的应用都会绕过 VPN。
+本页描述使用独立监听器的固定模式。为同一台普通网关配置两个 IP 时，请使用[双栈配置](private-proxy.md#双栈配置)。Android 请按[手机配对流程](private-proxy.md#配对-android-手机)操作，增加入口地址不会开放手机私人模式的应用 UDP。
 
 为一台设备选择一种模式。客户端和服务端从同一提交构建。每套监听器分别生成密钥和签发材料。如果要在自适应组中组合多台网关，请使用[已配对的 H2 路径](private-proxy.md#组合多台网关)。
 

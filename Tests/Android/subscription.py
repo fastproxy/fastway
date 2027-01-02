@@ -100,7 +100,52 @@ def wait_for_notification(device, text):
     raise AssertionError(f"VPN notification did not show {text}")
 
 
-def exercise(device, stack):
+def check_tile_coverage(device, stack):
+    component = f"{PACKAGE}/.VpnTileService"
+    device.tap("设置")
+    device.tap("选择应用")
+    device.tap("仅选中")
+    device.tap("搜索应用名称或包名")
+    device.shell("input text com.android.settings")
+    device.tap(r".+，com\.android\.settings")
+    device.tap("保存")
+    selection = "仅接管 1 个应用"
+    device.find(selection)
+    device.shell(f"cmd statusbar add-tile {component}")
+    stack.callback(device.shell, f"cmd statusbar remove-tile {component}")
+
+    def toggle(active):
+        device.shell("cmd statusbar expand-settings")
+        try:
+            time.sleep(1.5)
+            device.shell(f"cmd statusbar click-tile {component}")
+            deadline = time.monotonic() + 12
+            while time.monotonic() < deadline:
+                if ("tun0:" in device.shell("ip addr show")) == active:
+                    return
+                time.sleep(.2)
+            raise AssertionError("Quick Settings did not toggle the VPN")
+        finally:
+            device.shell("cmd statusbar collapse")
+
+    toggle(True)
+    wait_for_notification(device, "↓ 下载")
+    device.tap("概览")
+    device.find("断开")
+    size = device.shell("wm size").split()[-1]
+    width, height = map(int, size.split("x"))
+    x = width // 2
+    device.shell(f"input swipe {x} {height * 4 // 5} {x} {height // 5} 400")
+    coverage = device.find("系统 VPN .*")
+    if selection not in coverage.get("text", ""):
+        raise AssertionError("Overview still shows the previous VPN app selection")
+    device.tap("设置")
+    toggle(False)
+    device.find(selection)
+    print("Quick Settings started and stopped VPN with the updated app selection", flush=True)
+
+
+def exercise(device, stack, check_tile=False):
     calls = []
     released = threading.Event()
     nodes = []
@@ -186,12 +231,15 @@ def exercise(device, stack):
     device.send(IP, "UDP received", udp=True)
     device.disconnect()
     print("SOCKS5 UDP returned and TUN removed", flush=True)
+    if check_tile:
+        check_tile_coverage(device, stack)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True)
     parser.add_argument("--apk", type=Path, required=True)
+    parser.add_argument("--check-tile", action="store_true", help="Check app coverage after starting from Quick Settings")
     args = parser.parse_args()
     with ExitStack() as cleanup:
-        exercise(Emulator(args.serial, args.apk), cleanup)
+        exercise(Emulator(args.serial, args.apk), cleanup, args.check_tile)

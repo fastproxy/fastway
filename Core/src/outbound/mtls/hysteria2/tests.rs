@@ -9,7 +9,7 @@ use quinn::{
         server::WebPkiClientVerifier,
     },
 };
-use std::{io, net::Ipv4Addr};
+use std::io;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     time::timeout,
@@ -19,16 +19,20 @@ use xray_transport::{SocketHandle, SocketProtector};
 
 #[test]
 fn accepts_only_a_literal_endpoint_without_inline_settings() -> Result<()> {
-    let parse = |server: &str, option: &str| -> Result<SocketAddrV4> {
+    let parse = |server: &str, option: &str| -> Result<Endpoints> {
         Client::endpoint(&serde_yaml::from_str(&format!(
             "name: Private\ntype: fastway-mtls\nnetwork: hysteria2\nserver: '{server}'\nport: 443\n{option}"
         ))?)
     };
     assert_eq!(
-        parse("127.0.0.1", "")?,
-        "127.0.0.1:443".parse::<SocketAddrV4>()?
+        parse("127.0.0.1", "")?.primary,
+        "127.0.0.1:443".parse::<SocketAddr>()?
     );
-    for invalid in ["localhost", "::1", "127.0.0.1."] {
+    assert_eq!(
+        parse("::1", "")?.primary,
+        "[::1]:443".parse::<SocketAddr>()?
+    );
+    for invalid in ["localhost", "[::1]", "127.0.0.1."] {
         assert!(parse(invalid, "").is_err());
     }
     for option in [
@@ -89,7 +93,10 @@ fn peer(ip: &str, require_client: bool) -> Result<(Endpoint, Client)> {
         quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(server)?));
     config.transport_config(Arc::new(transport));
     let endpoint = Endpoint::server(config, "127.0.0.1:0".parse()?)?;
-    let remote = SocketAddrV4::new(Ipv4Addr::LOCALHOST, endpoint.local_addr()?.port());
+    let remote = Endpoints {
+        primary: endpoint.local_addr()?,
+        alternate: None,
+    };
     Ok((endpoint, Client::new(remote, identity.quic_config()?)))
 }
 

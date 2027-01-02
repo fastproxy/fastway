@@ -1,8 +1,6 @@
-import AppKit
 import Foundation
 import Testing
 @testable import FastwayCore
-@testable import Fastway
 
 /// Local, synthetic inputs. No TUN or system settings are enabled.
 @Suite(.serialized)
@@ -23,14 +21,6 @@ struct ProfileTests {
         rules:
           - MATCH,DIRECT
         """.utf8)
-    }
-
-    private func wait(_ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(6)
-        while !condition() && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(30))
-        }
-        try #require(condition())
     }
 
     @Test
@@ -92,8 +82,7 @@ struct ProfileTests {
         do {
             try other.recover()
         } catch FastwayError.anotherInstance {}
-        let passiveModel = AppModel(session: other)
-        try passiveModel.finishForQuit()
+        try other.stop()
         #expect(first.isRunning)
         #expect(try Data(contentsOf: journal) == Data("placeholder".utf8))
     }
@@ -111,106 +100,6 @@ struct ProfileTests {
         }
         let kept = try Data(contentsOf: store.profileURL) == original
         #expect(kept, "the failed import changed profile.yaml")
-    }
-
-    @Test
-    func clearingASubscriptionShouldNotReportFalseSuccess() async throws {
-        _ = NSApplication.shared
-        let dir = try temporary()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let session = EngineSession(store: ProfileStore(directory: dir), managesSystemProxy: false)
-        let model = AppModel(session: session)
-        defer { try? model.finishForQuit() }
-        let url = "https://example.invalid/mock"
-        try await session.setSubscription(address: url, minutes: 15)
-        model.startObserving()
-        try await wait { !model.subscriptionSettings.isEmpty }
-        let page = SettingsPage(model: model)
-        model.onChange = { page.update() }
-        defer { model.onChange = nil }
-        func descendants(_ view: NSView) -> [NSView] {
-            [view] + view.subviews.flatMap { descendants($0) }
-        }
-        page.focusSubscription()
-        let controls = descendants(page.view)
-        let address = try #require(controls.compactMap { $0 as? NSTextField }.first { $0.accessibilityLabel() == "订阅地址" })
-        let save = try #require(controls.compactMap { $0 as? NSButton }.first { $0.title == "保存" })
-        try #require(address.stringValue == url)
-        address.stringValue = ""
-        page.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: address))
-        if !save.isEnabled { return }
-        save.performClick(nil)
-        try await wait { !model.profileBusy }
-        let stored = try await session.subscriptionSettings().first?.address
-        let falseSuccess = model.message?.hasPrefix("订阅已保存") == true && stored == url && address.stringValue.isEmpty
-        #expect(!falseSuccess, "field was empty, stored address unchanged, save enabled \(save.isEnabled), message \(model.message ?? "-")")
-    }
-
-    @Test
-    func subscriptionEditorCancelsDraftAndSelectsNewSourceWithoutRevealingAddresses() async throws {
-        _ = NSApplication.shared
-        let dir = try temporary()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let session = EngineSession(store: ProfileStore(directory: dir), managesSystemProxy: false)
-        let model = AppModel(session: session)
-        let original = "http://127.0.0.1:1/first"
-        let second = "http://127.0.0.1:1/second"
-        try await session.addSubscription(address: original, minutes: 15)
-        model.startObserving()
-        try await wait { model.subscriptionSettings.count == 1 }
-        let page = SettingsPage(model: model)
-        model.onChange = { page.update() }
-        defer {
-            model.onChange = nil
-            try? model.finishForQuit()
-        }
-        func visible(_ view: NSView) -> [NSView] {
-            view.isHidden ? [] : [view] + view.subviews.flatMap { visible($0) }
-        }
-        func button(_ title: String) throws -> NSButton {
-            try #require(visible(page.view).compactMap { $0 as? NSButton }.first { $0.title == title })
-        }
-        func fields() -> [NSTextField] { visible(page.view).compactMap { $0 as? NSTextField } }
-        func enter(_ value: String) throws {
-            let address = try #require(fields().first { $0.accessibilityLabel() == "订阅地址" })
-            address.stringValue = value
-            page.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: address))
-        }
-        #expect(!fields().contains { $0.stringValue == original })
-        try button("新增订阅").performClick(nil)
-        #expect(fields().contains { $0.stringValue.contains("AUTO") })
-        try enter(second)
-        try button("取消").performClick(nil)
-        #expect(model.subscriptionSettings.map(\.address) == [original])
-        #expect(!fields().contains { $0.stringValue == original || $0.stringValue == second })
-        try button("新增订阅").performClick(nil)
-        try enter(original)
-        try button("添加").performClick(nil)
-        #expect(fields().contains { $0.stringValue == "该订阅地址已存在。" })
-        try enter(second)
-        try button("添加").performClick(nil)
-        let deadline = ContinuousClock.now + .seconds(6)
-        while model.profileBusy && ContinuousClock.now < deadline {
-            page.update()
-            try await Task.sleep(for: .milliseconds(1))
-        }
-        try #require(!model.profileBusy)
-        #expect(model.subscriptionSettings.map(\.address) == [original, second])
-        let picker = try #require(visible(page.view).compactMap { $0 as? NSPopUpButton }.first)
-        #expect(picker.titleOfSelectedItem == model.subscriptionSettings.last?.name)
-        #expect(!fields().contains { $0.stringValue == original || $0.stringValue == second })
-        #expect(try button("移除订阅…").isEnabled)
-        #expect(try button("立即刷新").isEnabled)
-        let policy = try #require(visible(page.view).compactMap { $0 as? NSSegmentedControl }
-            .first { $0.accessibilityLabel() == "选路策略" })
-        #expect(policy.selectedSegment == 0)
-        policy.selectedSegment = 1
-        #expect(policy.sendAction(policy.action, to: policy.target))
-        try await wait { !model.profileBusy }
-        #expect(policy.selectedSegment == 1)
-        #expect(model.subscriptionSettings.map(\.autoPolicy) == [.adaptive, .adaptive])
-        #expect(model.subscriptionSettings.map(\.address) == [original, second])
-        #expect(!fields().contains { $0.stringValue == original || $0.stringValue == second })
     }
 
     @Test

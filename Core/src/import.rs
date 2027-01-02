@@ -1,24 +1,14 @@
-use std::{fs::File, io::Read, path::Path};
+use std::path::Path;
 
 use anyhow::{Result, bail, ensure};
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
-    config::{CompiledProfile, MAX_PROFILE, parse_yaml},
+    config::{CompiledProfile, MAX_PROFILE, parse_yaml, read_regular_profile},
     outbound::Connector,
     state::State,
 };
-
-fn read(path: &Path) -> Result<Vec<u8>> {
-    let file = File::open(path)?;
-    ensure!(file.metadata()?.is_file(), "expected a regular file");
-    let mut bytes = Vec::new();
-    file.take((MAX_PROFILE + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    ensure!(bytes.len() <= MAX_PROFILE, "profile too large");
-    Ok(bytes)
-}
 
 pub(crate) fn document(data: &[u8]) -> Result<Value> {
     let mapping = parse_yaml::<serde_yaml::Mapping>(data)?;
@@ -35,7 +25,7 @@ fn allows_script(profile: &Value) -> bool {
 }
 
 pub fn export(path: &Path) -> Result<()> {
-    let profile = read(path)
+    let profile = read_regular_profile(path)
         .and_then(|data| document(&data))
         .map_err(|_| anyhow::anyhow!("invalid YAML or JSON profile"))?;
     ensure!(
@@ -163,6 +153,7 @@ pub(crate) fn explain(error: &anyhow::Error) -> String {
             "profile has no nodes or providers" | "no compatible nodes could be loaded" => {
                 "缺少可用节点。请检查 proxies、proxy-providers 以及节点协议和参数。"
             }
+            "configuration is too large" => "配置文件超过 20 MiB，请缩小后再导入。",
             "invalid Fastway mTLS endpoint or identity" => "私人节点地址或本机设备身份无效。",
             "too many rule providers" => "规则集来源超过 64 个，请合并列表。",
             "invalid rule provider"
@@ -190,10 +181,10 @@ async fn inspect(
     assets: &Path,
     original: Option<&Path>,
 ) -> Result<()> {
-    let bytes = read(file)?;
+    let bytes = read_regular_profile(file)?;
     let raw = document(&bytes)?;
     if let Some(path) = original {
-        let old = read(path).and_then(|data| document(&data))?;
+        let old = read_regular_profile(path).and_then(|data| document(&data))?;
         if !check_script(&old, &raw) {
             report.error = Some("脚本仅可调整分流规则和策略组。请保留节点、数据源、探测地址、运行模式和私人身份设置。".into());
             bail!("disallowed script changes");
@@ -254,8 +245,8 @@ pub(crate) fn describe(
     if detailed || privacy || profile.uses_adaptive() {
         let direct = profile
             .rules
-            .iter()
-            .filter(|rule| rule.target == "DIRECT")
+            .targets()
+            .filter(|target| *target == "DIRECT")
             .count();
         let groups = profile
             .groups

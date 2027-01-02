@@ -1,5 +1,4 @@
 use std::{
-    net::SocketAddrV4,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -16,8 +15,8 @@ use tokio::{
 use xray_transport::{DnsResolver, TransportDialer};
 
 use super::{
-    BoxStream, Client, Destination, Failure, Transport, encrypted, extended_http, hysteria2,
-    legacy, multi_quic, multi_tcp, quic_config, validate_target, wireguard,
+    BoxStream, Client, Destination, Endpoints, Failure, Transport, encrypted, extended_http,
+    hysteria2, legacy, multi_quic, multi_tcp, quic_config, validate_target, wireguard,
 };
 use crate::{
     config::{Node, Profile},
@@ -77,6 +76,7 @@ impl Peer {
             kind: "fastway-mtls".into(),
             network: Some(kind.id().into()),
             server: node.server.clone(),
+            x_fastway_alternate_ip: node.x_fastway_alternate_ip,
             port: node.port,
             x_fastway_transport_port: Some(port),
             udp: node.udp,
@@ -89,10 +89,10 @@ impl Peer {
     fn load(kind: Transport, node: &Node, port: u16) -> Result<Self> {
         let client = match kind.listener() {
             Listener::Primary if kind == Transport::Hy2 => {
-                let ip = node.server.parse()?;
+                let endpoints = Endpoints::new(node, port)?;
                 Backend::Hy2(hysteria2::Client::new(
-                    SocketAddrV4::new(ip, port),
-                    quic_config(node, ip)?,
+                    endpoints,
+                    quic_config(node, endpoints.primary.ip())?,
                 ))
             }
             Listener::Primary | Listener::Tcp => Backend::Tcp(Client::build(
@@ -103,11 +103,11 @@ impl Peer {
             )?),
             Listener::WireGuard => Backend::WireGuard(wireguard::Client::new(node, port)?),
             Listener::Quic => {
-                let ip = node.server.parse()?;
+                let endpoints = Endpoints::new(node, port)?;
                 Backend::Quic(multi_quic::Client::new(
                     kind,
-                    SocketAddrV4::new(ip, port),
-                    quic_config(node, ip)?,
+                    endpoints,
+                    quic_config(node, endpoints.primary.ip())?,
                 )?)
             }
         };
@@ -197,7 +197,7 @@ impl Peer {
         if self.kind != Transport::WireGuard {
             validate_target(target)?;
         }
-        if self.kind == Transport::Socks4 && target.ip.is_none() {
+        if self.kind == Transport::Socks4 && !target.ip.is_some_and(|ip| ip.is_ipv4()) {
             return Err(Failure::Unavailable);
         }
         self.open_stream(target, dialer, resolver, waited).await

@@ -1,5 +1,5 @@
 use std::{
-    net::{SocketAddrV4, UdpSocket},
+    net::SocketAddr,
     sync::{
         Arc, Weak,
         atomic::{AtomicBool, Ordering},
@@ -18,9 +18,11 @@ use tokio::{
     sync::{Mutex, Semaphore},
     time::{Instant, timeout_at},
 };
-use xray_transport::{TransportDialer, protect_std_udp_socket};
+use xray_transport::TransportDialer;
 
-use super::{BoxStream, Destination, Failure, Identity, hysteria2::ClientAuth, pacing::Pacing};
+use super::{
+    BoxStream, Destination, Endpoints, Failure, Identity, hysteria2::ClientAuth, pacing::Pacing,
+};
 use crate::{
     outbound::{Node, SessionStream, h2_connect::ConnectRequest, h3_connect, quic, tuic},
     private_transport::{Listener, Transport},
@@ -40,7 +42,7 @@ const H3_IDLE: Duration = Duration::from_secs(75);
 
 pub(super) struct Client {
     kind: Transport,
-    remote: SocketAddrV4,
+    endpoints: Endpoints,
     tls: ClientConfig,
     sessions: super::datagram::Sessions<Pool>,
     pacing: Pacing,
@@ -90,14 +92,14 @@ enum Protocol {
 impl Client {
     pub(super) fn new(
         kind: Transport,
-        remote: SocketAddrV4,
+        endpoints: Endpoints,
         mut tls: ClientConfig,
     ) -> Result<Self> {
         ensure!(kind.listener() == Listener::Quic, "expected private QUIC");
         tls.alpn_protocols = vec![kind.alpn().to_vec()];
         Ok(Self {
             kind,
-            remote,
+            endpoints,
             tls,
             sessions: Default::default(),
             pacing: Pacing::default(),
@@ -105,17 +107,22 @@ impl Client {
         })
     }
 
-    pub(super) fn masque(remote: SocketAddrV4, identity: Identity) -> Result<Self> {
+    pub(super) fn masque(endpoints: Endpoints, identity: Identity) -> Result<Self> {
         Ok(Self {
             native_udp: Some(Box::new(Pool {
                 carrier: Carrier::NativeUdp,
                 ..Pool::default()
             })),
-            ..Self::new(Transport::H3, remote, identity.quic_config()?)?
+            ..Self::new(Transport::H3, endpoints, identity.quic_config()?)?
         })
     }
 
-    async fn authenticate(&self, dialer: &TransportDialer, carrier: Carrier) -> Result<Parent> {
+    async fn handshake(
+        &self,
+        dialer: &TransportDialer,
+        carrier: Carrier,
+        remote: SocketAddr,
+    ) -> Result<Connection> {
         let client_auth = Arc::new(ClientAuth {
             identity: self.tls.client_auth_cert_resolver.clone(),
             selected: AtomicBool::new(false),
@@ -151,11 +158,10 @@ impl Client {
         }
         let mut config = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
         config.transport_config(Arc::new(transport));
-        let socket = UdpSocket::bind("0.0.0.0:0")?;
-        protect_std_udp_socket(&socket, dialer.socket_protector())?;
+        let socket = super::endpoints::udp_socket(remote, dialer)?;
         let endpoint = Endpoint::new(Default::default(), None, socket, Arc::new(TokioRuntime))?;
         let connection = endpoint
-            .connect_with(config, self.remote.into(), &self.remote.ip().to_string())?
+            .connect_with(config, remote, &remote.ip().to_string())?
             .await?;
         ensure!(
             client_auth.selected.load(Ordering::Acquire)
@@ -165,6 +171,17 @@ impl Client {
                     .is_some_and(|h| h.protocol.as_deref() == Some(self.kind.alpn())),
             "private QUIC negotiation failed"
         );
+        Ok(connection)
+    }
+
+    async fn authenticate(&self, dialer: &TransportDialer, carrier: Carrier) -> Result<Parent> {
+        let connection = self
+            .endpoints
+            .authenticate(
+                |remote| self.handshake(dialer, carrier, remote),
+                super::endpoints::quic_unreachable,
+            )
+            .await?;
         let protocol = match self.kind {
             Transport::H3 if matches!(carrier, Carrier::NativeUdp) => {
                 Protocol::ConnectUdp(connect_udp::Session::new(connection.clone()).await?)

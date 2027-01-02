@@ -94,6 +94,21 @@ class UdpProxy(unittest.TestCase):
         finally:
             sock.settimeout(saved)
 
+    def test_first_matching_suffix_for_a_literal_address_and_revocation(self):
+        padding = [f"DOMAIN,other{i}.test,REJECT" for i in range(256)]
+        rules = padding + ["DOMAIN-SUFFIX,0.1,DIRECT", "DOMAIN,127.0.0.1,REJECT", "MATCH,REJECT"]
+        self.start(rules)
+        self.exchange(b"earlier suffix")
+        code, data = self.engine.api("/connections")
+        self.assertEqual(code, 200)
+        flow, = json.loads(data)["connections"]
+        self.assertEqual((flow["rule"], flow["rulePayload"]), ("DOMAIN-SUFFIX", "0.1"))
+        revoked = ["NETWORK,udp,REJECT"] + rules
+        self.assertEqual(self.engine.reload(dict(self.profile, rules=revoked)), 204)
+        self.await_no_flows()
+        self.client.sendto(frame(self.origin.getsockname(), b"blocked"), self.relay)
+        self.assert_quiet(self.origin)
+
     def test_multiple_targets_reply_boundaries_and_stats(self):
         self.start(["NETWORK,udp,DIRECT", "MATCH,REJECT"])
         first = self.exchange(b"alpha")

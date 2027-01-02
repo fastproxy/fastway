@@ -1,6 +1,7 @@
 mod datagram;
 pub(super) mod dedicated;
 mod encrypted;
+mod endpoints;
 mod extended_http;
 mod hysteria2;
 mod legacy;
@@ -17,7 +18,7 @@ pub(crate) mod paired;
 use std::{
     fs::{self, File},
     io::ErrorKind,
-    net::Ipv4Addr,
+    net::IpAddr,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::Arc,
@@ -25,6 +26,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use endpoints::Endpoints;
 use rustls::{
     ClientConfig, RootCertStore,
     crypto::ring,
@@ -86,8 +88,7 @@ impl Kind {
 }
 
 pub(crate) struct Client {
-    address: Destination,
-    server_name: ServerName<'static>,
+    endpoints: Endpoints,
     tls: Arc<ClientConfig>,
     pinned: Option<Transport>,
     #[cfg(feature = "mobile")]
@@ -147,15 +148,19 @@ impl Identity {
     }
 }
 
-fn quic_config(node: &Node, ip: Ipv4Addr) -> Result<quinn::rustls::ClientConfig> {
+fn quic_config(node: &Node, ip: IpAddr) -> Result<quinn::rustls::ClientConfig> {
     #[cfg(feature = "mobile")]
     if let Some(paired) = &node.paired_tls {
-        return Ok(paired.endpoint(ip, node.port)?.quic.as_ref().clone());
+        return Ok(paired
+            .endpoint(ip, node.port, node.x_fastway_alternate_ip)?
+            .quic
+            .as_ref()
+            .clone());
     }
     load_identity(ip, node.port)?.quic_config()
 }
 
-fn load_identity(ip: Ipv4Addr, port: u16) -> Result<Identity> {
+fn load_identity(ip: IpAddr, port: u16) -> Result<Identity> {
     let home = PathBuf::from(std::env::var_os("HOME").context("missing home directory")?);
     let dir = identity_dir(&home, ip, port)?;
     Ok(Identity {
@@ -167,8 +172,19 @@ fn load_identity(ip: Ipv4Addr, port: u16) -> Result<Identity> {
     })
 }
 
+fn authority(target: &Destination) -> String {
+    match target.ip {
+        Some(ip) => std::net::SocketAddr::new(ip, target.port).to_string(),
+        None => format!("{}:{}", target.host, target.port),
+    }
+}
+
 fn validate_target(target: &Destination) -> Result<(), Failure> {
-    if !matches!(target.port, 80 | 443) || target.ip.is_some_and(|ip| ip.is_ipv6()) {
+    if !matches!(target.port, 80 | 443)
+        || target
+            .ip
+            .is_some_and(|ip| ip.is_ipv6() && !crate::private_udp::public_ip(ip))
+    {
         return Err(Failure::Unavailable);
     }
     Ok(())
@@ -185,8 +201,8 @@ impl Client {
     }
 
     fn build(node: &Node, port: u16, multiplex: bool, pinned: Option<Transport>) -> Result<Self> {
-        let ip: Ipv4Addr = node.server.parse()?;
-        let address = Destination::new(&node.server, port)?;
+        let endpoints = Endpoints::new(node, port)?;
+        let ip = endpoints.primary.ip();
         ensure!(
             node.password.is_none()
                 && node.uuid.is_none()
@@ -196,7 +212,11 @@ impl Client {
         );
         #[cfg(feature = "mobile")]
         let mut config = if let Some(paired) = &node.paired_tls {
-            paired.endpoint(ip, node.port)?.tcp.as_ref().clone()
+            paired
+                .endpoint(ip, node.port, node.x_fastway_alternate_ip)?
+                .tcp
+                .as_ref()
+                .clone()
         } else {
             load_identity(ip, node.port)?.tcp_config()?
         };
@@ -213,8 +233,7 @@ impl Client {
         Ok(Self {
             pool: multiplex.then(Box::default),
             pacing: Default::default(),
-            address,
-            server_name: ServerName::IpAddress(ip.into()),
+            endpoints,
             tls: Arc::new(config),
             pinned,
             #[cfg(feature = "mobile")]
@@ -282,45 +301,13 @@ impl Client {
         } else {
             Kind::Deadline
         };
-        let result = async {
-            let socket = timeout_at(end, dial_direct(&self.address, dialer, resolver))
-                .await
-                .map_err(|_| Failure::Tcp(elapsed))?
-                .map_err(|error| {
-                    Failure::Tcp(match error.downcast_ref::<TransportError>() {
-                        Some(TransportError::Tcp(e)) => Kind::transport(e.kind()),
-                        _ => Kind::Rejected,
-                    })
-                })?;
-            let mut config = self.tls.as_ref().clone();
-            let auth = Arc::new(peers::ClientAuth::new(
-                config.client_auth_cert_resolver.clone(),
-            ));
-            config.client_auth_cert_resolver = auth.clone();
-            let tls =
-                TlsConnector::from(Arc::new(config)).connect(self.server_name.clone(), socket);
-            let client = timeout_at(end, tls)
-                .await
-                .map_err(|_| Failure::Tls(elapsed))?
-                .map_err(|e| Failure::Tls(Kind::transport(e.kind())))?;
-            if !auth.selected()
-                || self
-                    .pinned
-                    .is_some_and(|kind| client.get_ref().1.alpn_protocol() != Some(kind.alpn()))
-            {
-                return Err(Failure::Tls(Kind::Rejected));
-            }
-            #[cfg(feature = "mobile")]
-            if let Some(checked) = &self.peer_checked {
-                let tls = client.get_ref().1;
-                let leaf = tls.peer_certificates().and_then(|c| c.first());
-                if tls.alpn_protocol().is_none() || !leaf.is_some_and(|cert| checked(cert)) {
-                    return Err(Failure::Tls(Kind::Rejected));
-                }
-            }
-            Ok(client)
-        }
-        .await;
+        let result = self
+            .endpoints
+            .authenticate(
+                |remote| self.handshake(remote, dialer, resolver, end, elapsed),
+                |error| error.unreachable(),
+            )
+            .await;
         let unreachable = matches!(
             result,
             Err(Failure::Tcp(Kind::Unreachable | Kind::Deadline)
@@ -328,6 +315,59 @@ impl Client {
         );
         self.pacing.finish(&network, unreachable);
         result
+    }
+
+    async fn handshake(
+        &self,
+        remote: std::net::SocketAddr,
+        dialer: &TransportDialer,
+        resolver: &dyn DnsResolver,
+        end: Instant,
+        elapsed: Kind,
+    ) -> Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>, Failure> {
+        let address =
+            Destination::from_ip(remote.ip(), remote.port()).map_err(|_| Failure::Unavailable)?;
+        let socket = timeout_at(end, dial_direct(&address, dialer, resolver))
+            .await
+            .map_err(|_| Failure::Tcp(elapsed))?
+            .map_err(|error| {
+                Failure::Tcp(match error.downcast_ref::<TransportError>() {
+                    Some(TransportError::Tcp(e))
+                        if self.endpoints.alternate.is_some() && endpoints::unreachable(e) =>
+                    {
+                        Kind::Unreachable
+                    }
+                    Some(TransportError::Tcp(e)) => Kind::transport(e.kind()),
+                    _ => Kind::Rejected,
+                })
+            })?;
+        let mut config = self.tls.as_ref().clone();
+        let auth = Arc::new(peers::ClientAuth::new(
+            config.client_auth_cert_resolver.clone(),
+        ));
+        config.client_auth_cert_resolver = auth.clone();
+        let tls = TlsConnector::from(Arc::new(config))
+            .connect(ServerName::IpAddress(remote.ip().into()), socket);
+        let client = timeout_at(end, tls)
+            .await
+            .map_err(|_| Failure::Tls(elapsed))?
+            .map_err(|e| Failure::Tls(Kind::transport(e.kind())))?;
+        if !auth.selected()
+            || self
+                .pinned
+                .is_some_and(|kind| client.get_ref().1.alpn_protocol() != Some(kind.alpn()))
+        {
+            return Err(Failure::Tls(Kind::Rejected));
+        }
+        #[cfg(feature = "mobile")]
+        if let Some(checked) = &self.peer_checked {
+            let tls = client.get_ref().1;
+            let leaf = tls.peer_certificates().and_then(|c| c.first());
+            if tls.alpn_protocol().is_none() || !leaf.is_some_and(|cert| checked(cert)) {
+                return Err(Failure::Tls(Kind::Rejected));
+            }
+        }
+        Ok(client)
     }
 }
 
@@ -342,7 +382,7 @@ async fn http1(
     }
 }
 
-fn identity_dir(home: &Path, ip: Ipv4Addr, port: u16) -> Result<PathBuf> {
+fn identity_dir(home: &Path, ip: IpAddr, port: u16) -> Result<PathBuf> {
     ensure!(home.is_absolute(), "invalid home directory");
     let mut dir = home.to_owned();
     let endpoint = format!("{ip}-{port}");
@@ -387,7 +427,7 @@ async fn establish<S: AsyncRead + AsyncWrite + Unpin>(
     target: &Destination,
 ) -> Result<BufReader<S>> {
     let mut stream = BufReader::new(socket);
-    let authority = format!("{}:{}", target.host, target.port);
+    let authority = authority(target);
     let request = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n");
     stream.write_all(request.as_bytes()).await?;
     stream.flush().await?;
@@ -417,7 +457,10 @@ async fn establish<S: AsyncRead + AsyncWrite + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+    use std::{
+        net::Ipv4Addr,
+        os::unix::fs::{DirBuilderExt, PermissionsExt, symlink},
+    };
     use tokio::io::duplex;
 
     impl super::super::Connector {
@@ -429,8 +472,10 @@ mod tests {
             Ok(Self::FastwayMtls(Client {
                 pool: None,
                 pacing: Default::default(),
-                address: Destination::new("127.0.0.1", port)?,
-                server_name: ServerName::IpAddress(Ipv4Addr::LOCALHOST.into()),
+                endpoints: Endpoints {
+                    primary: (Ipv4Addr::LOCALHOST, port).into(),
+                    alternate: None,
+                },
                 tls: Arc::new(config),
                 pinned: None,
                 #[cfg(feature = "mobile")]
@@ -491,8 +536,14 @@ mod tests {
             .recursive(true)
             .mode(0o700)
             .create(&dir)?;
-        assert_eq!(identity_dir(&home, Ipv4Addr::LOCALHOST, 443)?, dir);
-        assert!(identity_dir(&home, Ipv4Addr::LOCALHOST, 80).is_err());
+        assert_eq!(identity_dir(&home, Ipv4Addr::LOCALHOST.into(), 443)?, dir);
+        assert!(identity_dir(&home, Ipv4Addr::LOCALHOST.into(), 80).is_err());
+        let v6 = dir.with_file_name("2606:4700:4700::1111-443");
+        fs::DirBuilder::new().mode(0o700).create(&v6)?;
+        assert_eq!(
+            identity_dir(&home, "2606:4700:4700:0:0:0:0:1111".parse()?, 443)?,
+            v6
+        );
         let key = dir.join("client.key");
         fs::write(&key, b"fixture")?;
         for mode in [0o600, 0o400, 0o644, 0o640, 0o700] {
@@ -510,10 +561,10 @@ mod tests {
         symlink("other", &key)?;
         assert!(credential(&dir, "client.key").is_err());
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o750))?;
-        assert!(identity_dir(&home, Ipv4Addr::LOCALHOST, 443).is_err());
+        assert!(identity_dir(&home, Ipv4Addr::LOCALHOST.into(), 443).is_err());
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
         symlink("127.0.0.1-443", dir.with_file_name("127.0.0.1-80"))?;
-        assert!(identity_dir(&home, Ipv4Addr::LOCALHOST, 80).is_err());
+        assert!(identity_dir(&home, Ipv4Addr::LOCALHOST.into(), 80).is_err());
         fs::remove_dir_all(&home)?;
         Ok(())
     }

@@ -2,7 +2,7 @@
 
 [简体中文](privacy.md) · [Client guide](../docs/guide.md) · [Measurements](../docs/benchmarks.md#paired-privacy-modes)
 
-For [Android pairing](private-proxy.en.md#pair-an-android-phone), confirm the phone is using its private gateway and that the test app is included. The standard subscription’s automatic direct routes apply only in profile mode. Excluded apps remain outside the VPN in either mode.
+This guide uses dedicated listeners. For two IPs on a single standard gateway, follow [dual-stack setup](private-proxy.en.md#dual-stack). On Android use the [phone pairing procedure](private-proxy.en.md#pair-an-android-phone). A second entry address does not enable application UDP on the phone.
 
 Choose one mode for one paired device. Build the client and server from the same revision. Generate fresh keys and issuers for each additional listener. For several gateways in an adaptive group, use [paired H2 paths](private-proxy.en.md#combine-paired-gateways) instead.
 

@@ -27,7 +27,7 @@ public final class EngineSession {
     private let managesSystemProxy: Bool
     private var process: Process?
     private var input: Pipe?
-    package private(set) var companyVPN: CompanyVPNControl?
+    public private(set) var companyVPN: CompanyVPNControl?
     private var client: EngineClient?
     private var instanceLock: ProfileStore.LockedProfile?
     private var remembered: [String: SavedSelection]
@@ -416,21 +416,21 @@ public final class EngineSession {
         }
     }
 
-    package var canConnectCompanyVPN: Bool {
+    public var canConnectCompanyVPN: Bool {
         guard let companyVPN, !companyVPN.status.active, isRunning, proxyPort != nil,
               !stopping, !recoveryFailed, !switchingTunnel, pendingTunnel == nil else { return false }
         if let tunnel { return confirmedEgress == tunnel.network && tunnel.issue == nil }
         return confirmedEgress == nil && ownsSystemProxy
     }
 
-    package func connectCompanyVPN(keyPassword: String, password: String) throws {
+    public func connectCompanyVPN(keyPassword: String, password: String) throws {
         guard let companyVPN, canConnectCompanyVPN else {
-            throw FastwayError.companyVPN("请先确认 Fastway 的 TUN 代理或系统代理已正常连接。")
+            throw FastwayError.companyVPN(.unavailable)
         }
         try companyVPN.connect(keyPassword: keyPassword, password: password)
     }
 
-    package func disconnectCompanyVPN() throws {
+    public func disconnectCompanyVPN() throws {
         guard isRunning, !stopping else { return }
         try companyVPN?.disconnect()
     }

@@ -2,14 +2,19 @@ use super::{Engine, Operation, Reply, Session};
 use crate::{config::CompiledProfile, outbound::PairedTls, state::State};
 use anyhow::Result;
 use serde_json::json;
-use std::{net::SocketAddrV4, path::Path, sync::Arc};
+use std::{
+    net::{IpAddr, SocketAddr},
+    path::Path,
+    sync::Arc,
+};
 
 pub type PeerChecked = Arc<dyn Fn(&[u8]) -> bool + Send + Sync>;
 
 /// Supplied only by the local pairing flow after validating the device
 /// certificate and CA. Certificates and the PKCS#8 key are DER encoded.
 pub struct Pairing {
-    pub address: SocketAddrV4,
+    pub address: SocketAddr,
+    pub alternate_ip: Option<IpAddr>,
     pub multi: Option<u16>,
     pub quic: Option<u16>,
     pub hy2: Option<u16>,
@@ -25,7 +30,8 @@ impl Engine {
         let profile = json!({
             "proxies": [{
                 "name": "Gateway", "type": "fastway-mtls", "network": "h2",
-                "server": pairing.address.ip(), "port": pairing.address.port(), "udp": false
+                "server": pairing.address.ip(), "port": pairing.address.port(), "udp": false,
+                "x-fastway-alternate-ip": pairing.alternate_ip
             }],
             "proxy-groups": [{"name": "Private", "type": "select", "proxies": ["Gateway"]}],
             "rules": ["MATCH,Private"],

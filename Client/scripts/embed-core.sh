@@ -1,12 +1,13 @@
 #!/bin/bash
 set -euo pipefail
+unset CDPATH
 
 repository="$(cd "$SRCROOT/.." && pwd)"
 destination="$TARGET_BUILD_DIR/$EXECUTABLE_FOLDER_PATH"
 
 embed() {
     local crate="$1" binary="$2"
-    local product="$repository/$crate/target/release/$binary"
+    local product="$SRCROOT/.build/engine/release/$binary"
     if [ ! -x "$product" ]; then
         echo "error: $binary is missing. Run Client/scripts/build-core.sh first." >&2
         exit 1

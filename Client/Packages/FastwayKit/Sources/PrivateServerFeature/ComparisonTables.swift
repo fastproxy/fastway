@@ -3,7 +3,7 @@ import Domain
 import Foundation
 import SwiftUI
 
-private nonisolated struct ComparisonRow: Identifiable {
+nonisolated struct ComparisonRow: Identifiable {
     let item: PrivateProtocol
     let isSelected: Bool
 
@@ -23,7 +23,8 @@ private nonisolated struct ComparisonRow: Identifiable {
 
     private var connections: String {
         guard item.attempts > 0 else { return tr("No connections") }
-        let counts = tr("Successful connections: \(item.successes)/\(item.attempts)")
+        let reuse = item.successes > 0 ? percent(Double(item.reused) / Double(item.successes)) : "—"
+        let counts = tr("Successful connections: \(item.successes)/\(item.attempts)") + " · " + tr("Reuse") + " " + reuse
         guard let failure = item.lastFailure else { return counts }
         return counts + "\n" + tr("Last failure: \(failure.title)")
     }
@@ -33,7 +34,7 @@ struct ComparisonTable: View {
     let status: PrivateServerStatus
     @Binding var selection: Set<PrivateProtocol.ID>
     let showHistory: (PrivateProtocol.ID) -> Void
-    @State private var order: [KeyPathComparator<ComparisonRow>] = []
+    @Binding var order: [KeyPathComparator<ComparisonRow>]
     @State private var width: CGFloat = 0
 
     var body: some View {
@@ -50,7 +51,7 @@ struct ComparisonTable: View {
                     HStack(spacing: 6) {
                         Text(row.item.name)
                             .fontWeight(.medium)
-                            .foregroundStyle(Theme.Text.primary)
+                            .foregroundColor(Theme.Text.primary)
                             .help(row.item.name + "\n" + row.activity)
                             .accessibilityValue(row.activity)
                         if row.isSelected { CellSymbol("checkmark").accessibilityLabel(tr("Used for new connections")) }
@@ -95,15 +96,19 @@ struct HistoryTable: View {
                 EmptyState(symbol: "clock", title: tr("No Test Results"))
             } else {
                 DataList(samples, columns: columns(isWide: isWide)) { sample in
-                    Text(sample.date.formatted(.dateTime.month().day().hour().minute().second()))
-                        .monospacedDigit()
-                        .foregroundStyle(Theme.Text.primary)
+                    Text(tested(sample.date))
+                        .font(.body.monospacedDigit())
+                        .foregroundColor(Theme.Text.primary)
                         .lineLimit(1)
                     MeasurementCells(sample: sample, peak: peak, isHighlighted: sample.id == samples.first?.id, isWide: isWide)
                 }
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+
+    private func tested(_ date: Date) -> String {
+        date.formatted(.dateTime.month().day().hour().minute().second())
     }
 
     private func columns(isWide: Bool) -> [DataColumn<PrivateMeasurement>] {

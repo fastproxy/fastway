@@ -57,7 +57,12 @@ impl Setup {
         tls.read_exact(&mut reply).await?;
         ensure!(reply == wire::READY, "device not admitted");
         let keys = wire::Keys::derive(tls.get_ref().1)?;
-        let outer = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
+        let outer = UdpSocket::bind(if config.peers[0].endpoint.is_ipv6() {
+            "[::]:0"
+        } else {
+            "0.0.0.0:0"
+        })
+        .await?;
         protect_udp_socket(&outer, dialer.socket_protector())?;
         outer.connect(config.peers[0].endpoint).await?;
         let challenge = register(&outer, &keys.registration).await?;

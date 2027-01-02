@@ -1,3 +1,4 @@
+import CompanyVPNFeature
 import Automation
 import DesignSystem
 import Domain
@@ -31,6 +32,9 @@ struct MainWindow: View {
         .frame(minWidth: 980, minHeight: 640)
         .onChange(of: app.session.phase.isOnline) { _, online in
             if !online { app.trafficDisplay.resume() }
+        }
+        .onChange(of: app.session.rulesVersion, initial: true) { _, version in
+            app.rulesDisplay.discardOldSnapshots(currentVersion: version)
         }
         .importsProfile(isPresented: $app.isImporting, candidate: $app.importCandidate, session: app.session)
         .sheet(item: $app.editor) { SubscriptionSheet(session: app.session, editor: $0) }
@@ -81,7 +85,8 @@ private struct MainDetail: View {
             case .nodes:
                 NodesPage(session: session, display: app.nodesDisplay, group: $app.nodeGroup, isSearching: $app.isSearching)
             case .rules: RulesPage(session: session, display: app.rulesDisplay, isSearching: $app.isSearching)
-            case .privateServer: PrivateServerPage(session: session)
+            case .privateServer: PrivateServerPage(session: session, showNodes: app.showNodes)
+            case .companyVPN: CompanyVPNPage(session: session)
             }
         }
     }

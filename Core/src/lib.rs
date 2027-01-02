@@ -190,25 +190,35 @@ pub fn run_cli() -> std::process::ExitCode {
             return std::process::ExitCode::from(u8::from(result.is_err()));
         }
     }
-    let result = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(anyhow::Error::from)
-        .and_then(|runtime| runtime.block_on(run()));
-    if let Err(error) = result {
+    if let Err(error) = run() {
         eprintln!("{error:#}");
         return std::process::ExitCode::FAILURE;
     }
     std::process::ExitCode::SUCCESS
 }
 
-async fn run() -> Result<()> {
+fn run() -> Result<()> {
     let Some(options) = Options::parse()? else {
         return Ok(());
     };
     if options.profile_json {
         return import::export(&options.config);
     }
+    if options.read_subscriptions {
+        return subscription::settings(&options.config);
+    }
+    if let Some(edit) = options.subscription_edit {
+        return subscription::edit(&options.config, edit, options.provider.as_deref());
+    }
+    let mut runtime = if options.check || options.check_import {
+        tokio::runtime::Builder::new_current_thread()
+    } else {
+        tokio::runtime::Builder::new_multi_thread()
+    };
+    runtime.enable_all().build()?.block_on(run_async(options))
+}
+
+async fn run_async(options: Options) -> Result<()> {
     if options.check_import {
         return import::check(
             &options.config,
@@ -217,14 +227,7 @@ async fn run() -> Result<()> {
         )
         .await;
     }
-    if options.read_subscriptions {
-        return subscription::settings(&options.config);
-    }
-    if let Some(edit) = options.subscription_edit {
-        return subscription::edit(&options.config, edit, options.provider.as_deref());
-    }
-    let profile = state::read_profile(&options.config)
-        .await
+    let profile = config::CompiledProfile::load(&options.config)
         .context("configuration could not be loaded")?;
     let config_path = std::fs::canonicalize(&options.config)?;
     let profile_dir = options.asset_dir.unwrap_or(

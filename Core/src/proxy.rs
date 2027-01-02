@@ -1,6 +1,6 @@
 use std::{
     io::{self, IoSlice},
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, SocketAddr},
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -143,6 +143,20 @@ enum Command {
     Associate(SocketAddr),
 }
 
+enum SocksHost<'a> {
+    Ip(IpAddr),
+    Domain(&'a str),
+}
+
+impl SocksHost<'_> {
+    fn destination(self, port: u16) -> Result<Destination> {
+        match self {
+            Self::Ip(ip) => Destination::from_ip(ip, port),
+            Self::Domain(name) => Destination::new(name, port),
+        }
+    }
+}
+
 async fn socks_handshake(socket: &mut TcpStream) -> Result<Command> {
     let mut greeting = [0; 2];
     socket.read_exact(&mut greeting).await?;
@@ -170,17 +184,17 @@ async fn socks_handshake(socket: &mut TcpStream) -> Result<Command> {
         1 => {
             let mut octets = [0; 4];
             socket.read_exact(&mut octets).await?;
-            Ipv4Addr::from(octets).to_string()
+            SocksHost::Ip(octets.into())
         }
         4 => {
             let mut octets = [0; 16];
             socket.read_exact(&mut octets).await?;
-            Ipv6Addr::from(octets).to_string()
+            SocksHost::Ip(octets.into())
         }
         3 => {
             let length = socket.read_u8().await? as usize;
             socket.read_exact(&mut domain[..length]).await?;
-            std::str::from_utf8(&domain[..length])?.to_owned()
+            SocksHost::Domain(std::str::from_utf8(&domain[..length])?)
         }
         _ => {
             socket.write_all(&[5, 8, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
@@ -189,13 +203,19 @@ async fn socks_handshake(socket: &mut TcpStream) -> Result<Command> {
     };
     let port = socket.read_u16().await?;
     if request[1] == 3 {
-        let Ok(ip) = host.parse() else {
-            socket.write_all(&[5, 8, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
-            anyhow::bail!("SOCKS UDP requires a client IP");
+        let ip = match host {
+            SocksHost::Ip(ip) => ip,
+            SocksHost::Domain(name) => match name.parse() {
+                Ok(ip) => ip,
+                Err(_) => {
+                    socket.write_all(&[5, 8, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+                    anyhow::bail!("SOCKS UDP requires a client IP");
+                }
+            },
         };
         return Ok(Command::Associate(SocketAddr::new(ip, port)));
     }
-    Destination::new(&host, port).map(Command::Connect)
+    host.destination(port).map(Command::Connect)
 }
 
 #[cfg(target_os = "macos")]

@@ -55,10 +55,13 @@ impl server::Handler for Peer {
         let Some(sender) = self.channel.take() else {
             return Ok(());
         };
+        let Ok(port) = u16::try_from(port) else {
+            return Ok(());
+        };
         if host.len() > 253 {
             return Ok(());
         }
-        let authority = format!("{host}:{port}");
+        let authority = super::host_port(host, port);
         let Some(target) = Target::parse(&authority) else {
             return Ok(());
         };

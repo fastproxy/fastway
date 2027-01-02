@@ -11,7 +11,7 @@ extension View {
     }
 }
 
-private struct ProfileImport: ViewModifier {
+struct ProfileImport: ViewModifier {
     let session: SessionStore
     @Binding var isPresented: Bool
     @Binding var candidate: URL?
@@ -33,13 +33,18 @@ private struct ProfileImport: ViewModifier {
             }
     }
 
+    static func scriptOption() -> NSButton {
+        let useScript = NSButton(checkboxWithTitle: tr("Choose a local script for this import"), target: nil, action: nil)
+        useScript.state = .off
+        useScript.sizeToFit()
+        return useScript
+    }
+
     private func chooseConfiguration(in window: NSWindow) async {
         let panel = NSOpenPanel()
         panel.title = tr("Import Configuration…")
         panel.allowedContentTypes = [UTType.yaml, UTType(filenameExtension: "yml"), UTType.json].compactMap { $0 }
-        let useScript = NSButton(checkboxWithTitle: tr("Choose a local script for this import"), target: nil, action: nil)
-        useScript.state = .off
-        useScript.sizeToFit()
+        let useScript = Self.scriptOption()
         panel.accessoryView = useScript
         panel.isAccessoryViewDisclosed = true
         guard await panel.beginSheetModal(for: window) == .OK, let url = panel.url else { return }
@@ -59,11 +64,11 @@ private struct ProfileImport: ViewModifier {
 
     private func preview(_ url: URL, script: URL?) {
         session.importProfile(url, script: script) { result in
-            Self.confirm(result, filename: url.lastPathComponent, scripted: script != nil)
+            Self.confirmation(result, filename: url.lastPathComponent, scripted: script != nil).runModal() == .alertFirstButtonReturn
         }
     }
 
-    private static func confirm(_ result: ProfileImportPreview, filename: String, scripted: Bool) -> Bool {
+    static func confirmation(_ result: ProfileImportPreview, filename: String, scripted: Bool) -> NSAlert {
         let alert = NSAlert()
         let replace = result.replacing != nil
         alert.alertStyle = replace || !result.warnings.isEmpty ? .warning : .informational
@@ -90,7 +95,7 @@ private struct ProfileImport: ViewModifier {
         save.hasDestructiveAction = replace
         alert.addButton(withTitle: tr("Cancel")).keyEquivalent = "\u{1b}"
         if replace || !warnings.isEmpty { save.keyEquivalent = "" }
-        return alert.runModal() == .alertFirstButtonReturn
+        return alert
     }
 
     private nonisolated static func localizedWarning(_ warning: String) -> String {

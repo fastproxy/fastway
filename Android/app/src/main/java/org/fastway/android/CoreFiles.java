@@ -8,15 +8,25 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 
 final class CoreFiles {
     private static String path;
 
+    private static File root(Context context) {
+        return new File(context.getNoBackupFilesDir(), "core-v1");
+    }
+
+    static String forStatus(Context context) throws IOException {
+        File root = root(context);
+        return Files.notExists(root.toPath()) ? root.getAbsolutePath() : directory(context);
+    }
+
     static synchronized String directory(Context context) throws IOException {
         if (path != null) return path;
-        File root = new File(context.getNoBackupFilesDir(), "core-v1");
+        File root = root(context);
         File assets = new File(root, "assets");
         if (!assets.isDirectory() && !assets.mkdirs()) throw new IOException();
         for (String name : new String[]{"geoip.dat", "geosite.dat"}) {

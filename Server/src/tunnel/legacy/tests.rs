@@ -6,6 +6,20 @@ const PSK: &str = "loopback-only";
 const SNELL_HOST: &[u8] = b"\x01\x01\x00\x09echo.test\x01\xbb";
 const MIERU_HOST: &[u8] = b"\x05\x01\x00\x03\x09echo.test\x01\xbb";
 
+#[test]
+fn snell_and_mieru_decode_the_same_ipv6_authority() -> Result<()> {
+    let mut mieru = vec![5, 1, 0, 4];
+    mieru.extend(Ipv6Addr::LOCALHOST.octets());
+    mieru.extend(443u16.to_be_bytes());
+    assert_eq!(authority(&mieru, Transport::Mieru)?, "[::1]:443");
+    assert!(authority(&mieru[..21], Transport::Mieru).is_err());
+    assert_eq!(
+        authority(b"\x01\x01\x00\x03::1\x01\xbb", Transport::Snell)?,
+        "[::1]:443"
+    );
+    Ok(())
+}
+
 fn snell_open(request: &[u8]) -> Result<(BytesMut, snell::Direction)> {
     let mut salt = [0; 16];
     snell::random(&mut salt)?;

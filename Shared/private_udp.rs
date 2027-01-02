@@ -1,5 +1,5 @@
 use std::io::{self, ErrorKind};
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub const SERVICE: &str = "192.0.2.1:65535";
@@ -41,6 +41,34 @@ pub async fn write_packet(
     frame[..2].copy_from_slice(&(size as u16).to_be_bytes());
     writer.write_all(frame).await?;
     writer.flush().await
+}
+
+pub(crate) fn gateway_ip(ip: IpAddr) -> bool {
+    !ip.is_unspecified()
+        && !ip.is_multicast()
+        && match ip {
+            IpAddr::V4(ip) => !ip.is_broadcast(),
+            IpAddr::V6(ip) => !ip.is_unicast_link_local() && ip.to_ipv4_mapped().is_none(),
+        }
+}
+
+pub fn public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => public(v4),
+        IpAddr::V6(v6) => {
+            // Accept only native global unicast. Exclude special-purpose assignments,
+            // documentation and transition prefixes even within 2000::/3.
+            let segments = v6.segments();
+            matches!(segments[0], 0x2000..=0x3fff)
+                && !matches!(
+                    segments,
+                    [0x2001, 0..=0x1ff | 0xdb8, ..]
+                        | [0x2002 | 0x3ffe, ..]
+                        | [0x2620, 0x4f, 0x8000, ..]
+                        | [0x3fff, 0..=0xfff, ..]
+                )
+        }
+    }
 }
 
 pub fn public(ip: Ipv4Addr) -> bool {

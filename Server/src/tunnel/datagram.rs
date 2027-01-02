@@ -1,6 +1,6 @@
 use std::{
     io::{self, ErrorKind},
-    net::Ipv4Addr,
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
     ops::RangeInclusive,
     sync::{Mutex, OnceLock},
     time::Duration,
@@ -122,13 +122,12 @@ impl Service {
             self.ports.0.iter().any(|r| r.contains(&port))
         })
         .ok_or(ErrorKind::PermissionDenied)?;
-        let vetted = target.vetted_addresses().await?;
-        let peer = vetted.first().ok_or(ErrorKind::PermissionDenied)?;
-        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
-        #[cfg(target_os = "macos")]
-        socket2::SockRef::from(&socket).set_send_buffer_size(65535)?;
-        socket.connect(*peer).await?;
-        Ok(socket)
+        let addresses = target.vetted_addresses().await?;
+        let result = connect_peer(addresses.preferred[0]).await;
+        match (result, addresses.alternate.first()) {
+            (Err(_), Some(&peer)) => connect_peer(peer).await,
+            (result, _) => result,
+        }
     }
 
     pub(super) async fn pace(&self, size: usize) {
@@ -138,6 +137,17 @@ impl Service {
             sleep_until(ready).await;
         }
     }
+}
+
+async fn connect_peer(peer: SocketAddr) -> io::Result<UdpSocket> {
+    let socket = match peer {
+        SocketAddr::V4(_) => UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?,
+        SocketAddr::V6(_) => UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).await?,
+    };
+    #[cfg(target_os = "macos")]
+    socket2::SockRef::from(&socket).set_send_buffer_size(65535)?;
+    socket.connect(peer).await?;
+    Ok(socket)
 }
 
 async fn request(client: &mut (impl AsyncRead + AsyncWrite + Unpin)) -> io::Result<String> {

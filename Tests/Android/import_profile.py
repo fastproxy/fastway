@@ -13,8 +13,9 @@ from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 import threading
+from zipfile import ZipFile
 
-from emulator import DOCUMENTS, DOMAIN, DOWNLOADS, LOCAL, Emulator, check_downloads, clean_on_exit, downloads, serve
+from emulator import DOCUMENTS, DOMAIN, DOWNLOADS, LOCAL, PACKAGE, Emulator, check_downloads, clean_on_exit, downloads, serve
 from subscription import Fixture, IP
 
 
@@ -36,9 +37,12 @@ class Node(Fixture):
             self.wfile.write(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
 
 
-def exercise(device, stack):
+def exercise(device, stack, check_assets=False):
     check_downloads(device)
     device.install(stack)
+    if check_assets:
+        device.find("添加订阅")
+        device.shell(f"run-as {PACKAGE} test ! -e no_backup/core-v1/assets")
     root = Path(stack.enter_context(TemporaryDirectory()))
     calls, sources, peers, providers = [], [], [], {}
     for name in ("First", "Second"):
@@ -72,6 +76,14 @@ def exercise(device, stack):
     choose("test.json")
     device.tap("取消")
     device.find("添加订阅")
+    if check_assets:
+        with ZipFile(device.apk) as apk:
+            for name in ("geoip.dat", "geosite.dat"):
+                expected = apk.read(f"assets/rules/{name}.sha256").hex()
+                digest = device.shell(f"run-as {PACKAGE} sha256sum no_backup/core-v1/assets/{name}")
+                if digest.split()[0] != expected:
+                    raise AssertionError(f"Preview installed the wrong {name}")
+        print("First preview installed both verified rule files", flush=True)
     choose("test.json")
     device.tap("导入")
     device.find("配置已导入")
@@ -107,6 +119,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True)
     parser.add_argument("--apk", type=Path, required=True)
+    parser.add_argument("--check-assets", action="store_true", help="Verify deferred installation with a debug APK")
     args = parser.parse_args()
     with ExitStack() as cleanup:
-        exercise(Emulator(args.serial, args.apk), cleanup)
+        exercise(Emulator(args.serial, args.apk), cleanup, args.check_assets)

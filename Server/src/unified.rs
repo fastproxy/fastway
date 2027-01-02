@@ -3,13 +3,13 @@ use std::{
     env,
     ffi::OsStr,
     io::{self, Read},
-    net::SocketAddrV4,
+    net::SocketAddr,
     os::{
         fd::AsFd,
         linux::net::SocketAddrExt,
         unix::{
             ffi::OsStrExt,
-            net::{SocketAddr, UnixDatagram, UnixStream},
+            net::{SocketAddr as UnixAddress, UnixDatagram, UnixStream},
         },
     },
     time::{Duration, Instant},
@@ -27,7 +27,7 @@ use nix::{
     },
     unistd::{ForkResult, Pid, fork, getpid, getppid},
 };
-use socket2::{Domain, Socket, Type};
+use socket2::{Socket, Type};
 
 use crate::{Group, Identity};
 
@@ -35,24 +35,21 @@ const STARTUP: Duration = Duration::from_secs(10);
 
 fn reserve(port: u16) -> io::Result<UnixDatagram> {
     let name = format!("fastway-server.port.{port}");
-    UnixDatagram::bind_addr(&SocketAddr::from_abstract_name(name)?)
+    UnixDatagram::bind_addr(&UnixAddress::from_abstract_name(name)?)
 }
 
-fn bind(address: SocketAddrV4, kind: Type, shared: bool) -> io::Result<Socket> {
-    let socket = Socket::new(Domain::IPV4, kind, None)?;
+fn bind(address: SocketAddr, kind: Type, shared: bool) -> io::Result<Socket> {
+    let socket = crate::listener_socket(address, kind)?;
     if shared {
         socket.set_reuse_port(true)?;
-    }
-    if kind == Type::STREAM {
-        socket.set_reuse_address(true)?;
     }
     socket.bind(&address.into())?;
     Ok(socket)
 }
 
 fn listeners(
-    primary: SocketAddrV4,
-    multi: SocketAddrV4,
+    primary: SocketAddr,
+    multi: SocketAddr,
     workers: usize,
 ) -> io::Result<Vec<(usize, Group)>> {
     let shared = workers > 1;
@@ -81,9 +78,9 @@ fn listeners(
 
 fn notify(name: &OsStr) -> io::Result<()> {
     let address = if let Some(name) = name.as_bytes().strip_prefix(b"@") {
-        SocketAddr::from_abstract_name(name)?
+        UnixAddress::from_abstract_name(name)?
     } else {
-        SocketAddr::from_pathname(name)?
+        UnixAddress::from_pathname(name)?
     };
     let socket = UnixDatagram::unbound()?;
     socket.set_nonblocking(true)?;
@@ -201,7 +198,7 @@ fn stop(children: &[Option<Child>]) {
 }
 
 pub(super) fn run(
-    primary: SocketAddrV4,
+    primary: SocketAddr,
     multi_port: u16,
     workers: usize,
     identity: Identity,
@@ -216,7 +213,7 @@ pub(super) fn run(
         reserve(primary.port()).context("Primary port already reserved")?,
         reserve(multi_port).context("Multi port already reserved")?,
     ];
-    let multi = SocketAddrV4::new(*primary.ip(), multi_port);
+    let multi = SocketAddr::new(primary.ip(), multi_port);
     // Keep every slot bound across restarts. A changing SO_REUSEPORT group would
     // redirect established QUIC flows to workers with no state for them.
     let groups = listeners(primary, multi, workers).context("Cannot bind unified listeners")?;
@@ -260,7 +257,7 @@ mod tests {
             Ok(())
         }
         let name = format!("fastway-notify-{}", getpid());
-        let socket = UnixDatagram::bind_addr(&SocketAddr::from_abstract_name(&name)?)?;
+        let socket = UnixDatagram::bind_addr(&UnixAddress::from_abstract_name(&name)?)?;
         expect_ready(socket, OsStr::new(&format!("@{name}")))?;
         let path = env::temp_dir().join(name);
         let result = expect_ready(UnixDatagram::bind(&path)?, path.as_os_str());

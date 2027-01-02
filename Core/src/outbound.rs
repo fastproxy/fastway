@@ -58,6 +58,16 @@ pub struct Destination {
 }
 
 impl Destination {
+    pub fn from_ip(ip: IpAddr, port: u16) -> Result<Self> {
+        ensure!(port != 0, "invalid destination");
+        Ok(Self {
+            host: ip.to_string(),
+            ip: Some(ip),
+            canonical_host: true,
+            port,
+        })
+    }
+
     pub fn new(host: &str, port: u16) -> Result<Self> {
         let original = host;
         let host = host

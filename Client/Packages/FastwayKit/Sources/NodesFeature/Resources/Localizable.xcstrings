@@ -131,6 +131,38 @@
         }
       }
     },
+    "Clear Selections": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除固定记录"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除固定記錄"
+          }
+        }
+      }
+    },
+    "Clear remembered nodes for all groups?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除所有策略组记住的节点？"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除所有策略組記住的節點？"
+          }
+        }
+      }
+    },
     "Compare private protocols on the Private Server page.": {
       "localizations": {
         "zh-Hans": {
@@ -499,6 +531,22 @@
         }
       }
     },
+    "New Connections": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新连接"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新連線"
+          }
+        }
+      }
+    },
     "No Matching Nodes": {
       "localizations": {
         "zh-Hans": {
@@ -611,6 +659,22 @@
         }
       }
     },
+    "Original Order": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认顺序"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "預設順序"
+          }
+        }
+      }
+    },
     "Pin Node": {
       "localizations": {
         "zh-Hans": {
@@ -655,22 +719,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "已固定"
-          }
-        }
-      }
-    },
-    "Pinned Node Missing": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "固定节点缺失"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "找不到固定節點"
           }
         }
       }
@@ -783,6 +831,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "顯示檢閱器"
+          }
+        }
+      }
+    },
+    "Sort Nodes": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "节点排序"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "節點排序"
           }
         }
       }
@@ -975,6 +1039,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在測試…"
+          }
+        }
+      }
+    },
+    "The next connection will use the configuration’s selections.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下次连接将按配置选择节点。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下次連線將依照設定選擇節點。"
           }
         }
       }

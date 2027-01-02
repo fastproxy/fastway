@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+unset CDPATH
 
 cd "$(dirname "$0")/.."
 app="$PWD/.build/xcode/Build/Products/Release/Fastway.app"

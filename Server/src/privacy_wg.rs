@@ -1,6 +1,6 @@
 use std::{
     io,
-    net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     pin::Pin,
     sync::Arc,
     time::Duration,
@@ -42,7 +42,7 @@ struct Session {
 }
 
 pub(crate) async fn serve(
-    address: SocketAddrV4,
+    address: SocketAddr,
     identity: Identity,
     backend_port: u16,
     grant: Grant,
@@ -64,16 +64,14 @@ struct Listener {
 }
 
 impl Listener {
-    async fn bind(address: SocketAddrV4, identity: Identity) -> Result<Self> {
+    async fn bind(address: SocketAddr, identity: Identity) -> Result<Self> {
         let tls = TlsAcceptor::from(Arc::new(tls_config(identity)?));
-        let tcp = TcpListener::bind(address)
-            .await
-            .context("cannot bind device control")?;
-        let udp = Arc::new(
-            UdpSocket::bind(tcp.local_addr()?)
-                .await
-                .context("cannot bind device UDP")?,
-        );
+        let tcp = crate::bind_tcp(address).context("cannot bind device control")?;
+        let udp = crate::bind_udp(tcp.local_addr()?).context("cannot bind device UDP")?;
+        tcp.set_nonblocking(true)?;
+        udp.set_nonblocking(true)?;
+        let tcp = TcpListener::from_std(tcp)?;
+        let udp = Arc::new(UdpSocket::from_std(udp)?);
         Ok(Self { tcp, udp, tls })
     }
 

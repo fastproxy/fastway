@@ -154,12 +154,13 @@ async fn domestic_direct_matches_only_china_ips_and_wechat_suffixes_without_dns(
                 resolved: None,
                 executable: None,
             };
-            let rule = profile
+            let index = profile
                 .rules
-                .iter()
-                .find(|rule| rule.evaluate(&input, &profile.sets).unwrap())
+                .scan(host)
+                .evaluate(&input, &profile.sets)
+                .unwrap()
                 .unwrap();
-            assert_eq!(rule.target, expected, "{host}");
+            assert_eq!(profile.rules.target(index), expected, "{host}");
         }
     }
 }
@@ -228,6 +229,51 @@ async fn unrelated_names_and_global_mode_still_reach_the_subscription_proxy() {
                 } => {}
             }
         }).await.unwrap();
+    }
+}
+
+#[test]
+fn saved_profile_does_not_wait_for_a_pipe_writer() {
+    let app = App::new();
+    fs::create_dir_all(app.root.join("state")).unwrap();
+    let path = app.root.join("state/profile.json");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let root = app.root.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(super::profile::Document::load(&root).is_err());
+    });
+    assert!(
+        rx.recv_timeout(Duration::from_secs(3))
+            .expect("saved profile read blocked")
+    );
+}
+
+#[test]
+fn saved_profile_limits_the_decoded_yaml_even_when_streaming() {
+    use crate::config::MAX_PROFILE;
+    use std::io::Write;
+    let app = App::new();
+    fs::create_dir_all(app.root.join("state")).unwrap();
+    let path = app.root.join("state/profile.json");
+    for size in [MAX_PROFILE, MAX_PROFILE + 1] {
+        let mut file = fs::File::create(&path).unwrap();
+        file.write_all(br#"{"yaml":""#).unwrap();
+        file.write_all(&vec![b'a'; size]).unwrap();
+        file.write_all(br#"","pins":{}}"#).unwrap();
+        drop(file);
+        let saved = super::profile::Document::load(&app.root);
+        if size == MAX_PROFILE {
+            assert!(saved.unwrap().is_some());
+        } else {
+            assert!(saved.is_err());
+        }
     }
 }
 
@@ -418,6 +464,30 @@ async fn preview_and_import_never_fetch_and_only_requested_subscription_refreshe
     assert_eq!(status["providers"][1]["nodes"], 0);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(others.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn json_import_retains_source_order_and_rejects_duplicate_fields_before_save() {
+    let mut app = App::new();
+    let mut profile: Value = serde_yaml::from_str(LOCAL).unwrap();
+    let mut rules = (0..256)
+        .map(|i| format!("DOMAIN-SUFFIX,site-{i}.example,DIRECT"))
+        .collect::<Vec<_>>();
+    rules.extend(["DOMAIN,site-1.example,REJECT".into(), "MATCH,route".into()]);
+    profile["rules"] = json!(rules);
+    let data = profile.to_string();
+    let preview = app.run(json!({"op":"preview"}), &data).await;
+    assert_eq!(preview["rules"], rules.len());
+    assert_eq!(app.run(json!({"op":"import"}), &data).await, preview);
+    let duplicate = data.replacen('{', r#"{"rules":[],"#, 1);
+    assert!(app.run(json!({"op":"import"}), &duplicate).await["error"].is_string());
+    let offline = app.status().await;
+    assert_eq!(offline["rules"], profile["rules"]);
+    assert_eq!(offline["subscriptions"], json!([]));
+    app.start().await;
+    let live = app.status().await;
+    assert_eq!(live["rules"], offline["rules"]);
+    assert_eq!(live["subscriptions"], offline["subscriptions"]);
 }
 
 #[tokio::test]
@@ -681,6 +751,7 @@ fn pairing() -> super::Pairing {
     let device = rcgen::generate_simple_self_signed(vec!["device.test".into()]).unwrap();
     super::Pairing {
         address: "127.0.0.1:443".parse().unwrap(),
+        alternate_ip: None,
         multi: Some(8443),
         quic: Some(4443),
         hy2: Some(5443),

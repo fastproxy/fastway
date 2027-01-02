@@ -157,10 +157,13 @@ impl Client {
     }
 
     fn load(node: &Node, port: u16) -> Result<(Config, Option<dns::Upstream>)> {
-        let ip = node.server.parse::<Ipv4Addr>()?;
+        let ip = node.server.parse::<IpAddr>()?;
         ensure!(
             node.uses_local_identity()
-                && (ip == Ipv4Addr::LOCALHOST || public_ipv4(ip))
+                && (matches!(
+                    ip,
+                    IpAddr::V4(Ipv4Addr::LOCALHOST) | IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)
+                ) || crate::private_udp::public_ip(ip))
                 && port != 0,
             "invalid WireGuard endpoint"
         );

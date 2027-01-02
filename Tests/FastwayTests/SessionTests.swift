@@ -1,66 +1,13 @@
-import AppKit
+import Foundation
 @testable import FastwayCore
 import SystemConfiguration
 import Testing
-@testable import Fastway
 
 private final class TestBundleAnchor: NSObject {}
 
 @Suite(.serialized)
 @MainActor
 struct SessionTests {
-    @Test
-    func connectOnLaunchIsExplicitAndAppliesOnlyOnce() async throws {
-        let folder = try makeFolder()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let store = ProfileStore(directory: folder.appendingPathComponent("store"))
-        let session = EngineSession(store: store, managesSystemProxy: false)
-        try await session.importProfile(try makeFixture(in: folder))
-        let model = AppModel(session: session)
-        defer { try? model.finishForQuit() }
-        model.startObserving(connectOnLaunch: true)
-        try await wait { model.connection == .connected }
-        #expect(session.isRunning)
-        model.disconnect()
-        try await wait { model.connection == .disconnected }
-        let reopened = AppModel(session: EngineSession(store: store, managesSystemProxy: false))
-        defer { try? reopened.finishForQuit() }
-        reopened.startObserving()
-        try await wait { reopened.catalog != nil }
-        #expect(reopened.connection == .disconnected)
-        #expect(!reopened.session.isRunning)
-    }
-
-    @Test
-    func menuShowsCompanyLoginFailureWhileTheProxyStaysConnected() async throws {
-        let folder = try makeFolder()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let store = ProfileStore(directory: folder.appendingPathComponent("store"))
-        let session = EngineSession(store: store, managesSystemProxy: false)
-        try await session.importProfile(try makeFixture(in: folder))
-        try store.saveCompanyVPN(.init(gateway: "https://127.0.0.1:1", username: "", group: "",
-                                       ca: folder.appendingPathComponent("missing.pem").path,
-                                       certificate: folder.appendingPathComponent("missing.p12").path,
-                                       routes: ["corp.test"]))
-        let model = AppModel(session: session)
-        defer { try? model.finishForQuit() }
-        let controller = AppController(model: model)
-        let menu = NSMenu()
-        model.startObserving(connectOnLaunch: true)
-        try await wait { model.connection == .connected }
-        controller.populateStatusMenu(menu)
-        #expect(menu.item(withTitle: "公司 VPN 未连接")?.isEnabled == true)
-        try model.toggleCompanyVPN(keyPassword: "", password: "")
-        controller.populateStatusMenu(menu)
-        #expect(menu.item(withTitle: "正在连接公司 VPN…")?.isEnabled == true)
-        #expect(menu.item(withTitle: "TUN 模式")?.isEnabled == false)
-        try await wait { session.companyVPN?.status == .invalid }
-        controller.populateStatusMenu(menu)
-        #expect(menu.item(withTitle: "公司 VPN 连接失败")?.isEnabled == true)
-        #expect(menu.item(withTitle: "TUN 模式")?.isEnabled == true)
-        #expect(model.connection == .connected && session.isRunning)
-    }
-
     @Test
     func restoringAPinAfterAnotherProviderAddsTheSameName() async throws {
         let folder = try makeFolder()
@@ -161,361 +108,6 @@ struct SessionTests {
     }
 
     @Test
-    func appKitSessionAndMenu() async throws {
-        let folder = try makeFolder()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let profile = try makeFixture(in: folder)
-        let session = EngineSession(store: ProfileStore(directory: folder.appendingPathComponent("store")), managesSystemProxy: false)
-        let model = AppModel(session: session)
-        defer { try? model.finishForQuit() }
-        let controller = AppController(model: model)
-        let menu = NSMenu()
-        let app = NSApplication.shared
-        let priorAppearance = app.appearance
-        if ProcessInfo.processInfo.environment["FASTWAY_RENDER_WINDOW"] != nil {
-            app.appearance = NSAppearance(named: ProcessInfo.processInfo.environment["FASTWAY_RENDER_LIGHT"] == "1" ? .aqua : .darkAqua)
-        }
-        defer { app.appearance = priorAppearance }
-        app.setActivationPolicy(.prohibited)
-        let window = FastwayWindow(model: model, onImport: {}, onSpeed: { _ in })
-        model.startObserving()
-        #expect((window.window?.frame.width ?? 0) >= 710)
-
-        controller.populateStatusMenu(menu)
-        #expect(menu.item(withTitle: "导入配置…")?.isEnabled == true)
-        #expect(menu.item(withTitle: "复制终端代理命令")?.isEnabled == false)
-        model.importProfile(profile)
-        try await wait { model.profileName != nil && !model.profileBusy }
-        func button(_ title: String, in view: NSView) -> NSButton? {
-            if let button = view as? NSButton, button.title == title { return button }
-            for child in view.subviews {
-                if let found = button(title, in: child) { return found }
-            }
-            return nil
-        }
-        window.update()
-        let content = try #require(window.window?.contentView)
-        let host = try #require(window.window)
-        let originalFrame = host.frame
-        func render(_ name: String? = nil) throws {
-            guard let path = ProcessInfo.processInfo.environment["FASTWAY_RENDER_WINDOW"] else { return }
-            let base = URL(fileURLWithPath: path)
-            let output = name.map { base.deletingPathExtension().appendingPathExtension($0 + ".png") } ?? base
-            let image = try #require(content.bitmapImageRepForCachingDisplay(in: content.bounds))
-            content.cacheDisplay(in: content.bounds, to: image)
-            try #require(image.representation(using: .png, properties: [:])).write(to: output)
-        }
-        host.setFrame(NSRect(origin: originalFrame.origin, size: host.minSize), display: false)
-        content.layoutSubtreeIfNeeded()
-        let split = try #require(host.contentViewController as? NSSplitViewController)
-        let rail = split.splitViewItems[0].viewController.view
-        let wordmark = try #require(descendants(rail).compactMap { $0 as? NSTextField }.first { $0.stringValue == "Fastway" })
-        let brand = try #require(wordmark.superview as? NSStackView)
-        let logo = try #require(brand.arrangedSubviews.first as? NSImageView)
-        let logoRect = logo.convert(logo.bounds, to: nil)
-        let titleRect = wordmark.convert(wordmark.bounds, to: nil)
-        #expect((66...96).contains(rail.bounds.width))
-        if #available(macOS 26, *) {
-            #expect(!descendants(rail).contains { $0 is NSGlassEffectView })
-        }
-        func checkTitleBar() throws {
-            let buttons = try [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].map {
-                try #require(host.standardWindowButton($0))
-            }
-            let box = buttons.reduce(NSRect.null) { $0.union($1.convert($1.bounds, to: nil)) }
-            let sidebar = rail.convert(rail.bounds, to: nil)
-            #expect(abs(box.midX - sidebar.midX) < 1)
-            #expect(box.minX >= sidebar.minX && box.maxX <= sidebar.maxX)
-        }
-        try checkTitleBar()
-        #expect(logoRect.minY >= titleRect.maxY)
-        #expect(abs(logoRect.midX - titleRect.midX) < 1)
-        #expect(abs(titleRect.midX - rail.convert(rail.bounds, to: nil).midX) < 1)
-        let navigation = try #require(descendants(rail).compactMap { $0 as? NSTableView }.first)
-        var previousIconY: CGFloat?
-        for page in Page.allCases {
-            let cell = try #require(navigation.view(atColumn: 0, row: page.rawValue, makeIfNecessary: true) as? NSTableCellView)
-            cell.layoutSubtreeIfNeeded()
-            let icon = try #require(descendants(cell).compactMap { $0 as? NSImageView }.first)
-            let label = try #require(cell.textField)
-            let iconFrame = icon.convert(icon.bounds, to: nil)
-            let labelFrame = label.convert(label.bounds, to: nil)
-            #expect(abs(iconFrame.midX - titleRect.midX) <= 1)
-            #expect(abs(labelFrame.midX - titleRect.midX) <= 1)
-            #expect(iconFrame.midY > labelFrame.midY)
-            if let previousIconY {
-                #expect(abs(previousIconY - iconFrame.midY - navigation.rowHeight) <= 1)
-            }
-            previousIconY = iconFrame.midY
-        }
-        host.setFrame(NSRect(x: 0, y: 0, width: 1280, height: 800), display: false)
-        content.layoutSubtreeIfNeeded()
-        try checkTitleBar()
-        host.setFrame(originalFrame, display: false)
-        content.layoutSubtreeIfNeeded()
-        try checkTitleBar()
-        let systemButton = try #require(button("系统代理", in: content))
-        let tunButton = try #require(button("TUN 代理", in: content))
-        #expect(tunButton.isEnabled)
-        systemButton.performClick(nil)
-        try await wait { model.connection == .connected || model.message != nil }
-        window.update()
-        #expect(systemButton.toolTip == "断开系统代理")
-        #expect(tunButton.toolTip == "切换到TUN 代理")
-        #expect(model.connection == .connected, Comment(rawValue: model.message ?? ""))
-        #expect(model.snapshot?.proxyPort != nil)
-
-        controller.populateStatusMenu(menu)
-        #expect(menu.item(withTitle: "断开")?.state == .on)
-        #expect(menu.item(withTitle: "TUN 模式")?.isEnabled == true)
-        #expect(menu.item(withTitle: "TUN 模式")?.state == .off)
-        #expect(menu.item(withTitle: "规则")?.state == .on)
-        #expect(menu.item(withTitle: "复制终端代理命令")?.isEnabled == true)
-        let group = try #require(menu.item(withTitle: "域名策略 · OpenAI / Codex")?.submenu)
-        let node = try #require(group.item(withTitle: "可选节点"))
-        #expect(node.isEnabled)
-        try trigger(node)
-        try await wait { model.snapshot?.groups.first?.fixed == "可选节点" }
-        window.activate(.nodes)
-        window.update()
-        let remember = try #require(button("记住节点", in: content))
-        #expect(!remember.isHidden)
-        remember.performClick(nil)
-        try await wait { !model.savingSelection }
-        window.update()
-        #expect(session.hasRememberedSelections)
-        #expect(remember.title == "取消记住")
-        host.setFrame(NSRect(origin: originalFrame.origin, size: host.minSize), display: false)
-        content.layoutSubtreeIfNeeded()
-        for title in ["取消记住", "恢复自动", "批量测延迟"] {
-            let action = try #require(button(title, in: content))
-            #expect(action.frame.width >= action.intrinsicContentSize.width)
-            #expect(content.bounds.contains(action.convert(action.bounds, to: content)))
-        }
-        try render("pinned")
-        host.setFrame(originalFrame, display: false)
-        model.choose("missing node", group: "域名策略 · OpenAI / Codex")
-        try await wait { model.message != nil }
-        #expect(session.hasRememberedSelections)
-        remember.performClick(nil)
-        try await wait { !model.savingSelection }
-        #expect(!session.hasRememberedSelections)
-        #expect(model.snapshot?.groups.first?.fixed == "可选节点")
-        remember.performClick(nil)
-        try await wait { !model.savingSelection }
-        #expect(session.hasRememberedSelections)
-        try trigger(try #require(group.item(withTitle: "自动选择")))
-        try await wait { model.snapshot?.groups.first?.fixed == nil }
-        #expect(!session.hasRememberedSelections)
-        window.activate(.connection)
-        try trigger(try #require(menu.item(withTitle: "直连")))
-        try await wait { model.snapshot?.mode == .direct }
-
-        let activityLink = try #require(descendants(content).compactMap { $0 as? NSButton }.first {
-            $0.accessibilityLabel() == "查看流量监测"
-        })
-        activityLink.performClick(nil)
-        #expect(window.window?.title == "Fastway · 流量")
-        #expect(menu.item(withTitle: "流量监测")?.isEnabled == true)
-        for page in Page.allCases {
-            window.activate(page)
-            content.layoutSubtreeIfNeeded()
-            #expect(window.window?.title == "Fastway · \(page.title)")
-            #expect((66...96).contains(rail.bounds.width))
-            try checkTitleBar()
-            if page == .activity {
-                let pause = try #require(button("暂停显示", in: content))
-                pause.performClick(nil)
-                #expect(pause.title == "继续显示")
-                pause.performClick(nil)
-                #expect(pause.title == "暂停显示")
-            }
-            if page == .nodes {
-                let search = try #require(descendants(content).compactMap { $0 as? NSSearchField }.first)
-                let list = try #require(descendants(content).compactMap { $0 as? DataTable }.first)
-                #expect(list.numberOfRows == 1)
-                for (query, expected) in [("HTTP", 1), ("no-matching-node", 0), ("", 1)] {
-                    search.stringValue = query
-                    search.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: search))
-                    #expect(list.numberOfRows == expected)
-                }
-            }
-            try render(page == .connection ? nil : String(describing: page))
-            if page == .rules {
-                let search = try #require(descendants(content).compactMap { $0 as? NSSearchField }.first)
-                let list = try #require(descendants(content).compactMap { $0 as? DataTable }.first)
-                #expect(list.numberOfRows == 1)
-                let display = try #require(descendants(content).compactMap { $0 as? NSSegmentedControl }.first)
-                #expect(display.selectedSegment == 0)
-                display.selectedSegment = 1
-                #expect(display.sendAction(display.action, to: display.target))
-                let rules = try #require(descendants(content).compactMap { $0 as? NSTextView }.first { !$0.isFieldEditor })
-                let original = rules.string
-                #expect(original.contains("MATCH"))
-                search.stringValue = "no-matching-target"
-                search.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: search))
-                #expect(rules.string.isEmpty)
-                search.stringValue = ""
-                search.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: search))
-                #expect(rules.string == original)
-            }
-        }
-
-        window.activate(.connection)
-        systemButton.performClick(nil)
-        try await wait { model.connection == .disconnected && !session.isRunning }
-        #expect(model.snapshot == nil)
-    }
-
-    @Test
-    func closingWindowHidesDockAndKeepsConnection() async throws {
-        let folder = try makeFolder()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let session = EngineSession(store: ProfileStore(directory: folder.appendingPathComponent("store")), managesSystemProxy: false)
-        let model = AppModel(session: session)
-        let app = NSApplication.shared
-        let priorPolicy = app.activationPolicy()
-        let window = FastwayWindow(model: model, onImport: {}, onSpeed: { _ in })
-        defer {
-            window.close()
-            try? model.finishForQuit()
-            app.setActivationPolicy(priorPolicy)
-        }
-        try await session.importProfile(try makeFixture(in: folder))
-        model.toggleConnection()
-        try await wait { model.connection == .connected }
-        let port = try #require(model.snapshot?.proxyPort)
-        window.present()
-        #expect(app.activationPolicy() == .regular)
-        #expect(window.window?.isVisible == true)
-        window.window?.performClose(nil)
-        try await wait { app.activationPolicy() == .accessory && window.window?.isVisible == false }
-        #expect(session.isRunning)
-        #expect(model.connection == .connected)
-        #expect(model.snapshot?.proxyPort == port)
-        let menu = NSMenu()
-        let controller = AppController(model: model)
-        controller.populateStatusMenu(menu)
-        #expect(menu.item(withTitle: "断开")?.isEnabled == true)
-        #expect(controller.applicationShouldTerminateAfterLastWindowClosed(app) == false)
-        window.present()
-        try await wait { app.activationPolicy() == .regular && window.window?.isVisible == true }
-        #expect(model.snapshot?.proxyPort == port)
-    }
-
-    @Test
-    func visibleSubscriptionFieldSaves() async throws {
-        let folder = try makeFolder()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let session = EngineSession(store: ProfileStore(directory: folder), managesSystemProxy: false)
-        let model = AppModel(session: session)
-        let window = FastwayWindow(model: model, onImport: {}, onSpeed: { _ in })
-        model.onChange = { window.update() }
-        window.activate(.settings)
-        let root = try #require(window.window?.contentView)
-        let controls = descendants(root)
-        let url = try #require(controls.compactMap { $0 as? NSTextField }.first {
-            $0.accessibilityLabel() == "订阅地址"
-        })
-        let minutes = try #require(controls.compactMap { $0 as? NSTextField }.first {
-            $0.accessibilityLabel() == "刷新间隔（分钟）"
-        })
-        let save = try #require(controls.compactMap { $0 as? NSButton }.first { $0.title == "保存" })
-        #expect(!(url is NSSecureTextField))
-        #expect(!save.isEnabled)
-        url.stringValue = "https://example.invalid/fixture?token=test"
-        minutes.stringValue = "15"
-        if let delegate = url.delegate as? SettingsPage {
-            delegate.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: url))
-        }
-        #expect(save.isEnabled)
-        save.performClick(nil)
-        try await wait { !model.profileBusy && model.message != nil }
-        #expect(model.message?.hasPrefix("订阅已保存") == true, Comment(rawValue: model.message ?? ""))
-        #expect(session.store.refreshMinutes == 15)
-        let profile = try String(contentsOf: session.store.profileURL, encoding: .utf8)
-        #expect(profile.contains("https://example.invalid/fixture?token=test"))
-        #expect(profile.contains("interval: 900"))
-        #expect(url.stringValue == "https://example.invalid/fixture?token=test")
-        #expect(!save.isEnabled)
-        let refresh = try #require(controls.compactMap { $0 as? NSButton }.first { $0.title == "立即刷新" })
-        #expect(refresh.isEnabled)
-        if let path = ProcessInfo.processInfo.environment["FASTWAY_RENDER_SETTINGS"] {
-            root.layoutSubtreeIfNeeded()
-            let image = try #require(root.bitmapImageRepForCachingDisplay(in: root.bounds))
-            root.cacheDisplay(in: root.bounds, to: image)
-            try #require(image.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: path))
-        }
-        url.stringValue = "https://example.invalid/changed"
-        url.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: url))
-        #expect(!refresh.isEnabled)
-        model.onChange = nil
-    }
-
-    @Test
-    func revealedSubscriptionIsConcealedWhenLeavingSettingsOrHidingWindow() async throws {
-        let folder = try makeFolder()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let address = "http://127.0.0.1:1/subscription?token=fixture"
-        let profile = folder.appendingPathComponent("fixture.yaml")
-        try """
-        proxy-providers:
-          local: {type: http, url: "\(address)", path: ./cached.yaml, interval: 3600}
-        proxy-groups:
-          - {name: AUTO, type: select, use: [local]}
-        rules:
-          - MATCH,DIRECT
-        """.write(to: profile, atomically: true, encoding: .utf8)
-        try """
-        proxies:
-          - {name: Local, type: http, server: 127.0.0.1, port: 1}
-        """.write(to: folder.appendingPathComponent("cached.yaml"), atomically: true, encoding: .utf8)
-        let store = ProfileStore(directory: folder.appendingPathComponent("store"))
-        let model = AppModel(session: EngineSession(store: store, managesSystemProxy: false))
-        let app = NSApplication.shared
-        let policy = app.activationPolicy()
-        defer {
-            try? model.finishForQuit()
-            app.setActivationPolicy(policy)
-        }
-        model.importProfile(profile)
-        try await wait { !model.profileBusy }
-        try #require(model.subscriptionSettings.first?.address == address)
-        model.toggleConnection()
-        try await wait { !model.connection.changing }
-        try #require(model.connection == .connected, Comment(rawValue: model.message ?? ""))
-        let window = FastwayWindow(model: model, onImport: {}, onSpeed: { _ in })
-        window.activate(.settings)
-        let host = try #require(window.window)
-        let content = try #require(host.contentView)
-        let reveal = try #require(descendants(content).compactMap { $0 as? NSButton }.first {
-            $0.accessibilityLabel() == "显示订阅地址"
-        })
-        func plainTextIsVisible() -> Bool {
-            descendants(content).compactMap { $0 as? NSTextField }.contains {
-                !$0.isHiddenOrHasHiddenAncestor && $0.stringValue == address
-            }
-        }
-        #expect(!plainTextIsVisible())
-        for hide in [
-            { window.activate(.nodes); window.activate(.settings) },
-            { window.windowWillMiniaturize(Notification(name: NSWindow.willMiniaturizeNotification, object: host)) },
-            { window.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: host)) }
-        ] {
-            reveal.performClick(nil)
-            window.update()
-            #expect(plainTextIsVisible())
-            hide()
-            #expect(!plainTextIsVisible())
-            #expect(reveal.accessibilityLabel() == "显示订阅地址")
-        }
-    }
-
-    private func descendants(_ view: NSView) -> [NSView] {
-        [view] + view.subviews.flatMap(descendants)
-    }
-
-    @Test
     func unreachableProxyDoesNotReplaceSystemSettings() async throws {
         let folder = try makeFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -567,7 +159,6 @@ struct SessionTests {
 
     @Test
     func refreshesSavedSubscriptionWhileDisconnected() async throws {
-        _ = NSApplication.shared
         let folder = try makeFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let started = folder.appendingPathComponent("started")
@@ -609,103 +200,36 @@ struct SessionTests {
           - MATCH,DIRECT
         """.write(to: profile, atomically: true, encoding: .utf8)
         try await session.importProfile(profile)
-        let model = AppModel(session: session)
-        let window = FastwayWindow(model: model, onImport: {}, onSpeed: { _ in })
-        model.onChange = { window.update() }
-        defer {
-            model.onChange = nil
-            try? model.finishForQuit()
-        }
-        let root = try #require(window.window?.contentView)
-        func button(_ label: String) throws -> NSButton {
-            try #require(descendants(root).compactMap { $0 as? NSButton }.first {
-                $0.accessibilityLabel() == label || $0.title == label
-            })
-        }
-        func render(_ page: Page) throws {
-            guard let path = ProcessInfo.processInfo.environment["FASTWAY_RENDER_OFFLINE"] else { return }
-            root.layoutSubtreeIfNeeded()
-            let output = URL(fileURLWithPath: path).deletingPathExtension().appendingPathExtension("\(page).png")
-            let image = try #require(root.bitmapImageRepForCachingDisplay(in: root.bounds))
-            root.cacheDisplay(in: root.bounds, to: image)
-            try #require(image.representation(using: .png, properties: [:])).write(to: output)
-        }
-        model.startObserving()
-        try await wait { !model.subscriptionSettings.isEmpty }
-        let refresh = try button("刷新当前订阅")
-        try #require(refresh.isEnabled)
-        #expect(!FileManager.default.fileExists(atPath: started.path))
-        refresh.performClick(nil)
+        let refresh = Task { try await session.subscriptionCatalog(refreshing: "网络订阅") }
         try await wait { FileManager.default.fileExists(atPath: started.path) }
-        #expect(!refresh.isEnabled)
-        #expect(!model.canToggleConnection)
-        #expect(!model.canChangeProfile)
         #expect(throws: FastwayError.self) { _ = try store.lock() }
         try Data().write(to: proceed)
-        try await wait { !model.profileBusy }
-        #expect(model.connection == .disconnected)
-        #expect(model.snapshot == nil)
+        let first = try await refresh.value
+        #expect(first.providers.first?.usage?.download == 1_073_741_824)
+        #expect(first.defaultGroup?.nodes.first?.name == "node-1")
         #expect(!session.isRunning && !session.usesTunnel && !session.requiresCleanup)
-        #expect(model.catalog?.providers.first?.usage?.download == 1_073_741_824)
-        #expect(model.catalog?.defaultGroup?.nodes.first?.name == "node-1")
-        #expect(descendants(root).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "剩余 \(UIStyle.data(9 * 1_073_741_824))" })
-        try render(.connection)
 
-        try button("管理节点").performClick(nil)
-        #expect(window.window?.title == "Fastway · 节点")
-        root.layoutSubtreeIfNeeded()
-        let list = try #require(descendants(root).compactMap { $0 as? DataTable }.first)
-        #expect(list.numberOfRows == 1)
-        _ = list.view(atColumn: 0, row: 0, makeIfNecessary: true)
-        for label in ["固定节点 node-1", "测速 node-1", "测试下载 node-1", "批量测延迟"] {
-            #expect(try !button(label).isEnabled)
-        }
-        try render(.nodes)
-        window.activate(.settings)
-        let update = try button("立即刷新")
-        try #require(update.isEnabled)
-        update.performClick(nil)
-        try await wait { !model.profileBusy }
-        #expect(model.catalog?.providers.first?.usage?.download == 2_147_483_648)
-        #expect(model.catalog?.defaultGroup?.nodes.first?.name == "node-2")
-        let expectedProtocols = ["HTTP", "Hysteria 2", "TUIC v5", "AnyTLS"]
-        #expect(model.catalog?.defaultGroup?.nodes.map(\.protocolName) == expectedProtocols)
-        #expect(model.catalog?.providers.first?.skipped == 1)
-        #expect(descendants(root).compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains("跳过 1 条") })
-        try render(.settings)
-        update.performClick(nil)
-        try await wait { !model.profileBusy }
-        #expect(model.message?.contains("刷新失败") == true)
-        #expect(model.catalog?.providers.first?.usage?.download == 2_147_483_648)
-        #expect(model.catalog?.defaultGroup?.nodes.first?.name == "node-2")
-        #expect(!session.isRunning && model.snapshot == nil)
+        let second = try await session.subscriptionCatalog(refreshing: "网络订阅")
+        #expect(second.providers.first?.usage?.download == 2_147_483_648)
+        #expect(second.providers.first?.skipped == 1)
+        #expect(second.defaultGroup?.nodes.first?.name == "node-2")
+        #expect(second.defaultGroup?.nodes.map(\.kind) == ["http", "hysteria2", "tuic", "anytls"])
+        await #expect(throws: FastwayError.self) { _ = try await session.subscriptionCatalog(refreshing: "网络订阅") }
+        #expect(!session.isRunning && !session.usesTunnel && !session.requiresCleanup)
 
-        let reopened = AppModel(session: EngineSession(store: store, managesSystemProxy: false))
-        defer { try? reopened.finishForQuit() }
-        reopened.startObserving()
-        try await wait { reopened.catalog != nil }
-        #expect(reopened.catalog?.providers.first?.usage?.download == 2_147_483_648)
-        #expect(reopened.catalog?.defaultGroup?.nodes.first?.name == "node-2")
-        #expect(reopened.catalog?.defaultGroup?.nodes.map(\.protocolName) == expectedProtocols)
-        #expect(reopened.catalog?.providers.first?.skipped == 1)
-        reopened.toggleConnection()
-        try await wait { !reopened.connection.changing }
-        try #require(reopened.connection == .connected)
-        #expect(reopened.snapshot?.defaultGroup?.nodes.first?.name == "node-2")
-        #expect(reopened.snapshot?.defaultGroup?.nodes.map(\.protocolName) == expectedProtocols)
-        reopened.disconnect()
-        try await wait { reopened.connection == .disconnected && reopened.catalog != nil }
-        #expect(reopened.snapshot == nil)
-        #expect(reopened.catalog?.providers.first?.usage?.download == 2_147_483_648)
-        reopened.setSubscription(address: address + "-new", minutes: 10)
-        try await wait { !reopened.profileBusy }
-        #expect(reopened.catalog == nil)
-        reopened.refresh(provider: "网络订阅")
-        try await wait { !reopened.profileBusy }
-        let summary = SubscriptionSummary(frame: .zero)
-        summary.update(reopened)
-        let used = "已用 \(UIStyle.data(4 * 1_073_741_824))"
-        #expect(descendants(summary).compactMap { $0 as? NSTextField }.contains { $0.stringValue == used })
+        let reopened = EngineSession(store: store, managesSystemProxy: false)
+        defer { try? reopened.stop() }
+        let cached = try await reopened.subscriptionCatalog()
+        #expect(cached.providers.first?.usage?.download == 2_147_483_648)
+        #expect(cached.defaultGroup?.nodes == second.defaultGroup?.nodes)
+        #expect(cached.providers.first?.skipped == 1)
+        let (_, snapshot) = try await reopened.start()
+        #expect(snapshot.defaultGroup?.nodes.map(\.name) == second.defaultGroup?.nodes.map(\.name))
+        try reopened.stop()
+        try await reopened.setSubscription(address: address + "-new", minutes: 10)
+        let updated = try await reopened.subscriptionCatalog(refreshing: "网络订阅")
+        #expect(updated.providers.first?.usage?.used == 4_294_967_296)
+        #expect(updated.providers.first?.usage?.total == 0)
     }
 
     @Test
@@ -813,11 +337,6 @@ struct SessionTests {
         """
         try fixture.write(to: profile, atomically: true, encoding: .utf8)
         return profile
-    }
-
-    private func trigger(_ item: NSMenuItem) throws {
-        let action = try #require(item.action)
-        #expect(NSApp.sendAction(action, to: item.target, from: item))
     }
 
     private func wait(_ condition: () -> Bool) async throws {

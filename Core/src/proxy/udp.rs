@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::{
         Arc, OnceLock,
         atomic::{AtomicU64, Ordering},
@@ -19,8 +19,12 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+use super::SocksHost;
 use crate::{
-    outbound::{Destination, datagram::DatagramTooLarge},
+    outbound::{
+        Destination,
+        datagram::{DatagramTooLarge, receive_packet},
+    },
     process::Source,
     state::State,
 };
@@ -67,24 +71,21 @@ fn decode(packet: &[u8]) -> Option<(Destination, &[u8])> {
     let (host, rest) = match kind {
         1 => {
             let (bytes, rest) = rest.split_first_chunk::<4>()?;
-            (Ipv4Addr::from(*bytes).to_string(), rest)
+            (SocksHost::Ip((*bytes).into()), rest)
         }
         4 => {
             let (bytes, rest) = rest.split_first_chunk::<16>()?;
-            (Ipv6Addr::from(*bytes).to_string(), rest)
+            (SocksHost::Ip((*bytes).into()), rest)
         }
         3 => {
             let (&len, rest) = rest.split_first()?;
             let (name, rest) = rest.split_at_checked(usize::from(len))?;
-            (std::str::from_utf8(name).ok()?.to_owned(), rest)
+            (SocksHost::Domain(std::str::from_utf8(name).ok()?), rest)
         }
         _ => return None,
     };
     let (port, data) = rest.split_first_chunk::<2>()?;
-    Some((
-        Destination::new(&host, u16::from_be_bytes(*port)).ok()?,
-        data,
-    ))
+    Some((host.destination(u16::from_be_bytes(*port)).ok()?, data))
 }
 
 pub(super) async fn associate(
@@ -111,13 +112,12 @@ pub(super) async fn associate(
         .write_all(&[5, 0, 0, 1, 127, 0, 0, 1, hi, lo])
         .await?;
     let mut port = client.port();
-    let mut packets = vec![0; MAX_DATAGRAM + 1];
     let mut table = HashMap::<Destination, Queue>::new();
     let mut tasks = JoinSet::<Destination>::new();
     let mut byte = [0];
     let mut expires = Instant::now() + IDLE * 2;
     loop {
-        let (size, from) = tokio::select! {
+        let (packet, from) = tokio::select! {
             biased;
             _ = control.read(&mut byte) => break,
             result = tasks.join_next(), if !tasks.is_empty() => {
@@ -129,16 +129,16 @@ pub(super) async fn associate(
                 continue;
             }
             _ = sleep_until(expires), if tasks.is_empty() => break,
-            packet = socket.recv_from(&mut packets) => packet?,
+            packet = receive_packet(&socket, MAX_DATAGRAM + 1) => packet?,
         };
         if from.ip() != peer
             || from.port() == 0
             || (port != 0 && port != from.port())
-            || size > MAX_DATAGRAM
+            || packet.len() > MAX_DATAGRAM
         {
             continue;
         }
-        let Some((destination, data)) = decode(&packets[..size]) else {
+        let Some((destination, data)) = decode(&packet) else {
             continue;
         };
         port = from.port();
@@ -333,6 +333,33 @@ async fn run(
 mod tests {
     use super::*;
     use mpsc::error::TrySendError;
+
+    #[test]
+    fn binary_addresses_match_text_and_keep_packet_boundaries() {
+        for name in [
+            "127.0.0.1",
+            "2001:db8::1",
+            "::ffff:127.0.0.1",
+            "MiXeD.test.",
+        ] {
+            let expected = Destination::new(name, 5353).unwrap();
+            let mut frame = vec![0, 0, 0];
+            expected.append_socks_address(&mut frame);
+            for end in 0..frame.len() {
+                assert!(decode(&frame[..end]).is_none());
+            }
+            let (target, data) = decode(&frame).unwrap();
+            assert!(target == expected);
+            assert!(data.is_empty());
+            let port = frame.len() - 2;
+            frame.extend_from_slice(b"payload");
+            assert_eq!(decode(&frame).unwrap().1, b"payload");
+            frame[port..port + 2].fill(0);
+            assert!(decode(&frame).is_none());
+        }
+        assert!(decode(&[0, 0, 0, 3, 1, 0xff, 0, 53]).is_none());
+        assert!(decode(&[0, 0, 0, 3, 0, 0, 53]).is_none());
+    }
 
     #[tokio::test]
     async fn revoked_queue_refuses_new_packets_before_worker_wakes() {

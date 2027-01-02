@@ -3,16 +3,16 @@ import PackageDescription
 
 let package = Package(
     name: "Fastway",
-    platforms: [.macOS(.v13)],
+    platforms: [.macOS("26.0")],
     products: [
-        .executable(name: "Fastway", targets: ["Fastway"]),
-        .library(name: "FastwayCore", targets: ["FastwayCore"])
+        .library(name: "FastwayCore", targets: ["FastwayCore"]),
+        .library(name: "FastwayRules", targets: ["FastwayRules"])
     ],
     targets: [
         .target(name: "FastwayCore"),
-        .executableTarget(name: "Fastway", dependencies: ["FastwayCore"]),
+        .target(name: "FastwayRules"),
         .executableTarget(name: "FastwayRecovery", dependencies: ["FastwayCore"]),
         .executableTarget(name: "FastwayScript", linkerSettings: [.linkedFramework("JavaScriptCore")]),
-        .testTarget(name: "FastwayTests", dependencies: ["Fastway", "FastwayCore"])
+        .testTarget(name: "FastwayTests", dependencies: ["FastwayCore", "FastwayRules"])
     ]
 )

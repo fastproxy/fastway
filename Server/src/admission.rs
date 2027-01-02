@@ -39,6 +39,7 @@ pub struct Handshake {
 
 impl Sources {
     pub fn admit(self: &Arc<Self>, ip: IpAddr, slot: OwnedSemaphorePermit) -> Option<Handshake> {
+        let ip = ip.to_canonical();
         let mut sources = self.counts.lock().unwrap();
         let count = sources.entry(ip).or_default();
         if *count >= self.limit {
@@ -106,6 +107,7 @@ mod tests {
         let second = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
         let mut pending: Vec<_> = (0..8).map(|_| admit(first).unwrap()).collect();
         assert!(admit(first).is_none());
+        assert!(admit(Ipv4Addr::LOCALHOST.to_ipv6_mapped().into()).is_none());
         let other = admit(second).unwrap();
         let stalled = pending.pop().unwrap();
         let task = tokio::spawn(async move {

@@ -1,4 +1,5 @@
 import Domain
+import FastwayRules
 @testable import RulesFeature
 import Testing
 
@@ -10,6 +11,62 @@ struct RuleResultsTests {
         "DOMAIN,cdn.example.net,AUTO",
         "MATCH,DIRECT"
     ])
+
+    @Test func indicatorCountsAndFiltersKeepOrderWithNestedFieldsAndFlags() {
+        let index = RuleIndex([
+            "  domain-suffix , a.example , Fast , SrC, NO-resolve  ",
+            "AND, ((DOMAIN,host.test),(NETWORK,UDP)) , reject-drop, src",
+            "IP-CIDR,10.0.0.0/8,Direct,no-resolve,src",
+            "DOMAIN, a, , b, Fast",
+            "FINAL,src"
+        ])
+        #expect(index.kinds == ["DOMAIN-SUFFIX", "AND", "IP-CIDR", "DOMAIN", "FINAL"])
+        #expect(index.targets == ["Fast", "reject-drop", "Direct", "src"])
+        #expect(index.rules.map(\.condition) == ["a.example", "((DOMAIN,host.test),(NETWORK,UDP))", "10.0.0.0/8", "a,,b", ""])
+        #expect(index.rules.map(\.skipsResolution) == [true, false, true, false, false])
+        #expect((index.proxyCount, index.directCount, index.rejectCount) == (3, 1, 1))
+        let subset = RuleResults(index: index, query: RuleQuery(text: " DoMaIn ", target: "Fast"))
+        #expect(subset.rows.map(\.number) == [1, 4])
+        #expect(subset.distribution.total.proxy == 2)
+    }
+
+    @Test func textSearchKeepsUnicodeEquivalenceAndMatchesInsideASCIIFields() {
+        let equivalent = ["K", "K"].map { RoutingRule(number: 1, raw: "DOMAIN,\($0).example,AUTO") }
+        #expect(Set(equivalent).count == 1)
+        let index = RuleIndex([
+            "DOMAIN,cafe\u{301}.example,東京",
+            "DOMAIN,CAFÉ.example,Local",
+            "DOMAIN,plain.example,東京",
+            "DOMAIN,plain.example,AUTO",
+            "MATCH,AUTO"
+        ])
+        func matches(_ query: String) -> [Int] {
+            index.filtered(query: query, kind: nil, target: nil).map(\.number)
+        }
+        #expect(matches("  Café  ") == [1, 2])
+        #expect(matches("東京") == [1, 3])
+        #expect(matches("IN.EXA") == [3, 4])
+        #expect(matches("mAtCh,autO") == [5])
+        #expect(matches("example,AUTO") == [4])
+        #expect(matches("\n\t") == [1, 2, 3, 4, 5])
+    }
+
+    @Test func suggestionsRespectUnicodeLabelsAndRequireAQualifyingSuffix() {
+        let index = RuleIndex([
+            "DOMAIN-SUFFIX,test,AUTO", "DOMAIN-SUFFIX,bücher.test,AUTO", "DOMAIN-SUFFIX,shop.bücher.test,DIRECT"
+        ])
+        let host = "WWW.Shop.BÜCHER.test"
+        let result = RuleResults(index: index, query: RuleQuery(text: host))
+        #expect(result.suggestedText == "shop.bücher.test")
+        #expect(RuleResults(index: index, query: RuleQuery(text: host, target: "AUTO")).suggestedText == "bücher.test")
+        #expect(RuleResults(index: index, query: RuleQuery(text: "api.other.test")).suggestedText == nil)
+    }
+
+    @Test func rawTextPreservesWhitespaceFlagsAndFilteredOrder() {
+        let lines = ["  DOMAIN,Host.Example ,DIRECT  ", "MATCH,Proxy", "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"]
+        let rules = RuleResults(index: RuleIndex(lines), query: RuleQuery(target: "DIRECT"))
+        #expect(rules.text(for: []) == "  DOMAIN,Host.Example ,DIRECT  \nIP-CIDR,10.0.0.0/8,DIRECT,no-resolve")
+    }
 
     @Test func selectionFollowsFilteredOrderAndOnlyCopiesVisibleMatches() {
         let all = RuleResults(index: index, query: RuleQuery())
@@ -44,32 +101,58 @@ struct RuleResultsTests {
         #expect(selection.position(in: results) == nil)
     }
 
-    @Test func visitsShareOneParseAndFilteringPreservesTheDefaultResults() async {
+    @Test func visitsShareOneParseAndFilteringPreservesTheDefaultResults() async throws {
         let display = RulesDisplay()
         let lines = index.rules.map(\.raw)
         async let first = display.load(lines, version: 1)
         async let second = display.load(lines, version: 1)
-        let (source, again) = await (first, second)
+        let (source, again) = try await (first, second)
         #expect(source === again)
-        let filtered = await source.filtered(by: RuleQuery(target: "DIRECT"))
+        let filtered = try await source.filtered(by: RuleQuery(target: "DIRECT"))
         #expect(filtered.results.rows.map(\.number) == [2, 5])
         #expect(display.snapshot(for: 1) === source)
-        let restored = await display.load(lines, version: 1)
+        let restored = try await display.load(lines, version: 1)
         #expect(restored === source)
         #expect(restored.results.rows == index.rules)
         #expect(restored.results.distribution.total.reject == 1)
     }
 
-    @Test func newVersionHidesOldRulesAndDropsOnlyUnavailableFilters() async {
+    @Test func cancelledRequestCannotReinstateAnOldVersion() async throws {
         let display = RulesDisplay()
-        let previous = await display.load(index.rules.map(\.raw), version: 1)
+        let active = try await display.load(["MATCH,AUTO"], version: 2)
+        let obsolete = Task { @MainActor in
+            try await display.load(["MATCH,DIRECT"], version: 1)
+        }
+        obsolete.cancel()
+        await #expect(throws: CancellationError.self) { try await obsolete.value }
+        #expect(display.snapshot(for: 2) === active)
+        #expect(display.snapshot(for: 1) == nil)
+    }
+
+    @Test func hiddenPageReleasesOldRowsAndKeepsSearchPreferences() async throws {
+        let display = RulesDisplay()
+        display.query = RuleQuery(text: "news")
+        display.shown = try await display.load(["MATCH,AUTO"], version: 2)
+        weak let loaded = display.shown
+        display.selection.ids = [1]
+        display.discardOldSnapshots(currentVersion: 2)
+        #expect(display.shown === loaded && display.selection.hasSelection)
+        display.discardOldSnapshots(currentVersion: 3)
+        #expect(display.shown == nil && display.snapshot(for: 2) == nil)
+        #expect(loaded == nil && !display.selection.hasSelection)
+        #expect(display.query.text == "news")
+    }
+
+    @Test func newVersionHidesOldRulesAndDropsOnlyUnavailableFilters() async throws {
+        let display = RulesDisplay()
+        let previous = try await display.load(index.rules.map(\.raw), version: 1)
         #expect(display.snapshot(for: 2) == nil)
-        let next = await display.load(["DOMAIN,news.example.org,DIRECT"], version: 2)
+        let next = try await display.load(["DOMAIN,news.example.org,DIRECT"], version: 2)
         #expect(next !== previous)
         #expect(display.snapshot(for: 1) == nil)
         let query = RuleQuery(text: "news", kind: "DOMAIN-SUFFIX", target: "DIRECT")
         #expect(query.validated(in: next.index) == RuleQuery(text: "news", target: "DIRECT"))
-        let empty = await display.load([], version: 3)
+        let empty = try await display.load([], version: 3)
         #expect(empty.results.rows.isEmpty)
         #expect(empty.index.targets.isEmpty)
         #expect(query.validated(in: empty.index) == RuleQuery(text: "news"))

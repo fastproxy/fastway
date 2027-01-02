@@ -289,7 +289,7 @@ impl Lease {
     }
 
     async fn connect(self, target: &Destination) -> anyhow::Result<Tunnel> {
-        let request = Request::connect(format!("{}:{}", target.host, target.port))
+        let request = Request::connect(super::authority(target))
             .version(Version::HTTP_2)
             .body(())?;
         let mut sender = self

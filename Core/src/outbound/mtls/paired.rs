@@ -1,4 +1,8 @@
-use std::{fmt, net::SocketAddrV4, sync::Arc};
+use std::{
+    fmt,
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+};
 
 use anyhow::{Result, ensure};
 use quinn::rustls::{
@@ -15,7 +19,8 @@ use crate::mobile::{Pairing, PeerChecked};
 
 #[derive(Clone)]
 pub(crate) struct PairedTls {
-    endpoint: SocketAddrV4,
+    endpoint: SocketAddr,
+    alternate_ip: Option<IpAddr>,
     pub(super) tcp: Arc<rustls::ClientConfig>,
     pub(super) quic: Arc<ClientConfig>,
     pub(super) checked: PeerChecked,
@@ -43,15 +48,21 @@ impl PairedTls {
         };
         Ok(Self {
             endpoint: pairing.address,
+            alternate_ip: pairing.alternate_ip,
             tcp: Arc::new(identity.tcp_config()?),
             quic: Arc::new(quic_identity.quic_config()?),
             checked: pairing.peer_checked,
         })
     }
 
-    pub(super) fn endpoint(&self, ip: std::net::Ipv4Addr, port: u16) -> Result<&Self> {
+    pub(super) fn endpoint(
+        &self,
+        ip: IpAddr,
+        port: u16,
+        alternate: Option<IpAddr>,
+    ) -> Result<&Self> {
         ensure!(
-            SocketAddrV4::new(ip, port) == self.endpoint,
+            SocketAddr::new(ip, port) == self.endpoint && alternate == self.alternate_ip,
             "private endpoint changed"
         );
         Ok(self)
@@ -147,6 +158,7 @@ mod tests {
             let expected = gateway.cert.der().clone();
             let tls = PairedTls::new(Pairing {
                 address: format!("{ip}:443").parse()?,
+                alternate_ip: None,
                 multi: None,
                 quic: None,
                 hy2: None,
@@ -159,6 +171,9 @@ mod tests {
                     allow
                 }),
             })?;
+            let primary = ip.parse()?;
+            assert!(tls.endpoint(primary, 443, None).is_ok());
+            assert!(tls.endpoint(primary, 443, Some("::1".parse()?)).is_err());
             let mut peer = ServerConnection::new(server.clone())?;
             let mut device = ClientConnection::new(tls.quic, ServerName::try_from(ip)?)?;
             let mut hello = Vec::new();
