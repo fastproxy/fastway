@@ -175,8 +175,10 @@ public struct SlashKey: View {
     private let color: Color
     private let text: String
     private let height: CGFloat
+    private let lineLimit: Int?
 
-    public init(_ text: String, color: Color, height: CGFloat = 8) {
+    public init(_ text: String, color: Color, height: CGFloat = 8, lineLimit: Int? = 1) {
+        self.lineLimit = lineLimit
         self.text = text
         self.color = color
         self.height = height
@@ -188,7 +190,7 @@ public struct SlashKey: View {
                 .fill(color)
                 .frame(width: 14, height: height)
                 .accessibilityHidden(true)
-            Text(text).lineLimit(1)
+            Text(text).lineLimit(lineLimit)
         }
     }
 }
@@ -208,22 +210,5 @@ public struct CellText: View {
             .monospacedDigit()
             .lineLimit(1)
             .foregroundStyle(prominence == .increased ? Theme.Text.onAccent : isMuted ? Theme.Text.secondary : Theme.Text.primary)
-    }
-}
-
-public struct CellSymbol: View {
-    private let name: String
-    private let color: Color
-    @Environment(\.backgroundProminence) private var prominence
-
-    public init(_ name: String, color: Color = Theme.accent) {
-        self.name = name
-        self.color = color
-    }
-
-    public var body: some View {
-        Image(systemName: name)
-            .fontWeight(.medium)
-            .foregroundStyle(prominence == .increased ? Theme.Text.onAccent : color)
     }
 }

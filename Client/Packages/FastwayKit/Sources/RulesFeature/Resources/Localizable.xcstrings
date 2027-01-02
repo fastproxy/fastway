@@ -17,6 +17,38 @@
         }
       }
     },
+    "%lld rules selected": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已选择 %lld 条规则"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已選擇 %lld 條規則"
+          }
+        }
+      }
+    },
+    "All other requests": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其余所有请求"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其餘所有要求"
+          }
+        }
+      }
+    },
     "All Policies": {
       "localizations": {
         "zh-Hans": {
@@ -45,22 +77,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "全部類型"
-          }
-        }
-      }
-    },
-    "All other requests": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "其余所有请求"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "其餘所有要求"
           }
         }
       }
@@ -161,6 +177,38 @@
         }
       }
     },
+    "Current Node": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前节点"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前節點"
+          }
+        }
+      }
+    },
+    "Domain Resolution": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "域名解析"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "網域解析"
+          }
+        }
+      }
+    },
     "Each bar covers a range of rules and shows its share of each policy.": {
       "localizations": {
         "zh-Hans": {
@@ -189,6 +237,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "篩選「%@」"
+          }
+        }
+      }
+    },
+    "Hide Inspector": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐藏检查器"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隱藏檢閱器"
+          }
+        }
+      }
+    },
+    "Inspector": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检查器"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "檢閱器"
           }
         }
       }
@@ -241,6 +321,22 @@
         }
       }
     },
+    "No Rule Selected": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未选择规则"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未選擇規則"
+          }
+        }
+      }
+    },
     "No Rules": {
       "localizations": {
         "zh-Hans": {
@@ -253,6 +349,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "暫無規則"
+          }
+        }
+      }
+    },
+    "of %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共 %@ 条"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共 %@ 條"
           }
         }
       }
@@ -385,6 +497,22 @@
         }
       }
     },
+    "Show Inspector": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示检查器"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "顯示檢閱器"
+          }
+        }
+      }
+    },
     "Show List": {
       "localizations": {
         "zh-Hans": {
@@ -417,18 +545,18 @@
         }
       }
     },
-    "Text Not Found": {
+    "Skipped": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "未找到文本"
+            "value": "不触发"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "找不到文字"
+            "value": "不觸發"
           }
         }
       }
@@ -445,6 +573,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "依原文篩選"
+          }
+        }
+      }
+    },
+    "Text Not Found": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到文本"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到文字"
           }
         }
       }
@@ -493,22 +637,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "類型"
-          }
-        }
-      }
-    },
-    "of %@": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "共 %@ 条"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "共 %@ 條"
           }
         }
       }

@@ -33,8 +33,8 @@ public struct StageBackground: View {
             .init(color: color, location: 0),
             .init(color: color.opacity(0), location: 1)
         ]
-        return StageBand(start: start, end: end)
-            .fill(LinearGradient(stops: stops, startPoint: .top, endPoint: .bottom))
+        return LinearGradient(stops: stops, startPoint: .top, endPoint: .bottom)
+            .clipShape(StageBand(start: start, end: end))
     }
 }
 

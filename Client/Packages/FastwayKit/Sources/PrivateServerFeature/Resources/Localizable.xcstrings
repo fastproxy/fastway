@@ -129,6 +129,22 @@
         }
       }
     },
+    "Copy": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拷貝"
+          }
+        }
+      }
+    },
     "Direct mode bypasses the privacy gateway. Choose Rule or Global mode on Overview.": {
       "localizations": {
         "zh-Hans": {
@@ -189,6 +205,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "下載 Mbps"
+          }
+        }
+      }
+    },
+    "Failure": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "失败原因"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "失敗原因"
           }
         }
       }
@@ -289,6 +321,38 @@
         }
       }
     },
+    "Last Failure": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次失败"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次失敗"
+          }
+        }
+      }
+    },
+    "Last failure: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次失败：%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次失敗：%@"
+          }
+        }
+      }
+    },
     "Last Negotiated": {
       "localizations": {
         "zh-Hans": {
@@ -321,22 +385,6 @@
         }
       }
     },
-    "Last failure: %@": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "上次失败：%@"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "上次失敗：%@"
-          }
-        }
-      }
-    },
     "Local configuration with one fastway-mtls node (network: h2) and no subscription providers.": {
       "localizations": {
         "zh-Hans": {
@@ -349,6 +397,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "本機設定檔僅含一個 fastway-mtls 節點（network: h2），不含訂閱來源。"
+          }
+        }
+      }
+    },
+    "mTLS + Public Key": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mTLS + 公钥认证"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mTLS + 公鑰認證"
           }
         }
       }
@@ -417,22 +481,6 @@
         }
       }
     },
-    "No Test Results": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "暂无测速记录"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "暫無測速記錄"
-          }
-        }
-      }
-    },
     "No connections": {
       "localizations": {
         "zh-Hans": {
@@ -445,6 +493,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "暫無連線"
+          }
+        }
+      }
+    },
+    "No Test Results": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无测速记录"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暫無測速記錄"
           }
         }
       }
@@ -497,22 +561,6 @@
         }
       }
     },
-    "Private Server": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "私人服务器"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "私人伺服器"
-          }
-        }
-      }
-    },
     "Private gateways are managed by the group": {
       "localizations": {
         "zh-Hans": {
@@ -525,6 +573,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "私人路線由策略組管理"
+          }
+        }
+      }
+    },
+    "Private Server": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "私人服务器"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "私人伺服器"
           }
         }
       }
@@ -625,38 +689,6 @@
         }
       }
     },
-    "SOCKS4 uses local DNS.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "SOCKS4 使用本机 DNS。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "SOCKS4 使用本機 DNS。"
-          }
-        }
-      }
-    },
-    "SOCKS4 · IPv4 addresses only": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "SOCKS4 · 仅支持 IPv4 地址"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "SOCKS4 · 僅支援 IPv4 位址"
-          }
-        }
-      }
-    },
     "Security": {
       "localizations": {
         "zh-Hans": {
@@ -717,6 +749,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "顯示測速記錄"
+          }
+        }
+      }
+    },
+    "SOCKS4 uses local DNS.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SOCKS4 使用本机 DNS。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SOCKS4 使用本機 DNS。"
+          }
+        }
+      }
+    },
+    "SOCKS4 · IPv4 addresses only": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SOCKS4 · 仅支持 IPv4 地址"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SOCKS4 · 僅支援 IPv4 位址"
+          }
+        }
+      }
+    },
+    "speed.cloudflare.com via the private server · ~1.25 MiB per test": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "经私人服务器访问 speed.cloudflare.com · 每项约 1.25 MiB"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "經私人伺服器存取 speed.cloudflare.com · 每項約 1.25 MiB"
           }
         }
       }
@@ -785,6 +865,22 @@
         }
       }
     },
+    "Successful Connections": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接成功"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "連線成功"
+          }
+        }
+      }
+    },
     "Successful connections: %lld/%lld": {
       "localizations": {
         "zh-Hans": {
@@ -797,6 +893,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "連線成功 %1$lld/%2$lld"
+          }
+        }
+      }
+    },
+    "Successful Requests": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请求成功"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要求成功"
           }
         }
       }
@@ -833,6 +945,22 @@
         }
       }
     },
+    "Test already running": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "测速进行中"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "測速進行中"
+          }
+        }
+      }
+    },
     "Test H2 + WireGuard": {
       "localizations": {
         "zh-Hans": {
@@ -865,38 +993,6 @@
         }
       }
     },
-    "Test Selected": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "测试所选"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "測試所選"
-          }
-        }
-      }
-    },
-    "Test already running": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "测速进行中"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "測速進行中"
-          }
-        }
-      }
-    },
     "Test progress": {
       "localizations": {
         "zh-Hans": {
@@ -909,6 +1005,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "測試進度"
+          }
+        }
+      }
+    },
+    "Test Selected": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "测试所选"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "測試所選"
           }
         }
       }
@@ -957,6 +1069,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "測速上傳"
+          }
+        }
+      }
+    },
+    "UDP Port": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "UDP 端口"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "UDP 連接埠"
           }
         }
       }
@@ -1053,38 +1181,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "WireGuard 使用獨立金鑰，透過通道解析網域，僅支援 IPv4。"
-          }
-        }
-      }
-    },
-    "mTLS + Public Key": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "mTLS + 公钥认证"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "mTLS + 公鑰認證"
-          }
-        }
-      }
-    },
-    "speed.cloudflare.com via the private server · ~1.25 MiB per test": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "经私人服务器访问 speed.cloudflare.com · 每项约 1.25 MiB"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "經私人伺服器存取 speed.cloudflare.com · 每項約 1.25 MiB"
           }
         }
       }

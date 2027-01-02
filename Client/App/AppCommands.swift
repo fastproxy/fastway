@@ -6,8 +6,16 @@ import TrafficFeature
 
 struct AppCommands: Commands {
     let app: AppModel
-    @AppStorage("nodes.showsInspector") private var showsInspector = true
+    @AppStorage("nodes.showsInspector") private var showsNodeInspector = true
+    @AppStorage("rules.showsInspector") private var showsRuleInspector = false
     @Environment(\.openURL) private var openURL
+
+    private var showsInspector: Bool { app.page == .rules ? showsRuleInspector : showsNodeInspector }
+
+    private var hasInspector: Bool {
+        guard !app.showsConnectionPlaceholder else { return false }
+        return app.page == .rules || app.page == .nodes && app.latencyGroup != nil
+    }
 
     var body: some Commands {
         CommandGroup(after: .appInfo) {
@@ -45,10 +53,10 @@ struct AppCommands: Commands {
         SidebarCommands()
         CommandGroup(after: .sidebar) {
             Button(showsInspector ? String(localized: "Hide Inspector") : String(localized: "Show Inspector")) {
-                showsInspector.toggle()
+                if app.page == .rules { showsRuleInspector.toggle() } else { showsNodeInspector.toggle() }
             }
             .keyboardShortcut("i", modifiers: [.command, .control])
-            .disabled(app.page != .nodes || app.latencyGroup == nil)
+            .disabled(!hasInspector)
         }
         CommandMenu(String(localized: "Connection")) {
             Button(app.session.connectionActionTitle, action: app.session.toggleConnection)

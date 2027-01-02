@@ -1,36 +1,36 @@
 public import SwiftUI
 
-public struct DataColumn<Row>: Identifiable {
-    public let id: String
-    let width: CGFloat?
-    let alignment: Alignment
-    let sort: KeyPathComparator<Row>?
+public struct DataSelection<ID: Hashable> {
+    let isEnabled: Bool
+    let allowsMultiple: Bool
+    private let read: () -> Set<ID>
+    private let write: (Set<ID>) -> Void
 
-    public init(_ title: String, width: CGFloat? = nil, alignment: Alignment = .leading, sort: KeyPathComparator<Row>? = nil) {
-        id = title
-        self.width = width
-        self.alignment = alignment
-        self.sort = sort
-    }
-}
+    var ids: Set<ID> { read() }
+    func update(_ ids: Set<ID>) { write(ids) }
 
-public enum DataSelection<ID: Hashable> {
-    case none, single(Binding<ID?>), multiple(Binding<Set<ID>>)
+    public static var none: Self { Self(isEnabled: false, allowsMultiple: false, read: { [] }, write: { _ in }) }
 
-    var ids: Set<ID> {
-        switch self {
-        case .none: []
-        case .single(let binding): binding.wrappedValue.map { [$0] } ?? []
-        case .multiple(let binding): binding.wrappedValue
-        }
+    public static func single(_ binding: Binding<ID?>) -> Self {
+        Self(
+            isEnabled: true, allowsMultiple: false, read: { binding.wrappedValue.map { [$0] } ?? [] },
+            write: { binding.wrappedValue = $0.first }
+        )
     }
 
-    func update(_ ids: Set<ID>) {
-        switch self {
-        case .none: break
-        case .single(let binding): binding.wrappedValue = ids.first
-        case .multiple(let binding): binding.wrappedValue = ids
-        }
+    public static func single<Model: AnyObject>(in model: Model, _ path: ReferenceWritableKeyPath<Model, ID?>) -> Self {
+        Self(
+            isEnabled: true, allowsMultiple: false, read: { model[keyPath: path].map { [$0] } ?? [] },
+            write: { model[keyPath: path] = $0.first }
+        )
+    }
+
+    public static func multiple(_ binding: Binding<Set<ID>>) -> Self {
+        Self(isEnabled: true, allowsMultiple: true, read: { binding.wrappedValue }, write: { binding.wrappedValue = $0 })
+    }
+
+    public static func multiple<Model: AnyObject>(in model: Model, _ path: ReferenceWritableKeyPath<Model, Set<ID>>) -> Self {
+        Self(isEnabled: true, allowsMultiple: true, read: { model[keyPath: path] }, write: { model[keyPath: path] = $0 })
     }
 }
 
@@ -54,153 +54,95 @@ public struct DataAction {
     public static var divider: DataAction { DataAction() }
 }
 
-public struct DataList<Row: Identifiable, Cells: View>: View where Row.ID: Hashable {
+public struct DataList<Row: Identifiable>: View where Row.ID: Hashable {
     private let rows: [Row]
     private let columns: [DataColumn<Row>]
+    private let widths: DataColumnWidths
     private let selection: DataSelection<Row.ID>
     @Binding private var order: [KeyPathComparator<Row>]
-    private let cells: (Row) -> Cells
-    private var behavior = DataBehavior<Row>()
-    @State private var rowWidth: CGFloat?
+    private var behavior: DataBehavior<Row>
+    private var search = ""
+    private var scope: AnyHashable?
+    @State private var tableWidth: CGFloat?
+    @State private var link = DataTableLink()
 
     public init(
-        _ rows: [Row], columns: [DataColumn<Row>], selection: DataSelection<Row.ID> = .none,
-        order: Binding<[KeyPathComparator<Row>]> = .constant([]), @ViewBuilder cells: @escaping (Row) -> Cells
+        _ name: String, rows: [Row], columns: [DataColumn<Row>], selection: DataSelection<Row.ID> = .none,
+        order: Binding<[KeyPathComparator<Row>]> = .constant([]), cells: @escaping (Row) -> [DataCell]
     ) {
         self.rows = rows
         self.columns = columns
         self.selection = selection
+        widths = .named(name)
         _order = order
-        self.cells = cells
+        behavior = DataBehavior(cells: cells)
     }
 
     public func onOpen(_ action: @escaping (Row) -> Void) -> Self {
-        var copy = self
-        copy.behavior.open = action
-        return copy
+        with { $0.behavior.open = action }
+    }
+
+    public func onClick(_ action: @escaping (Row) -> Void) -> Self {
+        with { $0.behavior.click = action }
+    }
+
+    public func onReveal(isRevealed: @escaping (Row) -> Bool, _ action: @escaping (Row, Bool) -> Void) -> Self {
+        with { $0.behavior.reveal = DataReveal(isRevealed: isRevealed, perform: action) }
     }
 
     public func menu(_ actions: @escaping ([Row]) -> [DataAction]) -> Self {
-        var copy = self
-        copy.behavior.menu = actions
-        return copy
+        with { $0.behavior.menu = actions }
     }
 
     public func onCopy(_ text: @escaping ([Row]) -> String) -> Self {
-        var copy = self
-        copy.behavior.copy = text
-        return copy
+        with { $0.behavior.copy = text }
     }
 
     public func typeSelect(_ text: @escaping (Row) -> String) -> Self {
-        var copy = self
-        copy.behavior.typeSelect = text
-        return copy
+        with { $0.behavior.typeSelect = text }
+    }
+
+    public func facts(_ facts: @escaping (Row) -> [DataFact]) -> Self {
+        with { $0.behavior.facts = facts }
+    }
+
+    public func searching(_ text: String, scope: some Hashable) -> Self {
+        with {
+            $0.search = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            $0.scope = AnyHashable(scope)
+        }
     }
 
     public var body: some View {
+        let grid = DataGrid(columns)
         VStack(alignment: .leading, spacing: 0) {
-            header
-                .padding(.horizontal, DataListMetrics.inset)
-                .frame(width: rowWidth)
-                .frame(height: 28)
-            Hairline()
-            DataTable(
-                rows: rows, selection: selection, behavior: behavior,
-                content: { row in DataCells(columns: columns) { cells(row) } },
-                widthChanged: { if rowWidth != $0 { rowWidth = $0 } }
+            DataHeader(
+                columns: columns, grid: grid, widths: widths, showsDisclosure: behavior.hasDisclosure, order: $order,
+                fit: fittingWidth
             )
+            .frame(minWidth: 0, maxWidth: tableWidth ?? .infinity)
+            .frame(height: DataListMetrics.headerHeight)
+            Hairline().padding(.horizontal, DataListMetrics.inset)
+            DataTable(
+                rows: rows, grid: grid, widths: widths, selection: selection, behavior: behavior, search: search,
+                scope: [scope, AnyHashable(order)], link: link, widthChanged: { if tableWidth != $0 { tableWidth = $0 } }
+            )
+            .overlay(alignment: .topLeading) { DataGuide(widths: widths) }
             .ignoresSafeArea(edges: .bottom)
         }
-        .padding(.horizontal, Theme.Spacing.page - DataListMetrics.inset)
     }
 
-    private var header: some View {
-        DataCells(columns: columns) {
-            ForEach(columns) { column in
-                if let sort = column.sort {
-                    SortButton(title: column.id, sort: sort, order: $order)
-                } else {
-                    Text(column.id).lineLimit(1)
-                }
-            }
-        }
-        .font(.callout)
-        .foregroundStyle(Theme.Text.secondary)
-    }
-}
-
-nonisolated enum DataListMetrics {
-    static let inset: CGFloat = 10
-    static let rowHeight: CGFloat = 32
-    static let spacing: CGFloat = 14
-}
-
-private struct SortButton<Row>: View {
-    let title: String
-    let sort: KeyPathComparator<Row>
-    @Binding var order: [KeyPathComparator<Row>]
-    @State private var isHovered = false
-
-    private var active: SortOrder? { order.first?.keyPath == sort.keyPath ? order.first?.order : nil }
-
-    var body: some View {
-        Button {
-            var next = sort
-            if let active { next.order = active == .forward ? .reverse : .forward }
-            order = [next]
-        } label: {
-            HStack(spacing: 4) {
-                Text(title).lineLimit(1)
-                if let active {
-                    Image(systemName: active == .forward ? "chevron.up" : "chevron.down")
-                        .imageScale(.small)
-                        .accessibilityHidden(true)
-                }
-            }
-            .fontWeight(active == nil ? .regular : .medium)
-            .foregroundStyle(active != nil || isHovered ? Theme.Text.primary : Theme.Text.secondary)
-            .frame(maxHeight: .infinity)
-            .contentShape(.rect)
-        }
-        .buttonStyle(PressableButtonStyle())
-        .onHover { isHovered = $0 }
-        .accessibilityAddTraits(active == nil ? [] : .isSelected)
-    }
-}
-
-private struct DataCells<Row, Content: View>: View {
-    let columns: [DataColumn<Row>]
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        DataCellsLayout(columns: columns.map { ($0.width, $0.alignment) }) { content }
-    }
-}
-
-private struct DataCellsLayout: Layout {
-    let columns: [(width: CGFloat?, alignment: Alignment)]
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        CGSize(width: proposal.width ?? minimumWidth, height: proposal.height ?? DataListMetrics.rowHeight)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let flexible = CGFloat(max(1, columns.count { $0.width == nil }))
-        let remaining = max(0, bounds.width - minimumWidth) / flexible
-        var x = bounds.minX
-        for (column, subview) in zip(columns, subviews) {
-            let width = column.width ?? remaining
-            let isTrailing = column.alignment == .trailing
-            subview.place(
-                at: CGPoint(x: isTrailing ? x + width : x, y: bounds.midY), anchor: isTrailing ? .trailing : .leading,
-                proposal: ProposedViewSize(width: width, height: bounds.height)
-            )
-            x += width + DataListMetrics.spacing
+    private func fittingWidth(of column: Int) -> CGFloat {
+        let title = DataLine(columns[column].title, font: DataFont.caption.font).width + (columns[column].sort == nil ? 2 : 18)
+        return link.visibleRows.clamped(to: rows.indices).prefix(80).reduce(title) { width, index in
+            let cells = behavior.cells(rows[index])
+            return cells.indices.contains(column) ? max(width, DataCellDrawing.width(of: cells[column])) : width
         }
     }
 
-    private var minimumWidth: CGFloat {
-        columns.reduce(0) { $0 + ($1.width ?? 0) } + DataListMetrics.spacing * CGFloat(max(0, columns.count - 1))
+    private func with(_ change: (inout Self) -> Void) -> Self {
+        var copy = self
+        change(&copy)
+        return copy
     }
 }

@@ -45,6 +45,7 @@ public enum Theme {
     public static let errorFill = token("ErrorFill")
     public static let data = token("DataSeries")
     public static let selection = token("Selection")
+    public static let fillMuted = token("FillMuted")
     public static let hover = token("Hover")
     public static let pressed = token("Pressed")
     public static let focus = token("Focus")

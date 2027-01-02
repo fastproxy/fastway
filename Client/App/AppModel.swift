@@ -190,10 +190,11 @@ final class AppModel {
     }
 
     var canFind: Bool {
+        guard !showsConnectionPlaceholder else { return false }
         switch page {
-        case .nodes: latencyGroup != nil
-        case .rules: !session.rules.isEmpty
-        default: false
+        case .nodes: return latencyGroup != nil
+        case .rules: return !session.rules.isEmpty
+        default: return false
         }
     }
 

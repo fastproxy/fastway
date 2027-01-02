@@ -11,8 +11,16 @@ public final class NodesDisplay {
     var order = NodeRows.latencyOrder
     var query = ""
     @ObservationIgnored let cache = NodeRowsCache()
+    @ObservationIgnored private var group: String?
 
     public init() {}
+
+    func show(group: String) {
+        guard self.group != group else { return }
+        self.group = group
+        if selection != nil { selection = nil }
+        if !query.isEmpty { query = "" }
+    }
 }
 
 public struct NodesPage: View {
@@ -48,27 +56,26 @@ public struct NodesPage: View {
         let nodes = group.nodes.map { $0.tested(session.downloads) }
         let list = display.cache.rows(for: nodes, query: display.query, order: display.order, route: route)
         return VStack(spacing: 0) {
-            if list.rows.isEmpty {
-                emptyState(nodes: nodes)
-            } else {
+            if !nodes.isEmpty {
                 LatencyStrip(
                     list: list, current: group.currentNode, selectedID: display.selection,
                     measurement: session.measurements[group.name], isLive: session.phase.isOnline
                 )
+            }
+            groupPicker(group)
+            if list.rows.isEmpty {
+                emptyState(nodes: nodes).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
                 table(list.rows, group: group, route: route)
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { tableWidth = $0 }
             }
         }
         .navigationSubtitle(subtitle(total: nodes.count, shown: list.rows.count))
-        .toolbar {
-            groupPicker(group)
-            ToolbarSpacer(.fixed)
-            toolbarActions(group)
-        }
+        .toolbar { toolbar(group) }
         .pageSearch(text: $display.query, isSearching: $isSearching, prompt: tr("Name, protocol, or transport"))
         .inspector(isPresented: $showsInspector) {
             NodeInspector(
-                session: session, group: group, node: nodes.first { $0.id == (display.selection ?? group.current) },
+                session: session, group: group, node: nodes.first { $0.id == display.selection } ?? nodes.first { $0.id == group.current },
                 route: route, testDownload: { downloadCandidate = $0 }
             )
             .inspectorColumnWidth(min: 230, ideal: 236, max: 320)
@@ -76,31 +83,47 @@ public struct NodesPage: View {
         .confirmDownload(candidate: $downloadCandidate) { node in
             session.measureDownload(node: node, in: group.name)
         }
-        .onChange(of: group.name) { _, _ in
-            display.selection = nil
-            display.query = ""
+        .onChange(of: group.name, initial: true) {
+            display.show(group: group.name)
             downloadCandidate = nil
         }
         .onDisappear { downloadCandidate = nil }
     }
 
+    private func groupPicker(_ group: ProxyGroup) -> some View {
+        Picker(tr("Group"), selection: Binding(get: { group.name }, set: { requestedGroup = $0 })) {
+            ForEach(session.catalog.groups) { Text($0.name).tag($0.name) }
+        }
+        .labelsHidden()
+        .help(tr("Group"))
+        .disabled(session.catalog.groups.count < 2)
+        .frame(maxWidth: 260, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Theme.Spacing.page)
+        .padding(.top, group.nodes.isEmpty ? Theme.Spacing.card : 0)
+        .padding(.bottom, 8)
+    }
+
     private func table(_ rows: [ProxyNode], group: ProxyGroup, route: String?) -> some View {
         let showsDownloads = !session.downloads.isEmpty
         let isCompact = showsDownloads && tableWidth < 620
+        let measuring = session.measuringNodes
+        let isLive = session.phase.isOnline
         var columns: [DataColumn<ProxyNode>] = [
-            DataColumn(tr("Name"), sort: KeyPathComparator(\.name)),
-            DataColumn(tr("Protocol"), width: isCompact ? 90 : 150, sort: KeyPathComparator(\.protocolName)),
-            DataColumn(tr("Latency"), width: isCompact ? 72 : 118, alignment: .trailing, sort: KeyPathComparator(\.latencyOrder))
+            DataColumn("name", tr("Name"), width: .fill(240, min: 120, weight: 3), sort: KeyPathComparator(\.name)),
+            DataColumn("protocol", tr("Protocol"), width: .fill(140, min: 72), sort: KeyPathComparator(\.protocolName)),
+            DataColumn("latency", tr("Latency"), width: isCompact ? .fixed(112) : .sized(124, min: 72), alignment: .trailing, sort: KeyPathComparator(\.latencyOrder))
         ]
         if showsDownloads {
-            columns.append(DataColumn(tr("Download"), width: 84, alignment: .trailing, sort: KeyPathComparator(\.downloadOrder)))
+            columns.append(DataColumn("download", tr("Download"), width: .sized(92, min: 72), alignment: .trailing, sort: KeyPathComparator(\.downloadOrder)))
         }
-        return DataList(rows, columns: columns, selection: .single($display.selection), order: $display.order) { node in
-            NodeName(node: node, group: group, isLive: session.phase.isOnline)
-            NodeProtocol(node: node, showsTransport: !isCompact, route: route)
-            LatencyCell(node: node, isMeasuring: session.measuringNodes.contains(node.name), showsGauge: !isCompact)
-            if showsDownloads { DownloadCell(result: node.download) }
+        return DataList("nodes", rows: rows, columns: columns, selection: .single($display.selection), order: $display.order) { node in
+            nodeCells(
+                node, group: group, route: route, isLive: isLive, isMeasuring: measuring.contains(node.name),
+                isCompact: isCompact, showsDownloads: showsDownloads
+            )
         }
+        .searching(display.query, scope: [group.name, display.query])
         .typeSelect(\.label.name)
         .onCopy { $0.map(\.name).joined(separator: "\n") }
         .menu { nodes in nodes.first.map { rowActions($0, group: group) } ?? [] }
@@ -126,17 +149,7 @@ public struct NodesPage: View {
         ]
     }
 
-    @ToolbarContentBuilder private func groupPicker(_ group: ProxyGroup) -> some ToolbarContent {
-        ToolbarItem {
-            Picker(tr("Group"), selection: Binding(get: { group.name }, set: { requestedGroup = $0 })) {
-                ForEach(session.catalog.groups) { Text($0.name).tag($0.name) }
-            }
-            .help(tr("Group"))
-            .disabled(session.catalog.groups.count < 2)
-        }
-    }
-
-    @ToolbarContentBuilder private func toolbarActions(_ group: ProxyGroup) -> some ToolbarContent {
+    @ToolbarContentBuilder private func toolbar(_ group: ProxyGroup) -> some ToolbarContent {
         ToolbarItem {
             Menu {
                 Button(tr("Original Order")) { display.order = [] }
@@ -261,86 +274,75 @@ func pinTitle(_ group: ProxyGroup) -> String {
     group.selection == .manual ? tr("Use in \(group.name)") : tr("Pin in \(group.name)")
 }
 
-private struct NodeName: View {
-    let node: ProxyNode
-    let group: ProxyGroup
-    let isLive: Bool
-
-    var body: some View {
-        HStack(spacing: 10) {
-            RegionBadge(region: node.label.region, isCurrent: isCurrent && isLive)
-            Text(node.label.name)
-                .fontWeight(.medium)
-                .foregroundColor(node.isAvailable ? Theme.Text.primary : Theme.Text.tertiary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .help(node.name)
-            if let mark {
-                Label(mark.title, systemImage: mark.symbol)
-                    .labelStyle(.iconOnly)
-                    .font(.callout)
-                    .foregroundColor(isLive ? Theme.accent : Theme.Text.secondary)
-                    .help(mark.title)
-            }
-            if node.isExcluded && isLive && node.name != group.pinned {
-                Text(tr("Temporarily Excluded"))
-                    .font(.callout)
-                    .foregroundColor(Theme.Status.warning)
-                    .lineLimit(1)
-                    .help(tr("Recent connections through this node failed. A successful latency test restores it."))
-            }
-            if node.name == group.separateBulk { Text(tr("Large Transfers")).font(.callout).foregroundColor(Theme.Text.secondary).lineLimit(1) }
-            if node.name == group.separateWebsite { Text(tr("Website")).font(.callout).foregroundColor(Theme.Text.secondary) }
-        }
+private func nodeCells(
+    _ node: ProxyNode, group: ProxyGroup, route: String?, isLive: Bool, isMeasuring: Bool, isCompact: Bool, showsDownloads: Bool
+) -> [DataCell] {
+    let isCurrent = node.name == group.current
+    var name: [DataElement] = [
+        .badge(node.label.region, isActive: isCurrent && isLive),
+        .text(node.label.name, .strong, node.isAvailable ? .primary : .tertiary, truncatesMiddle: true).searchable
+    ]
+    var states: [String] = []
+    if node.name == group.pinned {
+        name.append(.symbol("pin.fill", isLive ? .accent : .secondary))
+        states.append(tr("Pinned"))
+    } else if isCurrent {
+        name.append(.symbol(isLive ? "checkmark" : "clock", isLive ? .accent : .secondary))
+        states.append(isLive ? tr("Current") : tr("Last Used"))
     }
+    if node.isExcluded && isLive && node.name != group.pinned {
+        name.append(.text(tr("Temporarily Excluded"), .caption, .warning))
+        states += [tr("Temporarily Excluded"), tr("Recent connections through this node failed. A successful latency test restores it.")]
+    }
+    if node.name == group.separateBulk {
+        name.append(.text(tr("Large Transfers"), .caption, .secondary))
+        states.append(tr("Large Transfers"))
+    }
+    if node.name == group.separateWebsite {
+        name.append(.text(tr("Website"), .caption, .secondary))
+        states.append(tr("Website"))
+    }
+    let activeRoute = node.kind == "fastway-mtls" ? route : nil
+    var transport: [DataElement] = [.text(activeRoute ?? node.protocolName, .body, .secondary).searchable]
+    if !isCompact, activeRoute == nil, node.network != nil { transport.append(.text(node.transportName, .caption, .tertiary).searchable.optional) }
+    var cells = [
+        DataCell(
+            name, spacing: 10, help: ([node.name] + states).joined(separator: "\n"),
+            label: ([node.label.region, node.label.name].compactMap { $0 } + states).joined(separator: " ")
+        ),
+        DataCell(transport, help: [activeRoute, node.protocolName, node.network == nil ? nil : node.transportName].compactMap { $0 }.joined(separator: "\n")),
+        latencyCell(node, isMeasuring: isMeasuring, isCompact: isCompact)
+    ]
+    if showsDownloads { cells.append(downloadCell(node.download)) }
+    return cells
+}
 
-    private var isCurrent: Bool { node.name == group.current }
-
-    private var mark: (title: String, symbol: String)? {
-        if node.name == group.pinned { return (tr("Pinned"), "pin.fill") }
-        guard isCurrent else { return nil }
-        return isLive ? (tr("Current"), "checkmark") : (tr("Last Used"), "clock")
+private func latencyCell(_ node: ProxyNode, isMeasuring: Bool, isCompact: Bool) -> DataCell {
+    if isMeasuring { return DataCell(.spinner, .text(tr("Testing…"), .body, .secondary)) }
+    return switch node.latency {
+    case .measured(let value):
+        isCompact
+            ? DataCell(.text("\(value) ms", .strong))
+            : DataCell(.gauge(milliseconds: value).optional, .text("\(value) ms", .strong, minimum: 58), spacing: 10)
+    case .timedOut: DataCell(DataElement.status(tr("Timed Out"), .warning))
+    case .unsupported: DataCell(DataElement.status(tr("Not Supported"), .inactive))
+    case .untested: DataCell(.text(tr("Not Tested"), .body, .secondary))
+    case .notApplicable: DataCell(.text("—", .body, .secondary))
     }
 }
 
-private struct RegionBadge: View {
-    let region: String?
-    let isCurrent: Bool
-
-    var body: some View {
-        Group {
-            if let region { Text(region).font(.display(11)) } else { Image(systemName: "globe").font(.callout) }
-        }
-        .foregroundColor(isCurrent ? Theme.Text.onAccent : Theme.Text.secondary)
-        .frame(width: 32, height: 20)
-        .background(RoundedRectangle(cornerRadius: Theme.Radius.segment)
-            .fill(isCurrent ? Theme.accentFill : Theme.separator.opacity(0.55)))
-    }
-}
-
-private struct NodeProtocol: View {
-    let node: ProxyNode
-    let showsTransport: Bool
-    let route: String?
-
-    private var activeRoute: String? { node.kind == "fastway-mtls" ? route : nil }
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Text(activeRoute ?? node.protocolName).foregroundColor(Theme.Text.secondary)
-            if showsTransport, activeRoute == nil, node.network != nil {
-                Text(node.transportName).font(.callout).foregroundColor(Theme.Text.tertiary)
-            }
-        }
-        .lineLimit(1)
-        .help([activeRoute, node.protocolName, node.network == nil ? nil : node.transportName].compactMap { $0 }.joined(separator: "\n"))
+private func downloadCell(_ result: DownloadTest?) -> DataCell {
+    switch result {
+    case .testing: DataCell(.spinner, label: tr("Testing…"))
+    case .failed: DataCell(DataElement.status(tr("Failed"), .warning))
+    case .measured(let rate): DataCell(.text(ScaledQuantity.rate(rate).text, .strong))
+    case nil: DataCell(.text("—", .body, .secondary))
     }
 }
 
 struct LatencyCell: View {
     let node: ProxyNode
     var isMeasuring = false
-    var showsGauge = false
 
     var body: some View {
         if isMeasuring {
@@ -351,30 +353,12 @@ struct LatencyCell: View {
         } else {
             switch node.latency {
             case .measured(let value):
-                HStack(spacing: 10) {
-                    if showsGauge { LatencyGauge(milliseconds: value) }
-                    Text(verbatim: "\(value) ms").fontWeight(.medium).font(.body.monospacedDigit()).foregroundColor(Theme.Text.primary)
-                        .frame(minWidth: showsGauge ? 58 : 0, alignment: .trailing)
-                }
+                Text(verbatim: "\(value) ms").fontWeight(.medium).monospacedDigit().foregroundStyle(Theme.Text.primary).lineLimit(1)
             case .timedOut: StatusLabel(tr("Timed Out"), tone: .warning)
             case .unsupported: StatusLabel(tr("Not Supported"), tone: .inactive)
             case .untested: CellText(tr("Not Tested"), isMuted: true)
             case .notApplicable: CellText("—", isMuted: true)
             }
-        }
-    }
-}
-
-struct DownloadCell: View {
-    let result: DownloadTest?
-
-    var body: some View {
-        switch result {
-        case .testing:
-            ProgressView().controlSize(.mini).accessibilityLabel(tr("Testing…"))
-        case .failed: StatusLabel(tr("Failed"), tone: .warning)
-        case .measured(let rate): CellText(ScaledQuantity.rate(rate).text).font(.body.weight(.medium))
-        case nil: CellText("—", isMuted: true)
         }
     }
 }

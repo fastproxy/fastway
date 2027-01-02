@@ -23,6 +23,7 @@ public struct RulesPage: View {
     @Binding private var isSearching: Bool
     @State private var didCopy = false
     @State private var showsRawText = false
+    @AppStorage("rules.showsInspector") private var showsInspector = false
 
     private var selection: RuleSelection { display.selection }
     private var query: RuleQuery { display.query }
@@ -50,23 +51,26 @@ public struct RulesPage: View {
 
     public var body: some View {
         VStack(spacing: 0) {
+            if !index.rules.isEmpty {
+                RuleStrip(results: results, selection: selection,
+                          caption: query.isFiltering ? tr("of \(index.rules.count.formatted())") : tr("Rules"))
+                RuleFilters(display: display, index: index)
+            }
             if rows.isEmpty {
                 emptyState.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if showsRawText, let current {
                 RawRules(snapshot: current, selection: selection)
                     .padding(.horizontal, Theme.Spacing.page)
             } else {
-                RuleStrip(results: results, selection: selection,
-                          caption: query.isFiltering ? tr("of \(index.rules.count.formatted())") : tr("Rules"))
                 table(rows)
             }
         }
         .navigationTitle(tr("Rules"))
         .navigationSubtitle(subtitle)
-        .toolbar {
-            filters
-            ToolbarSpacer(.fixed)
-            copyAction
+        .toolbar { toolbar }
+        .inspector(isPresented: $showsInspector) {
+            RuleInspector(session: session, results: results, selection: selection)
+                .inspectorColumnWidth(min: 230, ideal: 260, max: 360)
         }
         .pageSearch(text: $display.query.text, isSearching: $isSearching, prompt: tr("Rule text"))
         .task(id: request) { await update() }
@@ -84,55 +88,43 @@ public struct RulesPage: View {
     }
 
     private func table(_ rows: [RoutingRule]) -> some View {
-        let ids = Binding(get: { selection.ids }, set: { selection.ids = $0 })
-        return DataList(rows, columns: [
-            DataColumn(tr("Order"), width: 46, alignment: .trailing), DataColumn(tr("Type"), width: 132),
-            DataColumn(tr("Condition")), DataColumn(tr("Policy"), width: 140)
-        ], selection: .multiple(ids)) { rule in
-            Text(String(rule.number)).font(.body.monospacedDigit()).foregroundColor(Theme.Text.tertiary)
-            Text(rule.kind).font(.system(.callout, design: .monospaced)).foregroundColor(Theme.Text.secondary).lineLimit(1)
-            HStack(spacing: 6) {
-                Text(rule.isFinal ? tr("All other requests") : rule.condition)
-                    .fontWeight(.medium)
-                    .foregroundColor(Theme.Text.primary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .help(rule.raw)
-                if rule.skipsResolution {
-                    Label(tr("Matches without resolving the domain"), systemImage: "network.slash")
-                        .labelStyle(.iconOnly)
-                        .font(.callout)
-                        .foregroundColor(Theme.Text.tertiary)
-                        .help(tr("Matches without resolving the domain"))
-                }
-            }
-            RuleTarget(rule: rule)
+        let digits = String(index.rules.count).count
+        return DataList("rules", rows: rows, columns: [
+            DataColumn("order", tr("Order"), width: .fixed(CGFloat(digits) * 9), alignment: .trailing),
+            DataColumn("type", tr("Type"), width: .sized(120, min: 64)),
+            DataColumn("condition", tr("Condition"), width: .fill(240, min: 140, weight: 3)),
+            DataColumn("policy", tr("Policy"), width: .fill(210, min: 110, weight: 2))
+        ], selection: .multiple(in: selection, \.ids)) { rule in
+            var condition: [DataElement] = [
+                .text(rule.isFinal ? tr("All other requests") : rule.condition, .strong, truncatesMiddle: true).searchable
+            ]
+            if rule.skipsResolution { condition.append(.symbol("network.slash", .tertiary)) }
+            return [
+                DataCell(.text(rule.number.formatted(.number.grouping(.never)), .body, .tertiary)),
+                DataCell(.text(rule.kind, .code, .secondary).searchable),
+                DataCell(
+                    condition,
+                    help: rule.skipsResolution ? rule.raw + "\n" + tr("Matches without resolving the domain") : rule.raw,
+                    label: rule.skipsResolution ? rule.condition + " " + tr("Matches without resolving the domain") : nil
+                ),
+                DataCell(
+                    .slash(rule.outcome.tone), .text(rule.target, .body, rule.outcome == .reject ? .error : .primary).searchable,
+                    help: rule.target
+                )
+            ]
         }
+        .onClick { _ in showsInspector = true }
+        .onReveal(isRevealed: { showsInspector && selection.ids == [$0.id] }) { rule, isRevealed in
+            if isRevealed { selection.ids = [rule.id] }
+            showsInspector = isRevealed
+        }
+        .searching(current?.query.text ?? "", scope: current?.query)
         .typeSelect(\.condition)
         .onCopy { $0.map(\.raw).joined(separator: "\n") }
         .menu { rules in [DataAction(tr("Copy")) { copy(Set(rules.map(\.id))) }] }
     }
 
-    @ToolbarContentBuilder private var filters: some ToolbarContent {
-        ToolbarItemGroup {
-            Picker(tr("Type"), selection: $display.query.kind) {
-                Text(tr("All Types")).tag(String?.none)
-                Divider()
-                ForEach(index.kinds, id: \.self) { Text($0).tag(Optional($0)) }
-            }
-            .help(tr("Type"))
-            .disabled(index.kinds.isEmpty)
-            Picker(tr("Policy"), selection: $display.query.target) {
-                Text(tr("All Policies")).tag(String?.none)
-                Divider()
-                ForEach(index.targets, id: \.self) { Text($0).tag(Optional($0)) }
-            }
-            .help(tr("Policy"))
-            .disabled(index.targets.isEmpty)
-        }
-    }
-
-    private var copyAction: some ToolbarContent {
+    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItemGroup {
             Button { showsRawText.toggle() } label: {
                 Label(showsRawText ? tr("Show List") : tr("Show Raw Rules"),
@@ -141,6 +133,11 @@ public struct RulesPage: View {
             .help(showsRawText ? tr("Show List") : tr("Show Raw Rules"))
             RuleCopyButton(selection: selection, showsRawText: showsRawText, didCopy: didCopy, copy: copy)
                 .disabled(rows.isEmpty)
+        }
+        ToolbarSpacer(.fixed)
+        ToolbarItem {
+            Button { showsInspector.toggle() } label: { Label(tr("Inspector"), systemImage: "sidebar.trailing") }
+                .help(showsInspector ? tr("Hide Inspector") : tr("Show Inspector"))
         }
     }
 
@@ -209,6 +206,32 @@ public struct RulesPage: View {
     }
 }
 
+private struct RuleFilters: View {
+    @Bindable var display: RulesDisplay
+    let index: RuleIndex
+
+    var body: some View {
+        HStack(spacing: 8) {
+            picker(tr("Type"), all: tr("All Types"), options: index.kinds, selection: $display.query.kind).fixedSize()
+            picker(tr("Policy"), all: tr("All Policies"), options: index.targets, selection: $display.query.target)
+                .frame(maxWidth: 260, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Theme.Spacing.page)
+        .padding(.bottom, 8)
+    }
+
+    private func picker(_ title: String, all: String, options: [String], selection: Binding<String?>) -> some View {
+        Picker(title, selection: selection) {
+            Text(all).tag(String?.none)
+            Divider()
+            ForEach(options, id: \.self) { Text($0).tag(Optional($0)) }
+        }
+        .labelsHidden()
+        .help(title)
+    }
+}
+
 private struct RuleCopyButton: View {
     let selection: RuleSelection
     let showsRawText: Bool
@@ -225,22 +248,20 @@ private struct RuleCopyButton: View {
     }
 }
 
-private struct RuleTarget: View {
-    let rule: RoutingRule
-
-    var body: some View {
-        SlashKey(rule.target, color: rule.outcome.color)
-            .foregroundColor(rule.outcome == .reject ? Theme.Status.error : Theme.Text.primary)
-            .help(rule.target)
-    }
-}
-
 extension RoutingRule.Outcome {
     var color: Color {
         switch self {
         case .proxy: Theme.Text.primary
         case .direct: Theme.control
         case .reject: Theme.Status.error
+        }
+    }
+
+    var tone: DataTone {
+        switch self {
+        case .proxy: .primary
+        case .direct: .control
+        case .reject: .error
         }
     }
 }

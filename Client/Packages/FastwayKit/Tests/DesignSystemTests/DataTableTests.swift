@@ -16,14 +16,15 @@ struct DataTableTests {
         table.addTableColumn(NSTableColumn(identifier: .init("id")))
         let scroll = NSScrollView()
         scroll.documentView = table
-        func page(_ ids: [Int], selecting selected: Set<Int>) -> DataTable<Row, Text> {
-            DataTable(rows: ids.map(Row.init), selection: .multiple(.constant(selected)),
-                      behavior: DataBehavior(), content: { Text(String($0.id)) }, widthChanged: { _ in })
+        func page(_ ids: [Int], selecting selected: Set<Int>) -> DataTable<Row> {
+            DataTable(rows: ids.map(Row.init), grid: DataGrid(tracks: []), widths: .named("test"),
+                      selection: .multiple(.constant(selected)), behavior: DataBehavior(cells: { _ in [] }), search: "", scope: [],
+                      link: DataTableLink(), widthChanged: { _ in })
         }
         let coordinator = page([1, 2, 3], selecting: []).makeCoordinator()
         table.dataSource = coordinator
         table.delegate = coordinator
-        coordinator.attach(table, in: scroll)
+        coordinator.attach(table)
         coordinator.update(page([1, 2, 3], selecting: [2, 3]))
         #expect(table.selectedRowIndexes == [1, 2])
         coordinator.update(page([3, 1, 2], selecting: [2, 3]))

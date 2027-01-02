@@ -75,7 +75,7 @@ nonisolated final class RuleSnapshot: Sendable {
     }
 }
 
-nonisolated struct RuleQuery: Equatable, Sendable {
+nonisolated struct RuleQuery: Hashable, Sendable {
     var version = 0
     var text = ""
     var kind: String?
