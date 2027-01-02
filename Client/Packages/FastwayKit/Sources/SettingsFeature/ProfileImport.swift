@@ -15,15 +15,18 @@ struct ProfileImport: ViewModifier {
     let session: SessionStore
     @Binding var isPresented: Bool
     @Binding var candidate: URL?
+    @State private var host = WindowHost()
 
     func body(content: Content) -> some View {
         content
+            .background { WindowReader(host: host).frame(width: 0, height: 0) }
             .onChange(of: isPresented, initial: true) { _, requested in
                 guard requested else { return }
                 Task {
                     defer { isPresented = false }
-                    guard session.canEditProfile, let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
-                    await chooseConfiguration(in: window)
+                    await waitForWindow()
+                    guard isPresented, session.canEditProfile else { return }
+                    await chooseConfiguration()
                 }
             }
             .onChange(of: candidate, initial: true) { _, url in
@@ -40,14 +43,27 @@ struct ProfileImport: ViewModifier {
         return useScript
     }
 
-    private func chooseConfiguration(in window: NSWindow) async {
+    private var window: NSWindow? {
+        host.window ?? NSApp.windows.first { $0.isVisible && $0.canBecomeMain }
+    }
+
+    private func waitForWindow() async {
+        for _ in 0..<20 where host.window == nil { try? await Task.sleep(for: .milliseconds(50)) }
+    }
+
+    private func run(_ panel: NSOpenPanel) async -> NSApplication.ModalResponse {
+        guard let window else { return await panel.begin() }
+        return await panel.beginSheetModal(for: window)
+    }
+
+    private func chooseConfiguration() async {
         let panel = NSOpenPanel()
         panel.title = tr("Import Configuration…")
         panel.allowedContentTypes = [UTType.yaml, UTType(filenameExtension: "yml"), UTType.json].compactMap { $0 }
         let useScript = Self.scriptOption()
         panel.accessoryView = useScript
         panel.isAccessoryViewDisclosed = true
-        guard await panel.beginSheetModal(for: window) == .OK, let url = panel.url else { return }
+        guard await run(panel) == .OK, let url = panel.url else { return }
         guard useScript.state == .on else {
             preview(url, script: nil)
             return
@@ -58,7 +74,7 @@ struct ProfileImport: ViewModifier {
         picker.allowedContentTypes = [.javaScript]
         picker.message = tr("The script can read passwords and subscription URLs. Run only a trusted local .js file. Only rules and groups can be changed.")
         picker.prompt = tr("Run and Preview")
-        guard await picker.beginSheetModal(for: window) == .OK, let script = picker.url else { return }
+        guard await run(picker) == .OK, let script = picker.url else { return }
         preview(url, script: script)
     }
 
@@ -142,4 +158,21 @@ struct ProfileImport: ViewModifier {
         }
         return warning
     }
+}
+
+private final class WindowHost {
+    weak var view: NSView?
+    var window: NSWindow? { view?.window.flatMap { $0.isVisible ? $0 : nil } }
+}
+
+private struct WindowReader: NSViewRepresentable {
+    let host: WindowHost
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        host.view = view
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
 }

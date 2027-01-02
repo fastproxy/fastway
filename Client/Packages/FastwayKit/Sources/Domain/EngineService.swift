@@ -4,8 +4,8 @@ public enum TunnelRecoveryFailure: Error, Sendable {
     case retryable(TunnelFault?), unavailable(TunnelFault?)
 }
 
-public enum TunnelEvent: Sendable {
-    case disabled, cancelled, exhausted, disconnected, quit, switchedToProxy
+public enum TunnelEvent: Equatable, Sendable {
+    case stopped(TunnelFault), disabled, cancelled, exhausted, disconnected, quit, switchedToProxy
 }
 
 @MainActor

@@ -169,6 +169,7 @@ extension EngineWarning {
         case "原全局策略组已移除，已恢复默认策略组。": .globalGroupRemoved
         case "订阅更新会使固定线路失效，已保留原订阅。请重新选择节点或取消固定后刷新。": .pinnedNodeWouldDisappear
         case "订阅刷新失败，已保留原节点。请检查订阅和网络。": .subscriptionRefreshFailed
+        case "规则集更新失败，已保留上次验证通过的分流规则。": .ruleSetRefreshFailed
         default: .other(text)
         }
     }

@@ -52,7 +52,7 @@ struct SubscriptionPane: View {
         }
         .alert(item: $removal) { source in
             Alert(
-                title: Text(tr("Remove “\(source.name)”?")),
+                title: Text(tr("Remove “\(Subscription.title(for: source.name))”?")),
                 message: Text(tr("Fastway will stop refreshing this subscription and using its nodes. Other subscriptions will stay in place.")),
                 primaryButton: .cancel(Text(tr("Cancel"))),
                 secondaryButton: .destructive(Text(tr("Remove Subscription"))) {
@@ -91,6 +91,7 @@ struct SubscriptionPane: View {
     private var profileLockReason: String? {
         if session.phase == .needsRecovery { return tr("Restore the system proxy first.") }
         if session.isEditingProfile { return tr("Saving…") }
+        if session.authorization == .waiting { return tr("Waiting for authorization…") }
         if session.phase.isChanging { return session.phase.title }
         return session.phase.isOnline ? tr("Disconnect to edit this configuration.") : nil
     }
@@ -107,16 +108,17 @@ struct SubscriptionPane: View {
                 Spacer(minLength: 0)
                 if names.count > 1 {
                     Picker(tr("Source"), selection: Binding(get: { name }, set: { selected = $0 })) {
-                        ForEach(names, id: \.self) { Text($0).tag($0) }
+                        ForEach(names, id: \.self) { Text(Subscription.title(for: $0)).tag($0) }
                     }
                     .labelsHidden()
                     .lineLimit(1)
                     .frame(maxWidth: 240)
                     .disabled(session.isEditingProfile)
-                    .help(name)
+                    .help(Subscription.title(for: name))
                 } else {
-                    Text(name).foregroundColor(Theme.Text.secondary)
-                        .lineLimit(1).truncationMode(.middle).help(name)
+                    let title = Subscription.title(for: name)
+                    Text(title).foregroundColor(Theme.Text.secondary)
+                        .lineLimit(1).truncationMode(.middle).help(title)
                 }
                 if let subscription {
                     Button(tr("Edit…")) {

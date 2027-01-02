@@ -1,4 +1,8 @@
+import Foundation
+
 public struct ProfileImportPreview: Equatable, Sendable {
+    public static var unnamed: String { tr("Custom Configuration") }
+
     public let replacing: String?
     public let nodes: Int
     public let groups: Int

@@ -33,10 +33,20 @@ public enum SessionNotice: Equatable, Sendable {
         }
     }
 
+    public var tunnelFault: TunnelFault? {
+        switch self {
+        case .engineExited: .coreExited
+        case .recoveryLost: .recoveryHelperExited
+        case .engineUnresponsive: .controllerFailed
+        case .tunnelLost(let fault): fault
+        default: nil
+        }
+    }
+
     public var message: String {
         switch self {
         case .connectionFailed(let error), .operationFailed(let error): error.message
-        case .refreshFailed(let provider, _): tr("Refresh failed for \(provider)")
+        case .refreshFailed(let provider, _): tr("Refresh failed for \(Subscription.title(for: provider))")
         case .recoveryFailed(let error): tr("Couldn’t restore network settings · \(error.message)")
         case .engine(let warning): warning.message
         case .proxyOverridden: tr("Some traffic bypasses Fastway. System proxy changed by another app.")

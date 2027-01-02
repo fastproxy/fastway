@@ -865,6 +865,22 @@
         }
       }
     },
+    "Custom Configuration": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义配置"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自訂設定檔"
+          }
+        }
+      }
+    },
     "DNS Failed": {
       "localizations": {
         "zh-Hans": {
@@ -1489,6 +1505,38 @@
         }
       }
     },
+    "Online Subscription": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网络订阅"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "網路訂閱"
+          }
+        }
+      }
+    },
+    "Online Subscription %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网络订阅 %@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "網路訂閱 %@"
+          }
+        }
+      }
+    },
     "Operation failed": {
       "localizations": {
         "zh-Hans": {
@@ -1917,6 +1965,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "第 %lld 條規則使規則索引超過 128 MB，請拆分或精簡規則集。"
+          }
+        }
+      }
+    },
+    "Rule set update failed · Existing rules kept": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "规则集更新失败，已保留原规则"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "規則集更新失敗，已保留原規則"
           }
         }
       }

@@ -70,14 +70,14 @@ public struct SessionFeedback: View {
             )
         }
         if !providers.isEmpty {
-            let names = providers.formatted(.list(type: .and))
+            let names = providers.map(Subscription.title).formatted(.list(type: .and))
             return FeedbackItem(slot: .operation, title: tr("Refreshing \(names)…"), tone: .processing)
         }
         guard let result else { return nil }
         if case .refreshFailed(let name, _) = result {
             return FeedbackItem(
                 slot: .operation,
-                title: session.phase.isOnline ? tr("Refresh failed for \(name) · Still connected") : result.message,
+                title: session.phase.isOnline ? tr("Refresh failed for \(Subscription.title(for: name)) · Still connected") : result.message,
                 detail: result.technicalDetail, tone: .warning,
                 actionTitle: session.canRefresh(provider: name) ? tr("Try Again") : nil,
                 action: { session.refresh(provider: name) }, dismiss: session.dismissOperationNotice

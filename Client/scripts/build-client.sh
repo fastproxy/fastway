@@ -40,8 +40,13 @@ if [[ "$configuration" == Release || "${FASTWAY_BUNDLE_RULES:-0}" == 1 ]]; then
 fi
 if [[ "$configuration" == Release ]]; then
     test -s "$app/Contents/Resources/ThirdParty.txt"
-    if exposed="$(LC_ALL=C grep -rlaF -e "$HOME/" -e "${PWD%/Client}/" "$app")"; then
+    status=0
+    exposed="$(LC_ALL=C grep -rlaF -e "$HOME/" -e "${PWD%/Client}/" "$app")" || status=$?
+    if [[ "$status" == 0 ]]; then
         printf 'error: these files contain local build paths:\n%s\n' "$exposed" >&2
+        exit 1
+    elif [[ "$status" != 1 ]]; then
+        echo "error: the check for local build paths failed." >&2
         exit 1
     fi
 fi

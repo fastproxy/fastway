@@ -99,9 +99,10 @@ public final class SessionStore {
     public var isTestingDownload: Bool { downloads.values.contains(.testing) }
     public var usesStandbyProfile: Bool { catalog.standbyUntil != nil }
     public var isBusy: Bool { (phase.isChanging && phase != .recoveringTunnel) || isEditingProfile }
-    public var canEditProfile: Bool { phase == .disconnected && !isEditingProfile }
+    public var canEditProfile: Bool { phase == .disconnected && !isEditingProfile && authorization != .waiting }
     public var canChangeTransport: Bool {
-        engine.supportsTransportChanges && (canEditProfile || (phase == .connected && !companyVPNActive))
+        engine.supportsTransportChanges && !isEditingProfile
+            && (phase == .disconnected || (phase == .connected && !companyVPNActive))
     }
 
     public var companyVPNActive: Bool { companyVPNStatus.active }
@@ -191,11 +192,13 @@ public final class SessionStore {
         guard phase == .disconnected, canToggleConnection else { return nil }
         if transport == .tunnel, engine.tunnelNeedsAuthorization { return requestAuthorization() }
         cancelAuthorization()
+        let pending = authorizationTask
         generation += 1
         phase = .connecting
         notice = nil
         operationNotice = nil
         return Task {
+            await pending?.value
             do {
                 let snapshot = try await engine.connect()
                 resetRevisions()
@@ -257,8 +260,12 @@ public final class SessionStore {
     public func authorizeTunnel() {
         guard authorization != nil, authorization != .waiting else { return }
         authorization = .waiting
+        let pending = authorizationTask
         authorizationTask = Task {
+            await pending?.value
+            await settled()
             do {
+                try Task.checkCancellation()
                 try await engine.authorizeTunnel()
                 await settled()
                 guard !Task.isCancelled else { return }
@@ -275,7 +282,6 @@ public final class SessionStore {
 
     public func cancelAuthorization() {
         authorizationTask?.cancel()
-        authorizationTask = nil
         if authorization != nil { authorization = nil }
     }
 
@@ -561,11 +567,13 @@ public final class SessionStore {
         isEditingProfile = true
         operationNotice = nil
         refreshingProviders = Set(providers)
+        let pending = authorizationTask
         return Task {
             defer {
                 refreshingProviders.removeAll()
                 isEditingProfile = false
             }
+            await pending?.value
             var failure: (provider: String, error: ClientError)?
             for provider in providers {
                 do {
@@ -594,8 +602,10 @@ public final class SessionStore {
         guard canEditProfile else { return nil }
         isEditingProfile = true
         operationNotice = nil
+        let pending = authorizationTask
         return Task {
             defer { isEditingProfile = false }
+            await pending?.value
             do {
                 try await operation(engine)
                 profileName = engine.profileName
@@ -736,7 +746,7 @@ public final class SessionStore {
             if let confirmed { recoveryFault = confirmed }
             guard automaticallyRecoverTunnel else {
                 engine.recordTunnelEvent(.disabled)
-                return end(with: .tunnelLost(recoveryFault))
+                return end(with: .tunnelLost(recoveryFault), isRecorded: true)
             }
             while recoveryAttempt < recoveryLimit {
                 let delay = Self.recoveryDelays[recoveryAttempt]
@@ -766,11 +776,14 @@ public final class SessionStore {
                 }
             }
             engine.recordTunnelEvent(.exhausted)
-            end(with: .tunnelLost(recoveryFault))
+            end(with: .tunnelLost(recoveryFault), isRecorded: true)
         }
     }
 
-    private func end(with reason: SessionNotice) {
+    private func end(with reason: SessionNotice, isRecorded: Bool = false) {
+        if !isRecorded, transport == .tunnel || phase == .switchingTransport, let fault = reason.tunnelFault {
+            engine.recordTunnelEvent(.stopped(fault))
+        }
         generation += 1
         logger.error("Connection ended unexpectedly")
         do {
@@ -807,8 +820,10 @@ public final class SessionStore {
         }
         if rulesRevision != snapshot.rulesRevision {
             rulesRevision = snapshot.rulesRevision
-            rules = snapshot.rules
-            rulesVersion += 1
+            if rules != snapshot.rules {
+                rules = snapshot.rules
+                rulesVersion += 1
+            }
         }
         if engineWarning != snapshot.warning {
             engineWarning = snapshot.warning

@@ -1,6 +1,6 @@
 import Foundation
 
-public enum TunnelIssue: String, Codable, Sendable, Error, LocalizedError {
+public enum TunnelIssue: String, CaseIterable, Codable, Sendable, Error, LocalizedError {
     case coreExited, controllerFailed, recoveryHelperExited
     case helperExited, helperSignalled, serviceUnavailable
     case routeInstall, routeRead, routeMissing, routeConflict, registrationClosed

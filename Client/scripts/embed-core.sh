@@ -27,6 +27,8 @@ mkdir -p "$resources"
 cd "$repository"
 install -m 644 LICENSE THIRD_PARTY.md "$resources/"
 if [[ "$CONFIGURATION" == Release ]]; then
+    export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+    command -v cargo >/dev/null || { echo "error: cargo is required to list third-party notices. Install rustup first." >&2; exit 1; }
     python3 -B scripts/distribution-notices.py --target aarch64-apple-darwin --output "$resources/ThirdParty.txt"
 fi
 if [[ "$CONFIGURATION" == Release || "${FASTWAY_BUNDLE_RULES:-0}" == 1 ]]; then

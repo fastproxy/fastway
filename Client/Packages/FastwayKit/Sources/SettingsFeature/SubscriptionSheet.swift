@@ -38,7 +38,7 @@ public struct SubscriptionSheet: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.card) {
-            Text(editor.subscription == nil ? tr("Add Subscription") : tr("Edit \(editor.subscription?.name ?? "")"))
+            Text(editor.subscription == nil ? tr("Add Subscription") : tr("Edit \(Subscription.title(for: editor.subscription?.name ?? ""))"))
                 .font(.title2)
                 .fontWeight(.medium)
                 .lineLimit(1)
@@ -89,7 +89,7 @@ public struct SubscriptionSheet: View {
         .onChange(of: minutes) { problem = nil }
         .alert(isPresented: $confirmingReplacement) {
             Alert(
-                title: Text(tr("Replace “\(editor.subscription?.name ?? "")”?")),
+                title: Text(tr("Replace “\(Subscription.title(for: editor.subscription?.name ?? ""))”?")),
                 message: Text(tr("Replacing the address clears saved nodes for all groups. Add a subscription to keep them.")),
                 primaryButton: .cancel(Text(tr("Cancel"))),
                 secondaryButton: .destructive(Text(tr("Replace"))) { save(confirmingPinReset: true) }

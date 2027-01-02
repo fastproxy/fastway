@@ -307,6 +307,12 @@ public struct Subscription: Identifiable, Equatable, Sendable {
 
     public static let refreshRange = 1...1440
 
+    public static func title(for name: String) -> String {
+        if name == "网络订阅" { return tr("Online Subscription") }
+        guard let match = name.wholeMatch(of: /网络订阅 ([2-9]|[1-9][0-9]+)/) else { return name }
+        return tr("Online Subscription \(String(match.1))")
+    }
+
     public static func isValid(address: String) -> Bool {
         guard let parts = URLComponents(string: address), let scheme = parts.scheme?.lowercased() else { return false }
         return ["http", "https"].contains(scheme) && parts.host?.isEmpty == false

@@ -107,8 +107,9 @@ private struct SubscriptionTile: View {
                     Text(summary).font(.system(size: 22, weight: .medium)).lineLimit(1).padding(.top, 6)
                     if let name, names.count == 1 {
                         Spacer(minLength: 6)
-                        Text(name).font(.callout).foregroundStyle(Theme.Text.secondary)
-                            .lineLimit(1).truncationMode(.middle).help(name)
+                        let title = Subscription.title(for: name)
+                        Text(title).font(.callout).foregroundStyle(Theme.Text.secondary)
+                            .lineLimit(1).truncationMode(.middle).help(title)
                     }
                 }
             }
@@ -127,7 +128,7 @@ private struct SubscriptionTile: View {
         HStack(spacing: 6) {
             if names.count > 1 {
                 Picker(tr("Subscription"), selection: Binding(get: { name ?? "" }, set: { selected = $0 })) {
-                    ForEach(names, id: \.self) { Text($0).tag($0) }
+                    ForEach(names, id: \.self) { Text(Subscription.title(for: $0)).tag($0) }
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)

@@ -34,9 +34,19 @@ public final class FixtureEngine: EngineService {
     public var tunnelNeedsAuthorization = false
     public var authorizationFailure: ClientError?
     public var authorizationDelay: Duration = .milliseconds(1)
+    public var authorizationTeardown = Duration.zero
+    public private(set) var isAuthorizing = false
 
     public func authorizeTunnel() async throws {
-        try await Task.sleep(for: authorizationDelay)
+        isAuthorizing = true
+        defer { isAuthorizing = false }
+        do {
+            try await Task.sleep(for: authorizationDelay)
+        } catch {
+            let teardown = authorizationTeardown
+            await Task.detached { try? await Task.sleep(for: teardown) }.value
+            throw error
+        }
         if let authorizationFailure { throw authorizationFailure }
         tunnelNeedsAuthorization = false
     }
@@ -109,6 +119,7 @@ public final class FixtureEngine: EngineService {
     }
 
     public func connect() async throws -> EngineSnapshot {
+        guard !isAuthorizing else { throw ClientError.anotherInstanceRunning }
         try await Task.sleep(for: connectDelay)
         if let connectFailure { throw connectFailure }
         isRunning = true

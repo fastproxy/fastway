@@ -546,7 +546,8 @@ public final class EngineSession {
     }
 
     public func installTunnelService(prompt: String) async throws {
-        if instanceLock == nil { _ = try store.lock() }
+        let lock = try instanceLock ?? store.lock()
+        defer { withExtendedLifetime(lock) {} }
         try await TunnelService.installOrRepair(program: tunnelProgram(), prompt: prompt)
     }
 

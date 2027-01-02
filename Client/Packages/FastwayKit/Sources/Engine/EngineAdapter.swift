@@ -28,7 +28,9 @@ public final class EngineAdapter: EngineService {
         self.defaults = defaults
     }
 
-    public var profileName: String? { session.store.name }
+    public var profileName: String? {
+        session.store.name.map { $0 == "自定义配置" ? ProfileImportPreview.unnamed : Subscription.title(for: $0) }
+    }
     public var defaultRefreshMinutes: Int { session.store.refreshMinutes }
     public var dataDirectory: URL { session.store.directory }
     public var requiresCleanup: Bool { session.requiresCleanup }
@@ -91,7 +93,6 @@ public final class EngineAdapter: EngineService {
             session.recordTunnelEvent(.failed(attempt: attempt, reason: failure))
             switch failure {
             case .coreExited, .recoveryHelperExited, .serviceUnavailable:
-                session.recordTunnelEvent(.stopped(reason: failure))
                 throw TunnelRecoveryFailure.unavailable(TunnelFault(failure))
             default: throw TunnelRecoveryFailure.retryable(TunnelFault(failure))
             }
@@ -100,6 +101,7 @@ public final class EngineAdapter: EngineService {
 
     public func recordTunnelEvent(_ event: TunnelEvent) {
         let record: TunnelRecord.Event = switch event {
+        case .stopped(let fault): .stopped(reason: TunnelIssue.allCases.first { TunnelFault($0) == fault } ?? .serviceUnavailable)
         case .disabled: .disabled
         case .cancelled: .cancelled
         case .exhausted: .exhausted
@@ -128,12 +130,17 @@ public final class EngineAdapter: EngineService {
     }
 
     public func connect() async throws -> Domain.EngineSnapshot {
-        try await translated {
-            let (client, snapshot) = try await session.start(usingTunnel: preferredTransport == .tunnel)
-            self.client = client
-            epoch += 1
-            catalog = nil
-            return adopt(snapshot)
+        let usesTunnel = preferredTransport == .tunnel
+        return try await translated {
+            do {
+                let (client, snapshot) = try await session.start(usingTunnel: usesTunnel)
+                self.client = client
+                epoch += 1
+                catalog = nil
+                return adopt(snapshot)
+            } catch TunnelIssue.coreExited where !usesTunnel, TunnelIssue.recoveryHelperExited where !usesTunnel {
+                throw ClientError.engineStartFailed
+            }
         }
     }
 
@@ -226,7 +233,7 @@ public final class EngineAdapter: EngineService {
             guard size <= 20 * 1024 * 1024 else { throw ClientError.profileTooLarge }
             try await session.importProfile(url, script: script) { preview in
                 confirm(ProfileImportPreview(
-                    replacing: session.store.name, nodes: preview.proxies, groups: preview.groups,
+                    replacing: profileName, nodes: preview.proxies, groups: preview.groups,
                     rules: preview.rules, warnings: preview.warnings
                 ))
             }

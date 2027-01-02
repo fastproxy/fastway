@@ -98,7 +98,7 @@ public struct EngineSnapshot: Sendable {
 }
 
 public enum EngineWarning: Equatable, Sendable {
-    case globalGroupRemoved, pinnedNodeWouldDisappear, subscriptionRefreshFailed, other(String)
+    case globalGroupRemoved, pinnedNodeWouldDisappear, subscriptionRefreshFailed, ruleSetRefreshFailed, other(String)
 
     public var message: String {
         switch self {
@@ -106,6 +106,7 @@ public enum EngineWarning: Equatable, Sendable {
         case .pinnedNodeWouldDisappear:
             tr("Refresh blocked · Pinned node missing from subscription")
         case .subscriptionRefreshFailed: tr("Refresh failed · Existing nodes kept")
+        case .ruleSetRefreshFailed: tr("Rule set update failed · Existing rules kept")
         case .other(let text): text
         }
     }

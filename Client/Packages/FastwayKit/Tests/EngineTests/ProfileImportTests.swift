@@ -89,6 +89,28 @@ struct ProfileImportTests {
         }
         #expect(try Data(contentsOf: store.profileURL) == saved)
     }
+
+    @Test func addingNeverReplacesASubscriptionFromTheSameServer() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProfileStore(directory: root.appending(path: "data"))
+        let engine = EngineAdapter(isolatedDirectory: store.directory)
+        let source = root.appending(path: "profile.yaml")
+        try """
+        proxy-providers:
+          plan-a: {type: http, url: "https://a.example/a", interval: 3600}
+          plan-b: {type: http, url: "http://127.0.0.1:9/b", interval: 3600}
+        proxy-groups:
+          - {name: AUTO, type: select, use: [plan-a, plan-b]}
+        rules:
+          - MATCH,AUTO
+        """.write(to: source, atomically: true, encoding: .utf8)
+        try await engine.importProfile(source, script: nil) { _ in true }
+        try await engine.changeSubscription(.add(address: "https://a.example/c", minutes: 60))
+        let addresses = try await engine.subscriptions().map(\.address)
+        #expect(addresses.sorted() == ["http://127.0.0.1:9/b", "https://a.example/a", "https://a.example/c"])
+    }
 }
 
 struct DiagnosticsTests {

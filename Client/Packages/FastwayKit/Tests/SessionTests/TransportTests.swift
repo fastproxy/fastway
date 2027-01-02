@@ -71,6 +71,7 @@ struct TransportTests {
         #expect(await lost.value == .networkPermissionDenied)
         #expect(store.phase == .disconnected && !engine.requiresCleanup)
         #expect(engine.preferredTransport == .tunnel && store.notice == .tunnelLost(.routeMissing))
+        #expect(engine.tunnelEvents == [.stopped(.routeMissing)])
     }
 
     @Test func withdrawalTimeoutStopsTheSessionInsteadOfClaimingSuccess() async throws {
@@ -246,4 +247,38 @@ struct TransportTests {
         try await eventually { store.phase == .connected && store.transport == .tunnel }
         #expect(store.authorization == nil && store.operationNotice == nil)
     }
+
+    @Test func connectingWaitsForACancelledInstallationToReleaseTheProfile() async throws {
+        let engine = FixtureEngine()
+        engine.preferredTransport = .tunnel
+        engine.tunnelNeedsAuthorization = true
+        engine.authorizationDelay = .seconds(30)
+        engine.authorizationTeardown = .milliseconds(60)
+        let store = SessionStore(engine: engine, pollInterval: .milliseconds(5))
+        await store.start()
+        defer { try? store.prepareForQuit() }
+        _ = store.connect()
+        store.authorizeTunnel()
+        try await eventually { engine.isAuthorizing }
+        #expect(!store.canEditProfile && store.canChangeTransport)
+        store.setTransport(.systemProxy)
+        let task = try #require(store.connect())
+        #expect(await task.value == nil)
+        #expect(store.phase == .connected && store.transport == .systemProxy)
+    }
+
+    @Test(arguments: [EngineHealth.engineExited, .recoveryLost, .tunnelLost])
+    func aTunnelSessionThatEndsIsRecordedOnce(health: EngineHealth) async throws {
+        let (engine, store) = try await connected()
+        engine.tunnelRecoveryFailures = [.unavailable(.serviceUnavailable)]
+        engine.health = health
+        try await eventually { store.phase == .disconnected }
+        let fault: TunnelFault = switch health {
+        case .engineExited: .coreExited
+        case .recoveryLost: .recoveryHelperExited
+        default: .serviceUnavailable
+        }
+        #expect(engine.tunnelEvents == [.stopped(fault)])
+    }
+
 }
